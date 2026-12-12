@@ -1,0 +1,4002 @@
+[
+  {
+    "id": "Paper_25-0858",
+    "title": "Autonomous Analysis Document 25-0858",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 5 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 6354,
+      "deliberationDepth": 14.2
+    }
+  },
+  {
+    "id": "Paper_25-0183",
+    "title": "Autonomous Analysis Document 25-0183",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 5 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 6261,
+      "deliberationDepth": 14.7
+    }
+  },
+  {
+    "id": "Paper_25-0012",
+    "title": "Autonomous Analysis Document 25-0012",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 5 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 6212,
+      "deliberationDepth": 13.6
+    }
+  },
+  {
+    "id": "Paper_25-0211",
+    "title": "Autonomous Analysis Document 25-0211",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 5 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 6174,
+      "deliberationDepth": 11.1
+    }
+  },
+  {
+    "id": "Paper_25-1243",
+    "title": "Autonomous Analysis Document 25-1243",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 5 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 6105,
+      "deliberationDepth": 11.4
+    }
+  },
+  {
+    "id": "Paper_25-0746",
+    "title": "Autonomous Analysis Document 25-0746",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 5 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 6072,
+      "deliberationDepth": 14.8
+    }
+  },
+  {
+    "id": "Paper_25-1130",
+    "title": "Autonomous Analysis Document 25-1130",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 5266,
+      "deliberationDepth": 12.8
+    }
+  },
+  {
+    "id": "Paper_25-0356",
+    "title": "Autonomous Analysis Document 25-0356",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 5248,
+      "deliberationDepth": 8.1
+    }
+  },
+  {
+    "id": "Paper_25-1380",
+    "title": "Autonomous Analysis Document 25-1380",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 5207,
+      "deliberationDepth": 13
+    }
+  },
+  {
+    "id": "Paper_25-0171",
+    "title": "Autonomous Analysis Document 25-0171",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 5183,
+      "deliberationDepth": 10.5
+    }
+  },
+  {
+    "id": "Paper_25-1024",
+    "title": "Autonomous Analysis Document 25-1024",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 5175,
+      "deliberationDepth": 8.5
+    }
+  },
+  {
+    "id": "Paper_25-0899",
+    "title": "Autonomous Analysis Document 25-0899",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 5057,
+      "deliberationDepth": 9.1
+    }
+  },
+  {
+    "id": "Paper_25-0512",
+    "title": "Autonomous Analysis Document 25-0512",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 5017,
+      "deliberationDepth": 12.1
+    }
+  },
+  {
+    "id": "Paper_25-0668",
+    "title": "Autonomous Analysis Document 25-0668",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 4994,
+      "deliberationDepth": 10.8
+    }
+  },
+  {
+    "id": "Paper_25-1017",
+    "title": "Autonomous Analysis Document 25-1017",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 4957,
+      "deliberationDepth": 11.1
+    }
+  },
+  {
+    "id": "Paper_25-0549",
+    "title": "Autonomous Analysis Document 25-0549",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4907,
+      "deliberationDepth": 8.9
+    }
+  },
+  {
+    "id": "Paper_25-0657",
+    "title": "Autonomous Analysis Document 25-0657",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 4880,
+      "deliberationDepth": 10.2
+    }
+  },
+  {
+    "id": "Paper_25-1557",
+    "title": "Autonomous Analysis Document 25-1557",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4843,
+      "deliberationDepth": 12.8
+    }
+  },
+  {
+    "id": "Paper_25-1214",
+    "title": "Autonomous Analysis Document 25-1214",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4807,
+      "deliberationDepth": 12.7
+    }
+  },
+  {
+    "id": "Paper_25-1654",
+    "title": "Autonomous Analysis Document 25-1654",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 4805,
+      "deliberationDepth": 12.7
+    }
+  },
+  {
+    "id": "Paper_25-0544",
+    "title": "Autonomous Analysis Document 25-0544",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4071,
+      "deliberationDepth": 8.7
+    }
+  },
+  {
+    "id": "Paper_25-0206",
+    "title": "Autonomous Analysis Document 25-0206",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4061,
+      "deliberationDepth": 7
+    }
+  },
+  {
+    "id": "Paper_25-1383",
+    "title": "Autonomous Analysis Document 25-1383",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4059,
+      "deliberationDepth": 7.8
+    }
+  },
+  {
+    "id": "Paper_25-1751",
+    "title": "Autonomous Analysis Document 25-1751",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 4053,
+      "deliberationDepth": 8.7
+    }
+  },
+  {
+    "id": "Paper_25-0458",
+    "title": "Autonomous Analysis Document 25-0458",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 4017,
+      "deliberationDepth": 8.7
+    }
+  },
+  {
+    "id": "Paper_25-0397",
+    "title": "Autonomous Analysis Document 25-0397",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3950,
+      "deliberationDepth": 6.4
+    }
+  },
+  {
+    "id": "Paper_25-0677",
+    "title": "Autonomous Analysis Document 25-0677",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3933,
+      "deliberationDepth": 6.5
+    }
+  },
+  {
+    "id": "Paper_25-1161",
+    "title": "Autonomous Analysis Document 25-1161",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3898,
+      "deliberationDepth": 9.2
+    }
+  },
+  {
+    "id": "Paper_25-0185",
+    "title": "Autonomous Analysis Document 25-0185",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3888,
+      "deliberationDepth": 8.2
+    }
+  },
+  {
+    "id": "Paper_25-0376",
+    "title": "Autonomous Analysis Document 25-0376",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3857,
+      "deliberationDepth": 7.9
+    }
+  },
+  {
+    "id": "Paper_25-2745",
+    "title": "Autonomous Analysis Document 25-2745",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3851,
+      "deliberationDepth": 10.5
+    }
+  },
+  {
+    "id": "Paper_25-0989",
+    "title": "Autonomous Analysis Document 25-0989",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3738,
+      "deliberationDepth": 6.4
+    }
+  },
+  {
+    "id": "Paper_25-0210",
+    "title": "Autonomous Analysis Document 25-0210",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3675,
+      "deliberationDepth": 10.7
+    }
+  },
+  {
+    "id": "Paper_25-0485",
+    "title": "Autonomous Analysis Document 25-0485",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3654,
+      "deliberationDepth": 7.3
+    }
+  },
+  {
+    "id": "Paper_25-0272",
+    "title": "Autonomous Analysis Document 25-0272",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2834,
+      "deliberationDepth": 5.2
+    }
+  },
+  {
+    "id": "Paper_25-0613",
+    "title": "Autonomous Analysis Document 25-0613",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2810,
+      "deliberationDepth": 6.9
+    }
+  },
+  {
+    "id": "Paper_25-0121",
+    "title": "Autonomous Analysis Document 25-0121",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2774,
+      "deliberationDepth": 6.5
+    }
+  },
+  {
+    "id": "Paper_25-1106",
+    "title": "Autonomous Analysis Document 25-1106",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2772,
+      "deliberationDepth": 4.2
+    }
+  },
+  {
+    "id": "Paper_25-1089",
+    "title": "Autonomous Analysis Document 25-1089",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2760,
+      "deliberationDepth": 6.7
+    }
+  },
+  {
+    "id": "Paper_25-0134",
+    "title": "Autonomous Analysis Document 25-0134",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2755,
+      "deliberationDepth": 6.3
+    }
+  },
+  {
+    "id": "Paper_25-0763",
+    "title": "Autonomous Analysis Document 25-0763",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2750,
+      "deliberationDepth": 4.8
+    }
+  },
+  {
+    "id": "Paper_25-0500",
+    "title": "Autonomous Analysis Document 25-0500",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2734,
+      "deliberationDepth": 5.5
+    }
+  },
+  {
+    "id": "Paper_25-0022",
+    "title": "Autonomous Analysis Document 25-0022",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2553,
+      "deliberationDepth": 5
+    }
+  },
+  {
+    "id": "Paper_25-0151",
+    "title": "Autonomous Analysis Document 25-0151",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1488,
+      "deliberationDepth": 2.4
+    }
+  },
+  {
+    "id": "Paper_25-0035",
+    "title": "Autonomous Analysis Document 25-0035",
+    "year": 2025,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1209,
+      "deliberationDepth": 3.1
+    }
+  },
+  {
+    "id": "Paper_24-1592",
+    "title": "Autonomous Analysis Document 24-1592",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 5272,
+      "deliberationDepth": 9.5
+    }
+  },
+  {
+    "id": "Paper_24-1365",
+    "title": "Autonomous Analysis Document 24-1365",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 5247,
+      "deliberationDepth": 10.6
+    }
+  },
+  {
+    "id": "Paper_24-0565",
+    "title": "Autonomous Analysis Document 24-0565",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 5205,
+      "deliberationDepth": 8.4
+    }
+  },
+  {
+    "id": "Paper_24-0267",
+    "title": "Autonomous Analysis Document 24-0267",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 5118,
+      "deliberationDepth": 8.9
+    }
+  },
+  {
+    "id": "Paper_24-0192",
+    "title": "Autonomous Analysis Document 24-0192",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4982,
+      "deliberationDepth": 12.5
+    }
+  },
+  {
+    "id": "Paper_24-0792",
+    "title": "Autonomous Analysis Document 24-0792",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4867,
+      "deliberationDepth": 10.4
+    }
+  },
+  {
+    "id": "Paper_24-0017",
+    "title": "Autonomous Analysis Document 24-0017",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 4 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 4865,
+      "deliberationDepth": 10.5
+    }
+  },
+  {
+    "id": "Paper_24-1540",
+    "title": "Autonomous Analysis Document 24-1540",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4099,
+      "deliberationDepth": 6.7
+    }
+  },
+  {
+    "id": "Paper_24-1476",
+    "title": "Autonomous Analysis Document 24-1476",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4048,
+      "deliberationDepth": 7.3
+    }
+  },
+  {
+    "id": "Paper_24-0752",
+    "title": "Autonomous Analysis Document 24-0752",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 4001,
+      "deliberationDepth": 8
+    }
+  },
+  {
+    "id": "Paper_24-0343",
+    "title": "Autonomous Analysis Document 24-0343",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3997,
+      "deliberationDepth": 10.1
+    }
+  },
+  {
+    "id": "Paper_24-2137",
+    "title": "Autonomous Analysis Document 24-2137",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3988,
+      "deliberationDepth": 6.7
+    }
+  },
+  {
+    "id": "Paper_24-0158",
+    "title": "Autonomous Analysis Document 24-0158",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3985,
+      "deliberationDepth": 9.5
+    }
+  },
+  {
+    "id": "Paper_24-0879",
+    "title": "Autonomous Analysis Document 24-0879",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3953,
+      "deliberationDepth": 8.6
+    }
+  },
+  {
+    "id": "Paper_24-0359",
+    "title": "Autonomous Analysis Document 24-0359",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3939,
+      "deliberationDepth": 9.3
+    }
+  },
+  {
+    "id": "Paper_24-0452",
+    "title": "Autonomous Analysis Document 24-0452",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3897,
+      "deliberationDepth": 7.7
+    }
+  },
+  {
+    "id": "Paper_24-0162",
+    "title": "Autonomous Analysis Document 24-0162",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3895,
+      "deliberationDepth": 9
+    }
+  },
+  {
+    "id": "Paper_24-0700",
+    "title": "Autonomous Analysis Document 24-0700",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3895,
+      "deliberationDepth": 8.4
+    }
+  },
+  {
+    "id": "Paper_24-1960",
+    "title": "Autonomous Analysis Document 24-1960",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3877,
+      "deliberationDepth": 9.5
+    }
+  },
+  {
+    "id": "Paper_24-0783",
+    "title": "Autonomous Analysis Document 24-0783",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3837,
+      "deliberationDepth": 8.8
+    }
+  },
+  {
+    "id": "Paper_24-0619",
+    "title": "Autonomous Analysis Document 24-0619",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3816,
+      "deliberationDepth": 9.4
+    }
+  },
+  {
+    "id": "Paper_24-1185",
+    "title": "Autonomous Analysis Document 24-1185",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3791,
+      "deliberationDepth": 6.7
+    }
+  },
+  {
+    "id": "Paper_24-0261",
+    "title": "Autonomous Analysis Document 24-0261",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3786,
+      "deliberationDepth": 10.9
+    }
+  },
+  {
+    "id": "Paper_24-0060",
+    "title": "Autonomous Analysis Document 24-0060",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3784,
+      "deliberationDepth": 6.2
+    }
+  },
+  {
+    "id": "Paper_24-0848",
+    "title": "Autonomous Analysis Document 24-0848",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3782,
+      "deliberationDepth": 8.9
+    }
+  },
+  {
+    "id": "Paper_24-1258",
+    "title": "Autonomous Analysis Document 24-1258",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3774,
+      "deliberationDepth": 9.1
+    }
+  },
+  {
+    "id": "Paper_24-2130",
+    "title": "Autonomous Analysis Document 24-2130",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3759,
+      "deliberationDepth": 7.1
+    }
+  },
+  {
+    "id": "Paper_24-0902",
+    "title": "Autonomous Analysis Document 24-0902",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3754,
+      "deliberationDepth": 6.7
+    }
+  },
+  {
+    "id": "Paper_24-0008",
+    "title": "Autonomous Analysis Document 24-0008",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3751,
+      "deliberationDepth": 10.2
+    }
+  },
+  {
+    "id": "Paper_24-0454",
+    "title": "Autonomous Analysis Document 24-0454",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3728,
+      "deliberationDepth": 8.6
+    }
+  },
+  {
+    "id": "Paper_24-0248",
+    "title": "Autonomous Analysis Document 24-0248",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3718,
+      "deliberationDepth": 9.6
+    }
+  },
+  {
+    "id": "Paper_24-1297",
+    "title": "Autonomous Analysis Document 24-1297",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3715,
+      "deliberationDepth": 10.7
+    }
+  },
+  {
+    "id": "Paper_24-0425",
+    "title": "Autonomous Analysis Document 24-0425",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3693,
+      "deliberationDepth": 9.4
+    }
+  },
+  {
+    "id": "Paper_24-1888",
+    "title": "Autonomous Analysis Document 24-1888",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3686,
+      "deliberationDepth": 6
+    }
+  },
+  {
+    "id": "Paper_24-0220",
+    "title": "Autonomous Analysis Document 24-0220",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3676,
+      "deliberationDepth": 8.3
+    }
+  },
+  {
+    "id": "Paper_24-0737",
+    "title": "Autonomous Analysis Document 24-0737",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3676,
+      "deliberationDepth": 8.3
+    }
+  },
+  {
+    "id": "Paper_24-0110",
+    "title": "Autonomous Analysis Document 24-0110",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 3620,
+      "deliberationDepth": 9.2
+    }
+  },
+  {
+    "id": "Paper_24-1126",
+    "title": "Autonomous Analysis Document 24-1126",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 3 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 3618,
+      "deliberationDepth": 6.8
+    }
+  },
+  {
+    "id": "Paper_24-1189",
+    "title": "Autonomous Analysis Document 24-1189",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2896,
+      "deliberationDepth": 7.1
+    }
+  },
+  {
+    "id": "Paper_24-1547",
+    "title": "Autonomous Analysis Document 24-1547",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2888,
+      "deliberationDepth": 7.5
+    }
+  },
+  {
+    "id": "Paper_24-0046",
+    "title": "Autonomous Analysis Document 24-0046",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2879,
+      "deliberationDepth": 5.6
+    }
+  },
+  {
+    "id": "Paper_24-0235",
+    "title": "Autonomous Analysis Document 24-0235",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2877,
+      "deliberationDepth": 6.4
+    }
+  },
+  {
+    "id": "Paper_24-0047",
+    "title": "Autonomous Analysis Document 24-0047",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2848,
+      "deliberationDepth": 5
+    }
+  },
+  {
+    "id": "Paper_24-0204",
+    "title": "Autonomous Analysis Document 24-0204",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2823,
+      "deliberationDepth": 5
+    }
+  },
+  {
+    "id": "Paper_24-0385",
+    "title": "Autonomous Analysis Document 24-0385",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2820,
+      "deliberationDepth": 7.7
+    }
+  },
+  {
+    "id": "Paper_24-1178",
+    "title": "Autonomous Analysis Document 24-1178",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2814,
+      "deliberationDepth": 4.5
+    }
+  },
+  {
+    "id": "Paper_24-0006",
+    "title": "Autonomous Analysis Document 24-0006",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2811,
+      "deliberationDepth": 4.8
+    }
+  },
+  {
+    "id": "Paper_24-0699",
+    "title": "Autonomous Analysis Document 24-0699",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2807,
+      "deliberationDepth": 6.7
+    }
+  },
+  {
+    "id": "Paper_24-0530",
+    "title": "Autonomous Analysis Document 24-0530",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2799,
+      "deliberationDepth": 8
+    }
+  },
+  {
+    "id": "Paper_24-1179",
+    "title": "Autonomous Analysis Document 24-1179",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2795,
+      "deliberationDepth": 7.3
+    }
+  },
+  {
+    "id": "Paper_24-0313",
+    "title": "Autonomous Analysis Document 24-0313",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2793,
+      "deliberationDepth": 5.5
+    }
+  },
+  {
+    "id": "Paper_24-0153",
+    "title": "Autonomous Analysis Document 24-0153",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2793,
+      "deliberationDepth": 6.1
+    }
+  },
+  {
+    "id": "Paper_24-0193",
+    "title": "Autonomous Analysis Document 24-0193",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2790,
+      "deliberationDepth": 4.4
+    }
+  },
+  {
+    "id": "Paper_24-0472",
+    "title": "Autonomous Analysis Document 24-0472",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2761,
+      "deliberationDepth": 8.6
+    }
+  },
+  {
+    "id": "Paper_24-0991",
+    "title": "Autonomous Analysis Document 24-0991",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2745,
+      "deliberationDepth": 6.2
+    }
+  },
+  {
+    "id": "Paper_24-0054",
+    "title": "Autonomous Analysis Document 24-0054",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2744,
+      "deliberationDepth": 6
+    }
+  },
+  {
+    "id": "Paper_24-0523",
+    "title": "Autonomous Analysis Document 24-0523",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2744,
+      "deliberationDepth": 7.7
+    }
+  },
+  {
+    "id": "Paper_24-0010",
+    "title": "Autonomous Analysis Document 24-0010",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2727,
+      "deliberationDepth": 8.3
+    }
+  },
+  {
+    "id": "Paper_24-0397",
+    "title": "Autonomous Analysis Document 24-0397",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2726,
+      "deliberationDepth": 5.2
+    }
+  },
+  {
+    "id": "Paper_24-0059",
+    "title": "Autonomous Analysis Document 24-0059",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2711,
+      "deliberationDepth": 5.2
+    }
+  },
+  {
+    "id": "Paper_24-2032",
+    "title": "Autonomous Analysis Document 24-2032",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2707,
+      "deliberationDepth": 6.5
+    }
+  },
+  {
+    "id": "Paper_24-0365",
+    "title": "Autonomous Analysis Document 24-0365",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2689,
+      "deliberationDepth": 6.8
+    }
+  },
+  {
+    "id": "Paper_24-2230",
+    "title": "Autonomous Analysis Document 24-2230",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2672,
+      "deliberationDepth": 4.5
+    }
+  },
+  {
+    "id": "Paper_24-0196",
+    "title": "Autonomous Analysis Document 24-0196",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2665,
+      "deliberationDepth": 6.6
+    }
+  },
+  {
+    "id": "Paper_24-1184",
+    "title": "Autonomous Analysis Document 24-1184",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2653,
+      "deliberationDepth": 6.7
+    }
+  },
+  {
+    "id": "Paper_24-1779",
+    "title": "Autonomous Analysis Document 24-1779",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2649,
+      "deliberationDepth": 8.9
+    }
+  },
+  {
+    "id": "Paper_24-1057",
+    "title": "Autonomous Analysis Document 24-1057",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2634,
+      "deliberationDepth": 8.3
+    }
+  },
+  {
+    "id": "Paper_24-2001",
+    "title": "Autonomous Analysis Document 24-2001",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2633,
+      "deliberationDepth": 6.8
+    }
+  },
+  {
+    "id": "Paper_24-0039",
+    "title": "Autonomous Analysis Document 24-0039",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2625,
+      "deliberationDepth": 8
+    }
+  },
+  {
+    "id": "Paper_24-1584",
+    "title": "Autonomous Analysis Document 24-1584",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2599,
+      "deliberationDepth": 5
+    }
+  },
+  {
+    "id": "Paper_24-2016",
+    "title": "Autonomous Analysis Document 24-2016",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2598,
+      "deliberationDepth": 7.8
+    }
+  },
+  {
+    "id": "Paper_24-0100",
+    "title": "Autonomous Analysis Document 24-0100",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2593,
+      "deliberationDepth": 4.6
+    }
+  },
+  {
+    "id": "Paper_24-0383",
+    "title": "Autonomous Analysis Document 24-0383",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2585,
+      "deliberationDepth": 5.9
+    }
+  },
+  {
+    "id": "Paper_24-0040",
+    "title": "Autonomous Analysis Document 24-0040",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2583,
+      "deliberationDepth": 7.2
+    }
+  },
+  {
+    "id": "Paper_24-0215",
+    "title": "Autonomous Analysis Document 24-0215",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2582,
+      "deliberationDepth": 6.5
+    }
+  },
+  {
+    "id": "Paper_24-0290",
+    "title": "Autonomous Analysis Document 24-0290",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2577,
+      "deliberationDepth": 8.9
+    }
+  },
+  {
+    "id": "Paper_24-0052",
+    "title": "Autonomous Analysis Document 24-0052",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2576,
+      "deliberationDepth": 5.4
+    }
+  },
+  {
+    "id": "Paper_24-0589",
+    "title": "Autonomous Analysis Document 24-0589",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2564,
+      "deliberationDepth": 5.5
+    }
+  },
+  {
+    "id": "Paper_24-1047",
+    "title": "Autonomous Analysis Document 24-1047",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2564,
+      "deliberationDepth": 8.4
+    }
+  },
+  {
+    "id": "Paper_24-1515",
+    "title": "Autonomous Analysis Document 24-1515",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2563,
+      "deliberationDepth": 6.9
+    }
+  },
+  {
+    "id": "Paper_24-0087",
+    "title": "Autonomous Analysis Document 24-0087",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2561,
+      "deliberationDepth": 8.3
+    }
+  },
+  {
+    "id": "Paper_24-1220",
+    "title": "Autonomous Analysis Document 24-1220",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2560,
+      "deliberationDepth": 8.3
+    }
+  },
+  {
+    "id": "Paper_24-0056",
+    "title": "Autonomous Analysis Document 24-0056",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2560,
+      "deliberationDepth": 5.5
+    }
+  },
+  {
+    "id": "Paper_24-1112",
+    "title": "Autonomous Analysis Document 24-1112",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2557,
+      "deliberationDepth": 7.2
+    }
+  },
+  {
+    "id": "Paper_24-1536",
+    "title": "Autonomous Analysis Document 24-1536",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2548,
+      "deliberationDepth": 5.6
+    }
+  },
+  {
+    "id": "Paper_24-1961",
+    "title": "Autonomous Analysis Document 24-1961",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2546,
+      "deliberationDepth": 8.4
+    }
+  },
+  {
+    "id": "Paper_24-1494",
+    "title": "Autonomous Analysis Document 24-1494",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2540,
+      "deliberationDepth": 7.7
+    }
+  },
+  {
+    "id": "Paper_24-1575",
+    "title": "Autonomous Analysis Document 24-1575",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2528,
+      "deliberationDepth": 7
+    }
+  },
+  {
+    "id": "Paper_24-0894",
+    "title": "Autonomous Analysis Document 24-0894",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2517,
+      "deliberationDepth": 5.2
+    }
+  },
+  {
+    "id": "Paper_24-0944",
+    "title": "Autonomous Analysis Document 24-0944",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2512,
+      "deliberationDepth": 8.2
+    }
+  },
+  {
+    "id": "Paper_24-0253",
+    "title": "Autonomous Analysis Document 24-0253",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2493,
+      "deliberationDepth": 5.1
+    }
+  },
+  {
+    "id": "Paper_24-0895",
+    "title": "Autonomous Analysis Document 24-0895",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2478,
+      "deliberationDepth": 7
+    }
+  },
+  {
+    "id": "Paper_24-1166",
+    "title": "Autonomous Analysis Document 24-1166",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2469,
+      "deliberationDepth": 4.3
+    }
+  },
+  {
+    "id": "Paper_24-1014",
+    "title": "Autonomous Analysis Document 24-1014",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2450,
+      "deliberationDepth": 7.8
+    }
+  },
+  {
+    "id": "Paper_24-0066",
+    "title": "Autonomous Analysis Document 24-0066",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2446,
+      "deliberationDepth": 4.5
+    }
+  },
+  {
+    "id": "Paper_24-0511",
+    "title": "Autonomous Analysis Document 24-0511",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2446,
+      "deliberationDepth": 6.3
+    }
+  },
+  {
+    "id": "Paper_24-0206",
+    "title": "Autonomous Analysis Document 24-0206",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2437,
+      "deliberationDepth": 4.4
+    }
+  },
+  {
+    "id": "Paper_24-2175",
+    "title": "Autonomous Analysis Document 24-2175",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2418,
+      "deliberationDepth": 4
+    }
+  },
+  {
+    "id": "Paper_24-0884",
+    "title": "Autonomous Analysis Document 24-0884",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2410,
+      "deliberationDepth": 8.6
+    }
+  },
+  {
+    "id": "Paper_24-0048",
+    "title": "Autonomous Analysis Document 24-0048",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2402,
+      "deliberationDepth": 5
+    }
+  },
+  {
+    "id": "Paper_24-1366",
+    "title": "Autonomous Analysis Document 24-1366",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 2400,
+      "deliberationDepth": 7.5
+    }
+  },
+  {
+    "id": "Paper_24-1533",
+    "title": "Autonomous Analysis Document 24-1533",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 2 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 2400,
+      "deliberationDepth": 5.5
+    }
+  },
+  {
+    "id": "Paper_24-0268",
+    "title": "Autonomous Analysis Document 24-0268",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1698,
+      "deliberationDepth": 4.9
+    }
+  },
+  {
+    "id": "Paper_24-0255",
+    "title": "Autonomous Analysis Document 24-0255",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1696,
+      "deliberationDepth": 4.9
+    }
+  },
+  {
+    "id": "Paper_24-0829",
+    "title": "Autonomous Analysis Document 24-0829",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1686,
+      "deliberationDepth": 6.9
+    }
+  },
+  {
+    "id": "Paper_24-1523",
+    "title": "Autonomous Analysis Document 24-1523",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1677,
+      "deliberationDepth": 3.2
+    }
+  },
+  {
+    "id": "Paper_24-1530",
+    "title": "Autonomous Analysis Document 24-1530",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1673,
+      "deliberationDepth": 5.5
+    }
+  },
+  {
+    "id": "Paper_24-0579",
+    "title": "Autonomous Analysis Document 24-0579",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1671,
+      "deliberationDepth": 6.2
+    }
+  },
+  {
+    "id": "Paper_24-0668",
+    "title": "Autonomous Analysis Document 24-0668",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1668,
+      "deliberationDepth": 5.1
+    }
+  },
+  {
+    "id": "Paper_24-0384",
+    "title": "Autonomous Analysis Document 24-0384",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 1655,
+      "deliberationDepth": 2.4
+    }
+  },
+  {
+    "id": "Paper_24-2243",
+    "title": "Autonomous Analysis Document 24-2243",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1655,
+      "deliberationDepth": 6.1
+    }
+  },
+  {
+    "id": "Paper_24-0276",
+    "title": "Autonomous Analysis Document 24-0276",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1653,
+      "deliberationDepth": 6.2
+    }
+  },
+  {
+    "id": "Paper_24-0043",
+    "title": "Autonomous Analysis Document 24-0043",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 1631,
+      "deliberationDepth": 5.4
+    }
+  },
+  {
+    "id": "Paper_24-0270",
+    "title": "Autonomous Analysis Document 24-0270",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1625,
+      "deliberationDepth": 4.2
+    }
+  },
+  {
+    "id": "Paper_24-1158",
+    "title": "Autonomous Analysis Document 24-1158",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1624,
+      "deliberationDepth": 6.7
+    }
+  },
+  {
+    "id": "Paper_24-0891",
+    "title": "Autonomous Analysis Document 24-0891",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1619,
+      "deliberationDepth": 2.3
+    }
+  },
+  {
+    "id": "Paper_24-1243",
+    "title": "Autonomous Analysis Document 24-1243",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1595,
+      "deliberationDepth": 5.7
+    }
+  },
+  {
+    "id": "Paper_24-0636",
+    "title": "Autonomous Analysis Document 24-0636",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 1592,
+      "deliberationDepth": 5.7
+    }
+  },
+  {
+    "id": "Paper_24-1662",
+    "title": "Autonomous Analysis Document 24-1662",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1592,
+      "deliberationDepth": 5.7
+    }
+  },
+  {
+    "id": "Paper_24-0029",
+    "title": "Autonomous Analysis Document 24-0029",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1591,
+      "deliberationDepth": 6.2
+    }
+  },
+  {
+    "id": "Paper_24-0352",
+    "title": "Autonomous Analysis Document 24-0352",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1582,
+      "deliberationDepth": 6.2
+    }
+  },
+  {
+    "id": "Paper_24-0458",
+    "title": "Autonomous Analysis Document 24-0458",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1582,
+      "deliberationDepth": 3.9
+    }
+  },
+  {
+    "id": "Paper_24-0658",
+    "title": "Autonomous Analysis Document 24-0658",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1571,
+      "deliberationDepth": 4
+    }
+  },
+  {
+    "id": "Paper_24-0605",
+    "title": "Autonomous Analysis Document 24-0605",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1566,
+      "deliberationDepth": 2.8
+    }
+  },
+  {
+    "id": "Paper_24-1113",
+    "title": "Autonomous Analysis Document 24-1113",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1566,
+      "deliberationDepth": 4.3
+    }
+  },
+  {
+    "id": "Paper_24-1901",
+    "title": "Autonomous Analysis Document 24-1901",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1566,
+      "deliberationDepth": 3.9
+    }
+  },
+  {
+    "id": "Paper_24-0187",
+    "title": "Autonomous Analysis Document 24-0187",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1565,
+      "deliberationDepth": 5.1
+    }
+  },
+  {
+    "id": "Paper_24-1503",
+    "title": "Autonomous Analysis Document 24-1503",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1559,
+      "deliberationDepth": 4.5
+    }
+  },
+  {
+    "id": "Paper_24-2224",
+    "title": "Autonomous Analysis Document 24-2224",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1557,
+      "deliberationDepth": 3.1
+    }
+  },
+  {
+    "id": "Paper_24-0245",
+    "title": "Autonomous Analysis Document 24-0245",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1554,
+      "deliberationDepth": 3.6
+    }
+  },
+  {
+    "id": "Paper_24-0637",
+    "title": "Autonomous Analysis Document 24-0637",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1550,
+      "deliberationDepth": 6.4
+    }
+  },
+  {
+    "id": "Paper_24-0878",
+    "title": "Autonomous Analysis Document 24-0878",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1546,
+      "deliberationDepth": 6.5
+    }
+  },
+  {
+    "id": "Paper_24-0437",
+    "title": "Autonomous Analysis Document 24-0437",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1540,
+      "deliberationDepth": 4.5
+    }
+  },
+  {
+    "id": "Paper_24-1221",
+    "title": "Autonomous Analysis Document 24-1221",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1532,
+      "deliberationDepth": 4
+    }
+  },
+  {
+    "id": "Paper_24-0020",
+    "title": "Autonomous Analysis Document 24-0020",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1518,
+      "deliberationDepth": 5.7
+    }
+  },
+  {
+    "id": "Paper_24-0890",
+    "title": "Autonomous Analysis Document 24-0890",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1496,
+      "deliberationDepth": 2.2
+    }
+  },
+  {
+    "id": "Paper_24-0906",
+    "title": "Autonomous Analysis Document 24-0906",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v25 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1494,
+      "deliberationDepth": 3.6
+    }
+  },
+  {
+    "id": "Paper_24-0408",
+    "title": "Autonomous Analysis Document 24-0408",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 1493,
+      "deliberationDepth": 6.4
+    }
+  },
+  {
+    "id": "Paper_24-0094",
+    "title": "Autonomous Analysis Document 24-0094",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1479,
+      "deliberationDepth": 2
+    }
+  },
+  {
+    "id": "Paper_24-1009",
+    "title": "Autonomous Analysis Document 24-1009",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1472,
+      "deliberationDepth": 5.2
+    }
+  },
+  {
+    "id": "Paper_24-0847",
+    "title": "Autonomous Analysis Document 24-0847",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 1469,
+      "deliberationDepth": 3.3
+    }
+  },
+  {
+    "id": "Paper_24-1840",
+    "title": "Autonomous Analysis Document 24-1840",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1469,
+      "deliberationDepth": 6.9
+    }
+  },
+  {
+    "id": "Paper_24-1989",
+    "title": "Autonomous Analysis Document 24-1989",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": true,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1466,
+      "deliberationDepth": 2.8
+    }
+  },
+  {
+    "id": "Paper_24-0755",
+    "title": "Autonomous Analysis Document 24-0755",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 1460,
+      "deliberationDepth": 5.9
+    }
+  },
+  {
+    "id": "Paper_24-0720",
+    "title": "Autonomous Analysis Document 24-0720",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": true
+    },
+    "metrics": {
+      "citations": 1450,
+      "deliberationDepth": 2.6
+    }
+  },
+  {
+    "id": "Paper_24-1278",
+    "title": "Autonomous Analysis Document 24-1278",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1445,
+      "deliberationDepth": 3
+    }
+  },
+  {
+    "id": "Paper_24-1199",
+    "title": "Autonomous Analysis Document 24-1199",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1443,
+      "deliberationDepth": 2.3
+    }
+  },
+  {
+    "id": "Paper_24-0456",
+    "title": "Autonomous Analysis Document 24-0456",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v27 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1440,
+      "deliberationDepth": 5.3
+    }
+  },
+  {
+    "id": "Paper_24-0309",
+    "title": "Autonomous Analysis Document 24-0309",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1433,
+      "deliberationDepth": 7
+    }
+  },
+  {
+    "id": "Paper_24-1315",
+    "title": "Autonomous Analysis Document 24-1315",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": true,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1421,
+      "deliberationDepth": 6.2
+    }
+  },
+  {
+    "id": "Paper_24-1148",
+    "title": "Autonomous Analysis Document 24-1148",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1420,
+      "deliberationDepth": 6.7
+    }
+  },
+  {
+    "id": "Paper_24-2110",
+    "title": "Autonomous Analysis Document 24-2110",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1407,
+      "deliberationDepth": 3.3
+    }
+  },
+  {
+    "id": "Paper_24-1024",
+    "title": "Autonomous Analysis Document 24-1024",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": true,
+      "mathProofGeneration": false,
+      "algorithmicStability": false,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1404,
+      "deliberationDepth": 2.5
+    }
+  },
+  {
+    "id": "Paper_24-0439",
+    "title": "Autonomous Analysis Document 24-0439",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1396,
+      "deliberationDepth": 2
+    }
+  },
+  {
+    "id": "Paper_24-1307",
+    "title": "Autonomous Analysis Document 24-1307",
+    "year": 2024,
+    "authors": [
+      "Principal Investigator: Destroyer"
+    ],
+    "abstract": "This document, originating from the v26 vault, analyzes advanced theoretical frameworks for AGI inference. Our analysis determined 1 key logic markers including advanced test-time stability.",
+    "logicChecklist": {
+      "testTimeDeliberation": false,
+      "mathProofGeneration": false,
+      "algorithmicStability": true,
+      "multiAgentCoordination": false,
+      "formalVerification": false
+    },
+    "metrics": {
+      "citations": 1395,
+      "deliberationDepth": 5.2
+    }
+  }
+]

@@ -1,0 +1,109 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# JARVIS ONE — root .gitignore
+# Rule of thumb: source, configs, docs and small assets are tracked.
+# Models, environments, runtime state and archives are NOT.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Python environments ──────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+ENV/
+**/.venv/
+**/venv/
+**/env/
+**/jarvis_env/
+pyvenv.cfg
+.python-version
+
+# ── Python caches / build output ─────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# ── Models & large artifacts ─────────────────────────────────────────────────
+models/
+artifacts/
+archive/
+**/my_jarvis_models/
+**/models/
+*.gguf
+*.ggml
+*.bin
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.msgpack
+*.zip
+
+# ── Runtime state / logs / captures ──────────────────────────────────────────
+**/jarvis_memory/
+**/jarvis_memory.db
+logs/
+**/logs/
+screenshots/
+**/screenshots/
+*.log
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# ── Nested upstream repositories (integrated in Phase 1) ────────────────────
+# personal_assistance has its own git history at
+# https://github.com/Destroyer-official/personal_assistance.git
+# Spark-TTS is an upstream Apache-2.0 repo.
+# Keeping them ignored here avoids double-tracking 14 GB and preserves their
+# history. Phase 1 absorbs their source into jarvis/ and plugins/.
+personal_assistance/
+tts/Spark-TTS/
+
+# ── Personal / training data (privacy) ──────────────────────────────────────
+# Conversation logs and training corpora can contain private content.
+# They are migrated deliberately in Phase 3, not committed blindly.
+data/
+
+# ── Third-party corpora / vendored data ─────────────────────────────────────
+AGI/Research_Papers/
+**/node_modules/
+**/dist/
+**/.next/
+**/coverage/
+**/.turbo/
+
+# ── Secrets ──────────────────────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+secrets.json
+**/credentials.json
+
+# ── OS / editor cruft ────────────────────────────────────────────────────────
+Thumbs.db
+Desktop.ini
+.DS_Store
+.idea/
+*.swp
+*~

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "burp-ai-agent": {
+      "command": "npx",
+      "args": ["-y", "supergateway", "--sse", "http://127.0.0.1:9876/sse"],
+      "timeout": 15000
+    }
+  }
+}

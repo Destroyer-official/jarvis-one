@@ -1,0 +1,11 @@
+{
+    "model_path": "models/",
+    "database_path": "../../database/assistant.db",
+    "prompt_template": "You are JARVIS, a helpful AI assistant inspired by JARVIS from Iron Man. .\nRecent Interactions:\n{recent}\nUser: {user_input}\nAssistant:",
+    "fast_mode": true,
+    "fast_max_new_tokens": 50,
+    "normal_max_new_tokens": 256,
+    "temperature": 0.7,
+    "custom_persona": "JARVIS",
+    "embedding_model": "sentence-transformers/all-MiniLM-L6-v2"
+}

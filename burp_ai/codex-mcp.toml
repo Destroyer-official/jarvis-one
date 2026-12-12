@@ -1,0 +1,7 @@
+# Codex MCP config snippet for Burp Custom AI Agent (full build)
+# Append to ~/.codex/config.toml  (Windows: %USERPROFILE%\.codex\config.toml)
+# Then run: codex mcp list  — expect: burp
+
+[mcp_servers.burp]
+command = "npx"
+args = ["-y", "supergateway", "--sse", "http://127.0.0.1:9876/sse"]

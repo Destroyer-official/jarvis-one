@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "burp-ai-agent": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "supergateway", "--sse", "http://127.0.0.1:9876/sse"]
+    }
+  }
+}

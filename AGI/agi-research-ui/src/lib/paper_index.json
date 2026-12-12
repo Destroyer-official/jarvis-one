@@ -1,0 +1,6240 @@
+[
+  {
+    "folder": "Paper_18-566",
+    "vault": "v25",
+    "pdfFiles": [
+      "18-566.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_19-272",
+    "vault": "v25",
+    "pdfFiles": [
+      "19-272.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_19-301",
+    "vault": "v25",
+    "pdfFiles": [
+      "19-301.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_19-556",
+    "vault": "v25",
+    "pdfFiles": [
+      "19-556.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/avehtari/psis"
+  },
+  {
+    "folder": "Paper_20-075",
+    "vault": "v25",
+    "pdfFiles": [
+      "20-075.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_20-1173",
+    "vault": "v25",
+    "pdfFiles": [
+      "20-1173.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_20-1228",
+    "vault": "v25",
+    "pdfFiles": [
+      "20-1228.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_20-1423",
+    "vault": "v25",
+    "pdfFiles": [
+      "20-1423.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_20-354",
+    "vault": "v25",
+    "pdfFiles": [
+      "20-354.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0022",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0022.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/baptistar/SING"
+  },
+  {
+    "folder": "Paper_21-0076",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0076.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/oval-group/oval-bab"
+  },
+  {
+    "folder": "Paper_21-0146",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0146.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://colab.research.google.com/drive/1KrrHmAu6mV7tutZtYnpEbVibxs4GCwIo?usp=sharing"
+  },
+  {
+    "folder": "Paper_21-0233",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0233.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/kayhanbehdin/SparseAA"
+  },
+  {
+    "folder": "Paper_21-0264",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0264.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0316",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0316.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0346",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0346.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0421",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0421.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/mjarvenpaa/GP-MH"
+  },
+  {
+    "folder": "Paper_21-0475",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0475.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0495",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0495.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ajdunlap/son-clustering-experiments"
+  },
+  {
+    "folder": "Paper_21-0748",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0748.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0831",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0831.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/rinafb/ADMM_CT"
+  },
+  {
+    "folder": "Paper_21-0846",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0846.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0893",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0893.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0916",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-0916.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/edouardfouche/G-NS-MAB"
+  },
+  {
+    "folder": "Paper_21-1022",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1022.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1028",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1028.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/mingzhang-yin/CoCo"
+  },
+  {
+    "folder": "Paper_21-107",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-107.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/yixinwang/representation-causal-public"
+  },
+  {
+    "folder": "Paper_21-1082",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1082.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/sid-roheda/Volterra-Neural-Networks"
+  },
+  {
+    "folder": "Paper_21-1125",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1125.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/diegogranziol/Gadam"
+  },
+  {
+    "folder": "Paper_21-1132",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1132.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1137",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1137.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1181",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1181.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1185",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1185.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/LuisScoccola/persistable"
+  },
+  {
+    "folder": "Paper_21-1190",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1190.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1193",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1193.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1205",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1205.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1256",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1256.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/chanwoo-park-official/A-star-map/"
+  },
+  {
+    "folder": "Paper_21-1260",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1260.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/karl-hajjar/wide-networks"
+  },
+  {
+    "folder": "Paper_21-1267",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1267.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1295",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1295.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1334",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1334.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/microsoft/goodpoints"
+  },
+  {
+    "folder": "Paper_21-1343",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1343.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1367",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1367.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1405",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1405.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JanetVN1201/Code_for_papers/tree/main/Low-rank%20VB%20correction%20to%20GA"
+  },
+  {
+    "folder": "Paper_21-1409",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1409.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/MrHuff/kgformula"
+  },
+  {
+    "folder": "Paper_21-1423",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1423.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1437",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1437.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1440",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1440.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/lucasdelara/PI-Fair"
+  },
+  {
+    "folder": "Paper_21-1504",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1504.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1536",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1536.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-1551",
+    "vault": "v25",
+    "pdfFiles": [
+      "21-1551.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0049",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0049.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0058",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0058.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0068",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0068.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0079",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0079.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0083",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0083.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/mkln/meshed"
+  },
+  {
+    "folder": "Paper_22-0118",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0118.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/joneswack/dp-rfs"
+  },
+  {
+    "folder": "Paper_22-0125",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0125.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/aminhn/HTMiner"
+  },
+  {
+    "folder": "Paper_22-0186",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0186.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0192",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0192.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0217",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0217.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Jiacheng-Zhu-AIML/FOT"
+  },
+  {
+    "folder": "Paper_22-0262",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0262.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/nikolajthams/its-time/"
+  },
+  {
+    "folder": "Paper_22-0285",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0285.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0327",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0327.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jhuggins/viabel"
+  },
+  {
+    "folder": "Paper_22-0348",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0348.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/zcrabbit/vbpi-torch"
+  },
+  {
+    "folder": "Paper_22-0395",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0395.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0402",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0402.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ErnestoArayaV/Graph-matching-PPMGM"
+  },
+  {
+    "folder": "Paper_22-0416",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0416.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0444",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0444.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0487",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0487.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0488",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0488.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0493",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0493.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/openml/automlbenchmark"
+  },
+  {
+    "folder": "Paper_22-0514",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0514.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/pengzhaostat/SMF-structured-variational-inference"
+  },
+  {
+    "folder": "Paper_22-0524",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0524.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0564",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0564.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0578",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0578.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0597",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0597.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0641",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0641.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0643",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0643.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0667",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0667.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/georgehc/survival-kernets"
+  },
+  {
+    "folder": "Paper_22-0670",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0670.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0673",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0673.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0687",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0687.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0717",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0717.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0719",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0719.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0735",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0735.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/funstatpackages/TPST_matlab"
+  },
+  {
+    "folder": "Paper_22-0743",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0743.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0760",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0760.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0775",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0775.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jingyanw/outcome-induced-debiasing"
+  },
+  {
+    "folder": "Paper_22-0795",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0795.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0796",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0796.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0801",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0801.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0803",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0803.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0810",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0810.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/UMDataScienceLab/Personalized_PCA"
+  },
+  {
+    "folder": "Paper_22-0815",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0815.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/iiduka-researches/202210-izumi"
+  },
+  {
+    "folder": "Paper_22-0816",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0816.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/yaoyzh/Unlabeled_PCA_NeurIPS2021"
+  },
+  {
+    "folder": "Paper_22-0832",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0832.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0846",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0846.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ehaxholli/CTE"
+  },
+  {
+    "folder": "Paper_22-0852",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0852.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0878",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0878.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/lasgroup/lbsgd-rl"
+  },
+  {
+    "folder": "Paper_22-0891",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0891.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/makora9143/ReyNet"
+  },
+  {
+    "folder": "Paper_22-0930",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0930.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0950",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0950.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/IVRL/RobustOverfit-HardInstance.git"
+  },
+  {
+    "folder": "Paper_22-0952",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0952.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0953",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0953.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/stephenslab/mr.ash.alpha"
+  },
+  {
+    "folder": "Paper_22-0956",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0956.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0965",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0965.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0979",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0979.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/juangamella/ut-lvce-paper"
+  },
+  {
+    "folder": "Paper_22-0980",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0980.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/MaStatLab/boostPM"
+  },
+  {
+    "folder": "Paper_22-0982",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0982.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0988",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-0988.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1024",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1024.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1026",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1026.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/UdayLab/PAMI"
+  },
+  {
+    "folder": "Paper_22-1036",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1036.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1038",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1038.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1040",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1040.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1062",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1062.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/imjaewon07/DANCE"
+  },
+  {
+    "folder": "Paper_22-1088",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1088.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1105",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1105.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/MingyuQi1995/Code-for-The-Non-Overlapping-Statistical-Approximation-to-Overlapping-Group-Lasso"
+  },
+  {
+    "folder": "Paper_22-1112",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1112.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1120",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1120.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/YangjingZhang/Dual-ALM-for-NPMLE"
+  },
+  {
+    "folder": "Paper_22-1123",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1123.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1124",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1124.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1126",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1126.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1127",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1127.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1137",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1137.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/shivtavker/constrained-classification"
+  },
+  {
+    "folder": "Paper_22-1159",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1159.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1170",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1170.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/awav/conjugate-gradient-sparse-gp"
+  },
+  {
+    "folder": "Paper_22-1189",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1189.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1197",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1197.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/MLI-lab/monotonic_risk_relationships"
+  },
+  {
+    "folder": "Paper_22-1198",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1198.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1207",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1207.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1218",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1218.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/isgibbs/DtACI"
+  },
+  {
+    "folder": "Paper_22-1228",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1228.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/qml-tn/grokking"
+  },
+  {
+    "folder": "Paper_22-1233",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1233.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ordukes/DRInference/tree/main"
+  },
+  {
+    "folder": "Paper_22-1236",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1236.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/oo0mmmm/GGD"
+  },
+  {
+    "folder": "Paper_22-1250",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1250.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1251",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1251.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1253",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1253.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1258",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1258.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/py-why/dowhy"
+  },
+  {
+    "folder": "Paper_22-1296",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1296.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1310",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1310.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1312",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1312.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/nerdslab/augmentation-theory"
+  },
+  {
+    "folder": "Paper_22-1313",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1313.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1317",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1317.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1324",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1324.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1326",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1326.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1337",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1337.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1338",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1338.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1344",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1344.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/cweitkamp3/DTMdemo"
+  },
+  {
+    "folder": "Paper_22-1347",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1347.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/StanislasDucotterd/Lipschitz_DSNN"
+  },
+  {
+    "folder": "Paper_22-1367",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1367.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/niyazil/DA-RP-ensemble_tuning"
+  },
+  {
+    "folder": "Paper_22-1369",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1369.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JimmyJHickey/RECaST"
+  },
+  {
+    "folder": "Paper_22-1384",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1384.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1389",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1389.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1392",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1392.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1396",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1396.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1409",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1409.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1434",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1434.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/imbirik/LieStationaryKernels"
+  },
+  {
+    "folder": "Paper_22-1443",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1443.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1482",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1482.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Laixishi/Robust-RL-with-KL-divergence"
+  },
+  {
+    "folder": "Paper_22-1491",
+    "vault": "v25",
+    "pdfFiles": [
+      "22-1491.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0005",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0005.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0038",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0038.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/LoryPack/GenerativeNetworksScoringRulesProbabilisticForecasting"
+  },
+  {
+    "folder": "Paper_23-0044",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0044.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0049",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0049.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://www.github.com/leepei/BM-Global/"
+  },
+  {
+    "folder": "Paper_23-0056",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0056.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0059",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0059.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0062",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0062.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0063",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0063.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0072",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0072.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0096",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0096.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0115",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0115.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/imbirik/LieStationaryKernels"
+  },
+  {
+    "folder": "Paper_23-0119",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0119.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0121",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0121.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0137",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0137.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/sunyx523/surprising-instabilities"
+  },
+  {
+    "folder": "Paper_23-0139",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0139.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0145",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0145.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/awslabs/fortuna"
+  },
+  {
+    "folder": "Paper_23-0154",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0154.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0159",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0159.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0166",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0166.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JulieKeisler/DRAGON"
+  },
+  {
+    "folder": "Paper_23-0167",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0167.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/mateuszgabor/nn_networks"
+  },
+  {
+    "folder": "Paper_23-0168",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0168.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0182",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0182.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0183",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0183.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0188",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0188.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/VikaNa/sBIC"
+  },
+  {
+    "folder": "Paper_23-0205",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0205.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/izabelaguiar/NNTuck"
+  },
+  {
+    "folder": "Paper_23-0215",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0215.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/desternylin/perfed"
+  },
+  {
+    "folder": "Paper_23-0220",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0220.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0223",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0223.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0234",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0234.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0237",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0237.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0253",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0253.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0254",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0254.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dp-rho/graphicalEvidence"
+  },
+  {
+    "folder": "Paper_23-0269",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0269.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/google-research/hyperbo/"
+  },
+  {
+    "folder": "Paper_23-0286",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0286.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/vioshyvo/JMLR2024"
+  },
+  {
+    "folder": "Paper_23-0295",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0295.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0296",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0296.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0314",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0314.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0322",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0322.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0347",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0347.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jeremyhengjm/UnbiasedScore"
+  },
+  {
+    "folder": "Paper_23-0349",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0349.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/HanbaekLyu/SRMM"
+  },
+  {
+    "folder": "Paper_23-0350",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0350.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/camjakub/Depth-Degeneracy-in-Neural-Networks"
+  },
+  {
+    "folder": "Paper_23-0353",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0353.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/vadimlebovici/eulearning"
+  },
+  {
+    "folder": "Paper_23-0356",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0356.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0361",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0361.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0371",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0371.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0379",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0379.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0383",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0383.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0386",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0386.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Evolutionary-Intelligence/pypop"
+  },
+  {
+    "folder": "Paper_23-0396",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0396.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/johertrich/Manifold_Mixture_VAEs"
+  },
+  {
+    "folder": "Paper_23-0397",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0397.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0413",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0413.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/tue-mps/OffPA2"
+  },
+  {
+    "folder": "Paper_23-0422",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0422.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0439",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0439.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0446",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0446.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/anna-neufeld/datathin_paper"
+  },
+  {
+    "folder": "Paper_23-0449",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0449.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0450",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0450.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/YINDAIYING/Learnability-of-Linear-Port-Hamiltonian-Systems"
+  },
+  {
+    "folder": "Paper_23-0451",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0451.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/simonvary/landing-stiefel"
+  },
+  {
+    "folder": "Paper_23-0456",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0456.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0461",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0461.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/EvaFlower/GARNet"
+  },
+  {
+    "folder": "Paper_23-0466",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0466.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/liammadden/sgd"
+  },
+  {
+    "folder": "Paper_23-0487",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0487.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/pgmpy"
+  },
+  {
+    "folder": "Paper_23-0488",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0488.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/PKU-MARL/HARL"
+  },
+  {
+    "folder": "Paper_23-0493",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0493.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0495",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0495.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jfeldman396/GMCImpute"
+  },
+  {
+    "folder": "Paper_23-0518",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0518.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://doi.org/10.5061/dryad.dncjsxm4h"
+  },
+  {
+    "folder": "Paper_23-0522",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0522.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0526",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0526.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0528",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0528.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/CyberneticSCL/TKL-version-0.9"
+  },
+  {
+    "folder": "Paper_23-0536",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0536.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jake-soloff/subbagging-experiments"
+  },
+  {
+    "folder": "Paper_23-0537",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0537.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/PKU-DAIR/open-box"
+  },
+  {
+    "folder": "Paper_23-0547",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0547.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0549",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0549.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0552",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0552.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0554",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0554.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0567",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0567.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0568",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0568.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Learning-of-Dynamic-Processes/memorycapacity"
+  },
+  {
+    "folder": "Paper_23-0570",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0570.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/RoelBouman/outlierdetection"
+  },
+  {
+    "folder": "Paper_23-0572",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0572.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Thinklab-SJTU/pygmtools"
+  },
+  {
+    "folder": "Paper_23-0576",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0576.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0580",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0580.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0585",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0585.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jwsohn612/DPTDA"
+  },
+  {
+    "folder": "Paper_23-0597",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0597.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/qy707/DSFNO"
+  },
+  {
+    "folder": "Paper_23-0607",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0607.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/XinyuChen-hey/Optimal-Weighted-Random-Forests"
+  },
+  {
+    "folder": "Paper_23-0615",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0615.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/michael-psenka/manifold-linearization"
+  },
+  {
+    "folder": "Paper_23-0636",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0636.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/v0lta/PyTorch-Wavelet-Toolbox"
+  },
+  {
+    "folder": "Paper_23-0643",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0643.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0645",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0645.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0651",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0651.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0653",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0653.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ADSIHT/ADSIHT"
+  },
+  {
+    "folder": "Paper_23-0661",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0661.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/CausalML/LocalizedDebiasedMachineLearning"
+  },
+  {
+    "folder": "Paper_23-0669",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0669.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0677",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0677.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0680",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0680.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/vict0rsch/PhAST"
+  },
+  {
+    "folder": "Paper_23-0681",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0681.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/PKU-Alignment/omnisafe"
+  },
+  {
+    "folder": "Paper_23-0698",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0698.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0699",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0699.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JuliaHerbinger/gadget/"
+  },
+  {
+    "folder": "Paper_23-0708",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0708.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/menghsuanhsieh/tangential-wasserstein-projection"
+  },
+  {
+    "folder": "Paper_23-0733",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0733.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0739",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0739.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jjcherian/fairaudit"
+  },
+  {
+    "folder": "Paper_23-0740",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0740.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0743",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0743.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/DeepTransport/tensor-ssm-paper-demo"
+  },
+  {
+    "folder": "Paper_23-0744",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0744.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0764",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0764.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0768",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0768.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0777",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0777.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dLDS-Decomposed-Linear-Dynamics"
+  },
+  {
+    "folder": "Paper_23-078",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-078.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0783",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0783.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0791",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0791.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/meysamalishahi/Linear-Distance-Metric-Learning"
+  },
+  {
+    "folder": "Paper_23-0802",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0802.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0803",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0803.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0805",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0805.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0810",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0810.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/bokgyeong/Diagnostics"
+  },
+  {
+    "folder": "Paper_23-0811",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0811.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/RuiQiu01/Code_RFWLFR.git"
+  },
+  {
+    "folder": "Paper_23-0816",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0816.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0824",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0824.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0831",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0831.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0834",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0834.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0853",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0853.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0856",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0856.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://gitlab.gwdg.de/michel.groppe/eot-lca-simulations"
+  },
+  {
+    "folder": "Paper_23-0864",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0864.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0866",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0866.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0868",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0868.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://sites.google.com/view/symbolicsupervision"
+  },
+  {
+    "folder": "Paper_23-0870",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0870.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0871",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0871.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0878",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0878.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0879",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0879.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0882",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0882.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0888",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0888.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/discovershu/DRO_survival"
+  },
+  {
+    "folder": "Paper_23-0889",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0889.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0893",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0893.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0899",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0899.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/EhsanEI/lar/"
+  },
+  {
+    "folder": "Paper_23-0912",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0912.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0913",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0913.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/boschresearch/dist-mbrl"
+  },
+  {
+    "folder": "Paper_23-0914",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0914.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0916",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0916.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0918",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0918.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0939",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0939.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JamesMMurphy11/FermatDistances"
+  },
+  {
+    "folder": "Paper_23-0957",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0957.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0961",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0961.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0963",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0963.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://pygod.org"
+  },
+  {
+    "folder": "Paper_23-0965",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0965.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Matthieu-Cordonnier/convergence-mpgnn/"
+  },
+  {
+    "folder": "Paper_23-0970",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0970.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/py-why/causal-learn"
+  },
+  {
+    "folder": "Paper_23-0982",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0982.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/lorenzrichter/PDE-backward-solver"
+  },
+  {
+    "folder": "Paper_23-0984",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0984.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0985",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-0985.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1010",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1010.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/google-deepmind/PGMax"
+  },
+  {
+    "folder": "Paper_23-1013",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1013.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/aoiang/LaMOO"
+  },
+  {
+    "folder": "Paper_23-1015",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1015.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/rgiordan/DADVIPaper"
+  },
+  {
+    "folder": "Paper_23-1025",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1025.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1027",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1027.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/adaptive-intelligent-robotics/QDax"
+  },
+  {
+    "folder": "Paper_23-1031",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1031.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1040",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1040.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/philipco/structured_noise"
+  },
+  {
+    "folder": "Paper_23-1042",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1042.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1048",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1048.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Arhit-Chakrabarti/GDPSamp"
+  },
+  {
+    "folder": "Paper_23-1052",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1052.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1058",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1058.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/mberaha/BNPSketching"
+  },
+  {
+    "folder": "Paper_23-1061",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1061.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1066",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1066.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/IreneTubikanec/MMLH"
+  },
+  {
+    "folder": "Paper_23-1072",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1072.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1073",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1073.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/sail-sg/win"
+  },
+  {
+    "folder": "Paper_23-1075",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1075.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1077",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1077.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1086",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1086.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1096",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1096.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1134",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1134.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Jbrich95/CensoredNeuralEstimators"
+  },
+  {
+    "folder": "Paper_23-1145",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1145.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1149",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1149.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1159",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1159.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1163",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1163.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1174",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1174.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/stellatogrp/l2ws"
+  },
+  {
+    "folder": "Paper_23-1180",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1180.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/uiuctml/GOAT"
+  },
+  {
+    "folder": "Paper_23-1185",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1185.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/killianfmeehan/topological_node2vec"
+  },
+  {
+    "folder": "Paper_23-1187",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1187.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/udellgroup/PROMISE"
+  },
+  {
+    "folder": "Paper_23-1202",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1202.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/XiangxiangXu/NFE"
+  },
+  {
+    "folder": "Paper_23-1213",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1213.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1215",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1215.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/WanliHongC/Neural-Collapse"
+  },
+  {
+    "folder": "Paper_23-1225",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1225.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1228",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1228.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/minjie-wang/GAMPI"
+  },
+  {
+    "folder": "Paper_23-1245",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1245.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1257",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1257.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1261",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1261.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/nathanaelbosch/parallel-in-time-ode-filters"
+  },
+  {
+    "folder": "Paper_23-1271",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1271.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1280",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1280.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1285",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1285.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/google-deepmind/sam_edge"
+  },
+  {
+    "folder": "Paper_23-1287",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1287.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/heshandevaka/Trade-Off-MOL"
+  },
+  {
+    "folder": "Paper_23-1318",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1318.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/facebookresearch/fairseq/tree/main/examples/mms"
+  },
+  {
+    "folder": "Paper_23-1323",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1323.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1360",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1360.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1365",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1365.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1368",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1368.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1372",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1372.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1376",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1376.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/patrickfinke/memo"
+  },
+  {
+    "folder": "Paper_23-1385",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1385.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/tdfalc/regression-markets"
+  },
+  {
+    "folder": "Paper_23-1397",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1397.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/cschultheiss/nl_GOF"
+  },
+  {
+    "folder": "Paper_23-1400",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1400.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1405",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1405.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1409",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1409.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1415",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1415.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/sahandrez/homomorphic_policy_gradient"
+  },
+  {
+    "folder": "Paper_23-1422",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1422.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1436",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1436.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1444",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1444.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/aeon-toolkit/aeon"
+  },
+  {
+    "folder": "Paper_23-1484",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1484.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1508",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1508.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dodaltuin/jax-pigp/tree/main/examples/BCGPs"
+  },
+  {
+    "folder": "Paper_23-1511",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1511.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1515",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1515.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1521",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1521.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1522",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1522.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1523",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1523.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1526",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1526.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1543",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1543.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1547",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1547.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://ma-lab-berkeley.github.io/CRATE"
+  },
+  {
+    "folder": "Paper_23-1549",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1549.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1553",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1553.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jv-rv/split-conformal-nonexchangeable"
+  },
+  {
+    "folder": "Paper_23-1563",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1563.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Karlmyh/LPCT"
+  },
+  {
+    "folder": "Paper_23-1573",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1573.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/FlorentinGuth/Rainbow"
+  },
+  {
+    "folder": "Paper_23-1574",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1574.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/abess-team/skscope"
+  },
+  {
+    "folder": "Paper_23-1577",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1577.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/emliang/Homeomorphic-Projection"
+  },
+  {
+    "folder": "Paper_23-1599",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1599.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1610",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1610.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/samsungsds-research-papers/LGVR"
+  },
+  {
+    "folder": "Paper_23-1612",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1612.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/facebookresearch/BenchMARL"
+  },
+  {
+    "folder": "Paper_23-1624",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1624.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JordanAwan/OptimizingNoiseForFDP"
+  },
+  {
+    "folder": "Paper_23-1627",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1627.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1630",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1630.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1663",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1663.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1700",
+    "vault": "v25",
+    "pdfFiles": [
+      "23-1700.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/yuqiawu/PGiPN"
+  },
+  {
+    "folder": "Paper_24-0006",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0006.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0017",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0017.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/bawalla2/JMLR-2024"
+  },
+  {
+    "folder": "Paper_24-0023",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0023.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/microsoft/promptbench"
+  },
+  {
+    "folder": "Paper_24-0029",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0029.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0039",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0039.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/gabrielrioux/EntropicGromovWasserstein"
+  },
+  {
+    "folder": "Paper_24-0040",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0040.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0066",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0066.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0067",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0067.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0087",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0087.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dtak/rethinking_discount_reg_public"
+  },
+  {
+    "folder": "Paper_24-0110",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0110.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/pyt-team"
+  },
+  {
+    "folder": "Paper_24-0158",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0158.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0162",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0162.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/NBoulle/OperatorLearningAdjoint"
+  },
+  {
+    "folder": "Paper_24-0196",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0196.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttp://github.com/facebookresearch/pearl"
+  },
+  {
+    "folder": "Paper_24-0206",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0206.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0215",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0215.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0220",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0220.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/aryol/GOTU"
+  },
+  {
+    "folder": "Paper_24-0227",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0227.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0235",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0235.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/hongchengkuan/Inclusive_VI_NSPs"
+  },
+  {
+    "folder": "Paper_24-0248",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0248.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/rl-tools/rl-tools"
+  },
+  {
+    "folder": "Paper_24-0268",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0268.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/MattWerenski/Adversarial-OT"
+  },
+  {
+    "folder": "Paper_24-0313",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0313.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/PredictiveIntelligenceLab/jaxpi/tree/pirate"
+  },
+  {
+    "folder": "Paper_24-0400",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0400.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/UMDataScienceLab/TCMF"
+  },
+  {
+    "folder": "Paper_24-0404",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0404.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/keras-team/keras-hub"
+  },
+  {
+    "folder": "Paper_24-0511",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0511.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/andrewthan/Missing-Mass"
+  },
+  {
+    "folder": "Paper_24-0605",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0605.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0677",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0677.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dssg/aequitas"
+  },
+  {
+    "folder": "Paper_24-0739",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0739.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/PyDMD/PyDMD"
+  },
+  {
+    "folder": "Paper_24-0853",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0853.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://catalog.confiance.ai/records/4fx8n-6t612"
+  },
+  {
+    "folder": "Paper_24-0890",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0890.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0895",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0895.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0906",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0906.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0991",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-0991.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://speechbrain.github.io/"
+  },
+  {
+    "folder": "Paper_24-1189",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-1189.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1220",
+    "vault": "v25",
+    "pdfFiles": [
+      "24-1220.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_18-073",
+    "vault": "v26",
+    "pdfFiles": [
+      "18-073.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_19-159",
+    "vault": "v26",
+    "pdfFiles": [
+      "19-159.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_20-1396",
+    "vault": "v26",
+    "pdfFiles": [
+      "20-1396.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_20-593",
+    "vault": "v26",
+    "pdfFiles": [
+      "20-593.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0039",
+    "vault": "v26",
+    "pdfFiles": [
+      "21-0039.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0068",
+    "vault": "v26",
+    "pdfFiles": [
+      "21-0068.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0095",
+    "vault": "v26",
+    "pdfFiles": [
+      "21-0095.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0241",
+    "vault": "v26",
+    "pdfFiles": [
+      "21-0241.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/tobiasschumacher/quantification_paper"
+  },
+  {
+    "folder": "Paper_21-0725",
+    "vault": "v26",
+    "pdfFiles": [
+      "21-0725.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_21-0930",
+    "vault": "v26",
+    "pdfFiles": [
+      "21-0930.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0136",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0136.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0246",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0246.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0300",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0300.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0372",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0372.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JiajingZ/CopulaSensitivity"
+  },
+  {
+    "folder": "Paper_22-0459",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0459.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0523",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0523.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0622",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0622.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0664",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0664.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/PierreMarion23/scaling-resnets"
+  },
+  {
+    "folder": "Paper_22-0706",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0706.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0758",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0758.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0828",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0828.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/relaxedGP/regp_paper_experiments"
+  },
+  {
+    "folder": "Paper_22-0863",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0863.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0887",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0887.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0896",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0896.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/xiangchen-stat/Bayesian_Modeling_Mechanistic_Systems"
+  },
+  {
+    "folder": "Paper_22-0973",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-0973.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ththarkonen/smc2-gp-moe"
+  },
+  {
+    "folder": "Paper_22-1009",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1009.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/PKU-ML/GARC"
+  },
+  {
+    "folder": "Paper_22-1133",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1133.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dccuchile/wefe"
+  },
+  {
+    "folder": "Paper_22-1157",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1157.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1179",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1179.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1262",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1262.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1271",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1271.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/vroulet/ilqc"
+  },
+  {
+    "folder": "Paper_22-1380",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1380.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/MRayyanS/FLIPS"
+  },
+  {
+    "folder": "Paper_22-1421",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1421.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1428",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1428.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1455",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1455.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-1516",
+    "vault": "v26",
+    "pdfFiles": [
+      "22-1516.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/SinaAkbarii/min_cost_intervention"
+  },
+  {
+    "folder": "Paper_23-0002",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0002.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/xiexd569/BNs_under_Conditioning"
+  },
+  {
+    "folder": "Paper_23-0036",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0036.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/andreabertazzi/splittingschemes_PDMP"
+  },
+  {
+    "folder": "Paper_23-0058",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0058.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0102",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0102.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/deshen24/principal-component-regression"
+  },
+  {
+    "folder": "Paper_23-0142",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0142.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0161",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0161.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0178",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0178.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-025",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-025.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0272",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0272.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/bluejw/BayesDCG"
+  },
+  {
+    "folder": "Paper_23-0291",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0291.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/andrewcharlesjones/multi-group-GP"
+  },
+  {
+    "folder": "Paper_23-0292",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0292.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0309",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0309.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/snigdhagit/Distributed-Selectinf"
+  },
+  {
+    "folder": "Paper_23-0335",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0335.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/panzhaooo/transfer-learning-survival-ITR"
+  },
+  {
+    "folder": "Paper_23-0343",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0343.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0345",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0345.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0381",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0381.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ruoxut/FunctionalTreatment"
+  },
+  {
+    "folder": "Paper_23-0384",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0384.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0444",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0444.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/peterwmacd/fase"
+  },
+  {
+    "folder": "Paper_23-0455",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0455.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/AlanNawzadAmin/Kernels-with-guarantees"
+  },
+  {
+    "folder": "Paper_23-0505",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0505.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0514",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0514.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Zhanyu-Wang/Differentially_Private_Bootstrap"
+  },
+  {
+    "folder": "Paper_23-0560",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0560.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/GraphPKU/LabelingTrick"
+  },
+  {
+    "folder": "Paper_23-0573",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0573.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0624",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0624.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0657",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0657.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0659",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0659.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0660",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0660.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/DqGao/MSTP"
+  },
+  {
+    "folder": "Paper_23-0671",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0671.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0714",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0714.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0748",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0748.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/AdelNabli/DADAO/"
+  },
+  {
+    "folder": "Paper_23-0806",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0806.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0832",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0832.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0902",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0902.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ytstat/RL-MTL-TL"
+  },
+  {
+    "folder": "Paper_23-0905",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0905.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0943",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0943.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0953",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-0953.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1022",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1022.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1053",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1053.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1078",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1078.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1104",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1104.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1158",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1158.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/microscopic-image-analysis/geosss"
+  },
+  {
+    "folder": "Paper_23-1160",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1160.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/corwinliu9669/COPS"
+  },
+  {
+    "folder": "Paper_23-1166",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1166.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/infamoussoap/ConvexHull"
+  },
+  {
+    "folder": "Paper_23-1168",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1168.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1188",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1188.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1199",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1199.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Flo771994/MMD_tests_for_model_selection"
+  },
+  {
+    "folder": "Paper_23-1219",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1219.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1234",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1234.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/KeruWu/Roles_CICs"
+  },
+  {
+    "folder": "Paper_23-1254",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1254.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1258",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1258.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1288",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1288.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1290",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1290.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/LeungSamWai/Finite-expression-method"
+  },
+  {
+    "folder": "Paper_23-1317",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1317.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/alexpghayes/network-mediation-replication"
+  },
+  {
+    "folder": "Paper_23-1350",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1350.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1359",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1359.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1396",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1396.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1401",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1401.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1424",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1424.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1428",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1428.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/DPBayes/NAPSU-MQ-bayesian-downstream-experiments"
+  },
+  {
+    "folder": "Paper_23-1472",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1472.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/lim0606/ddo"
+  },
+  {
+    "folder": "Paper_23-1475",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1475.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1490",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1490.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1504",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1504.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1512",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1512.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1519",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1519.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1551",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1551.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://gitlab.com/achatali/efficient-numerical-integration-in-rkhs-via-ls-sampling"
+  },
+  {
+    "folder": "Paper_23-1565",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1565.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1576",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1576.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1578",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1578.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1581",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1581.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1583",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1583.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1587",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1587.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/hjmarquis/SMMAL"
+  },
+  {
+    "folder": "Paper_23-1590",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1590.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/xxweka/MIV"
+  },
+  {
+    "folder": "Paper_23-1605",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1605.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1633",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1633.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1634",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1634.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/TsingZ0/PFLlib"
+  },
+  {
+    "folder": "Paper_23-1635",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1635.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1672",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1672.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/qitianwu/DIFFormer"
+  },
+  {
+    "folder": "Paper_23-1679",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1679.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1691",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1691.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1707",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1707.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-1724",
+    "vault": "v26",
+    "pdfFiles": [
+      "23-1724.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/chriswang030/OperatorLearningforHPDEs"
+  },
+  {
+    "folder": "Paper_24-0008",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0008.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/scikit-learn-contrib/skglm"
+  },
+  {
+    "folder": "Paper_24-0010",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0010.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/abess-team/PERMITS"
+  },
+  {
+    "folder": "Paper_24-0043",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0043.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://marcometer.github.io/jmlr_2024.github.io/"
+  },
+  {
+    "folder": "Paper_24-0046",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0046.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/heech31/SEDA"
+  },
+  {
+    "folder": "Paper_24-0047",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0047.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Heimine/PNC_DLN"
+  },
+  {
+    "folder": "Paper_24-0048",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0048.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0052",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0052.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/mkrtl/BoostingDAGs"
+  },
+  {
+    "folder": "Paper_24-0054",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0054.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0056",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0056.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/qlu-lab/pspa"
+  },
+  {
+    "folder": "Paper_24-0059",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0059.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/IgorSokoloff/ef21_b-w_experiements_source_code"
+  },
+  {
+    "folder": "Paper_24-0060",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0060.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0061",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0061.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0065",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0065.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0094",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0094.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Abhinek-Shukla/SGD-EBS"
+  },
+  {
+    "folder": "Paper_24-0100",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0100.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0119",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0119.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0153",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0153.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0187",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0187.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0192",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0192.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0193",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0193.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0194",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0194.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/acarturk-e/score-based-crl"
+  },
+  {
+    "folder": "Paper_24-0197",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0197.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0201",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0201.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0204",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0204.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/KMichaelMartini/DVMIB"
+  },
+  {
+    "folder": "Paper_24-0233",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0233.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ShiehShieh/FedPOHCS"
+  },
+  {
+    "folder": "Paper_24-0245",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0245.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/100shpaik/"
+  },
+  {
+    "folder": "Paper_24-0253",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0253.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/CMoucer/Geometry_Dependent_Matching_Pursuit"
+  },
+  {
+    "folder": "Paper_24-0255",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0255.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0261",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0261.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0267",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0267.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0270",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0270.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0276",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0276.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/oscarkey/composite-tests"
+  },
+  {
+    "folder": "Paper_24-0309",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0309.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0322",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0322.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0343",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0343.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/MachineLearningBCAM/Supervised-learning-evolving-task-JMLR-2025"
+  },
+  {
+    "folder": "Paper_24-0352",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0352.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/chengstark/Interpretable-Dataset-Difference-Explanation"
+  },
+  {
+    "folder": "Paper_24-0359",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0359.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/clbonet/sliced-wasserstein_distances_and_flows_on_cartan-hadamard_manifolds"
+  },
+  {
+    "folder": "Paper_24-0365",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0365.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/rohitkanrar/changeAUC"
+  },
+  {
+    "folder": "Paper_24-0383",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0383.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/thuml/depyf"
+  },
+  {
+    "folder": "Paper_24-0384",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0384.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ban-epfl/rcd"
+  },
+  {
+    "folder": "Paper_24-0385",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0385.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/boxinz17/FL-Client-Sampling"
+  },
+  {
+    "folder": "Paper_24-0397",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0397.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JasonJiaxiangLi/Manifold_bilevel"
+  },
+  {
+    "folder": "Paper_24-0408",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0408.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/pamattei/Getting-Better-Ensembles"
+  },
+  {
+    "folder": "Paper_24-0425",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0425.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0437",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0437.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0439",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0439.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://test-time-training.github.io/video"
+  },
+  {
+    "folder": "Paper_24-0452",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0452.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0454",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0454.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/VirtuosoResearch/Transfer_learning_random_matrix_simulations"
+  },
+  {
+    "folder": "Paper_24-0458",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0458.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0469",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0469.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0472",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0472.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/sebastian-engelke/extremal_latent_learning"
+  },
+  {
+    "folder": "Paper_24-0486",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0486.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/MichiSucker/Learning-to-Optimize-with-PAC-Bayes"
+  },
+  {
+    "folder": "Paper_24-0493",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0493.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0496",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0496.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/LukasZierahn/A-Unified-Analysis-of-Nonstochastic-Delayed-Feedback"
+  },
+  {
+    "folder": "Paper_24-0523",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0523.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/adonis-dym/Convergence-Rate-RMSProp"
+  },
+  {
+    "folder": "Paper_24-0530",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0530.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0565",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0565.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/AlejandrodelaConcha/Collaborative-Likelihood-Ratio-Estimation-over-Graphs"
+  },
+  {
+    "folder": "Paper_24-0579",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0579.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0586",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0586.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JChemseddine/Conditional_Wasserstein_Distances"
+  },
+  {
+    "folder": "Paper_24-0589",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0589.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0606",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0606.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/addat10/Nat-Gradient-ELBO.git"
+  },
+  {
+    "folder": "Paper_24-0619",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0619.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/mikkasprzak/laplace_approximation.git"
+  },
+  {
+    "folder": "Paper_24-0636",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0636.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0658",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0658.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dodo47/affineSNN"
+  },
+  {
+    "folder": "Paper_24-0668",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0668.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/liyipeng00/SFL"
+  },
+  {
+    "folder": "Paper_24-0699",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0699.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/mlazzaretto/Invariant-Subspace-Decomposition"
+  },
+  {
+    "folder": "Paper_24-0700",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0700.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/anonymous1596/extending-temperature-scaling"
+  },
+  {
+    "folder": "Paper_24-0720",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0720.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0737",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0737.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0745",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0745.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dinoSciML/geometric_mcmc"
+  },
+  {
+    "folder": "Paper_24-0752",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0752.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jacob-roth/superquantile-opt"
+  },
+  {
+    "folder": "Paper_24-0755",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0755.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/stellatogrp/data_driven_optimizer_guarantees"
+  },
+  {
+    "folder": "Paper_24-0781",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0781.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0829",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0829.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0847",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0847.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0848",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0848.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0878",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0878.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/charlesm93/VI-ordering"
+  },
+  {
+    "folder": "Paper_24-0879",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0879.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/EdoardoCalvello/TransformerNeuralOperators"
+  },
+  {
+    "folder": "Paper_24-0884",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0884.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/WeiqiWangMath/PINN_high_dimensional_PDE"
+  },
+  {
+    "folder": "Paper_24-0891",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0891.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0894",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0894.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0902",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0902.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0924",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0924.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/zcheng-a/LCD_kNN"
+  },
+  {
+    "folder": "Paper_24-0925",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0925.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ErnestoArayaV/dynamic_synch"
+  },
+  {
+    "folder": "Paper_24-0944",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-0944.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/mines-opt-ml/laplace-inf-conv"
+  },
+  {
+    "folder": "Paper_24-1000",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1000.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/huggingface/datablations"
+  },
+  {
+    "folder": "Paper_24-1009",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1009.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://gitlab.laas.fr/ccomte/policy-gradient-reinforcement-learning"
+  },
+  {
+    "folder": "Paper_24-1014",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1014.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://leap-stc.github.io/ClimSim"
+  },
+  {
+    "folder": "Paper_24-1020",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1020.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/omron-sinicx/midpoint_learning"
+  },
+  {
+    "folder": "Paper_24-1024",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1024.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/leoduan/graph_acc_mcmc"
+  },
+  {
+    "folder": "Paper_24-1047",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1047.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1052",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1052.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1108",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1108.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1112",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1112.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1113",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1113.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dice-group/Ontolearn"
+  },
+  {
+    "folder": "Paper_24-1126",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1126.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/nikitazozoulenko/kernel-timeseries-anomaly-detection"
+  },
+  {
+    "folder": "Paper_24-1131",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1131.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1148",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1148.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1158",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1158.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1166",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1166.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1178",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1178.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/BertilleFollain/BKerNN"
+  },
+  {
+    "folder": "Paper_24-1179",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1179.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/bonStats/BayesScoreCal.jl"
+  },
+  {
+    "folder": "Paper_24-1184",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1184.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1185",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1185.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/geometric-kernels/GeometricKernels"
+  },
+  {
+    "folder": "Paper_24-1221",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1221.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1229",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1229.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1243",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1243.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1258",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1258.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1278",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1278.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/AI-and-Quantum-Computing/PIKAN"
+  },
+  {
+    "folder": "Paper_24-1297",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1297.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1307",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1307.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/pengj97/LPA"
+  },
+  {
+    "folder": "Paper_24-1315",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1315.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/nzolman/unified-symmetry-ml"
+  },
+  {
+    "folder": "Paper_24-1335",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1335.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/hong-niu/dgm24"
+  },
+  {
+    "folder": "Paper_24-1353",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1353.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/automl/deepcave"
+  },
+  {
+    "folder": "Paper_24-1365",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1365.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/XingLLiu/robust-kernel-test"
+  },
+  {
+    "folder": "Paper_24-1366",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1366.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1461",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1461.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1476",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1476.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/nerfstudio-project/gsplat/"
+  },
+  {
+    "folder": "Paper_24-1477",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1477.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/proroklab/HetGPPO"
+  },
+  {
+    "folder": "Paper_24-1494",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1494.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dholzmueller/sampling_experiments"
+  },
+  {
+    "folder": "Paper_24-1503",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1503.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1515",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1515.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1516",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1516.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1521",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1521.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1523",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1523.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/eboursier/early_alignment"
+  },
+  {
+    "folder": "Paper_24-1530",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1530.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1533",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1533.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1536",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1536.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/NathanDoumeche/numerical_PIML_kernel"
+  },
+  {
+    "folder": "Paper_24-1540",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1540.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/experimental-design/bofire"
+  },
+  {
+    "folder": "Paper_24-1547",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1547.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1574",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1574.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1575",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1575.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1584",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1584.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1657",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1657.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/AtomXT/coordinate-descent-for-bayesian-networks"
+  },
+  {
+    "folder": "Paper_24-1662",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1662.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jurobodik/Causal_CPCM.git"
+  },
+  {
+    "folder": "Paper_24-1729",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1729.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/hi-paris/Lowrankdensity"
+  },
+  {
+    "folder": "Paper_24-1769",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1769.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/munnath/jackpot"
+  },
+  {
+    "folder": "Paper_24-1779",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1779.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/vpnsctl/MarkovApproxMatern"
+  },
+  {
+    "folder": "Paper_24-1789",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1789.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/gabrielarpino/AMP_chgpt_reg"
+  },
+  {
+    "folder": "Paper_24-1888",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1888.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1906",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1906.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1953",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1953.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1960",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1960.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1961",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1961.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/deep-spin/HFYN"
+  },
+  {
+    "folder": "Paper_24-1962",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1962.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JordanAwan/SeaBlue"
+  },
+  {
+    "folder": "Paper_24-1985",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1985.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1989",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1989.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1991",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-1991.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2001",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2001.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2016",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2016.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Jong-Min-Moon/optimal-local-dp-two-sample.git"
+  },
+  {
+    "folder": "Paper_24-2032",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2032.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2047",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2047.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2050",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2050.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2110",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2110.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/lightning-uq-box/lightning-uq-box"
+  },
+  {
+    "folder": "Paper_24-2130",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2130.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JuliaGraphs/GraphNeuralNetworks.jl"
+  },
+  {
+    "folder": "Paper_24-2137",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2137.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2141",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2141.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ml-stat-Sustech/TorchCP"
+  },
+  {
+    "folder": "Paper_24-2158",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2158.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ChuanH6/SIPM"
+  },
+  {
+    "folder": "Paper_24-2175",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2175.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Andrea-Perin/gpsymm"
+  },
+  {
+    "folder": "Paper_24-2189",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2189.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2224",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2224.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2230",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2230.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2243",
+    "vault": "v26",
+    "pdfFiles": [
+      "24-2243.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0022",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0022.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0035",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0035.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/htlambley/functional_autoencoders"
+  },
+  {
+    "folder": "Paper_25-0134",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0134.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/ShihaoShao-GH/ICT-decomposition-and-equivariant-bases"
+  },
+  {
+    "folder": "Paper_25-0171",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0171.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/LingxiaoShawn/USD3"
+  },
+  {
+    "folder": "Paper_25-0183",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0183.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/aizeny/manapprox"
+  },
+  {
+    "folder": "Paper_25-0206",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0206.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0210",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0210.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0211",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0211.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0272",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0272.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0356",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0356.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/aangelopoulos/gradient-equilibrium"
+  },
+  {
+    "folder": "Paper_25-0397",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0397.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0485",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0485.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/LetenoThibaud/wasserstein_fair_classification"
+  },
+  {
+    "folder": "Paper_25-0500",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0500.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0512",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0512.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/LAMDA-Tabular/TALENT"
+  },
+  {
+    "folder": "Paper_25-0544",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0544.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0613",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0613.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0657",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0657.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0677",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0677.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0763",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-0763.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/12ramsake/DP-MVT-Medians"
+  },
+  {
+    "folder": "Paper_25-1089",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-1089.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/akk0135/beyond_origin_experiments"
+  },
+  {
+    "folder": "Paper_25-1130",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-1130.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/computationalevolutionarymorphometry/hyperiax/"
+  },
+  {
+    "folder": "Paper_25-1161",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-1161.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://tumcps.github.io/CORA/"
+  },
+  {
+    "folder": "Paper_25-1243",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-1243.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/tanganke/fusion_bench"
+  },
+  {
+    "folder": "Paper_25-1380",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-1380.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-1383",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-1383.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/KonstantinRiedl/NNPDEs"
+  },
+  {
+    "folder": "Paper_25-1654",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-1654.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/google-deepmind/alphageometry2"
+  },
+  {
+    "folder": "Paper_25-1751",
+    "vault": "v26",
+    "pdfFiles": [
+      "25-1751.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://anonymous.4open.science/r/certified_machine_unlearning-4927"
+  },
+  {
+    "folder": "Paper_22-0481",
+    "vault": "v27",
+    "pdfFiles": [],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_22-0483",
+    "vault": "v27",
+    "pdfFiles": [
+      "22-0483.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/sbieringer/csMALA"
+  },
+  {
+    "folder": "Paper_22-1194",
+    "vault": "v27",
+    "pdfFiles": [
+      "22-1194.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Air-8/SPA_CLUB"
+  },
+  {
+    "folder": "Paper_22-1436",
+    "vault": "v27",
+    "pdfFiles": [
+      "22-1436.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0157",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-0157.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0274",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-0274.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0425",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-0425.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0440",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-0440.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0535",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-0535.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0737",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-0737.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0944",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-0944.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0946",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-0946.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_23-0958",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-0958.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jr-ouyang/CtxBandit"
+  },
+  {
+    "folder": "Paper_23-1023",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-1023.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://sites.google.com/view/yuhangliu/projects/suave"
+  },
+  {
+    "folder": "Paper_23-1249",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-1249.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/msaremi/sn2"
+  },
+  {
+    "folder": "Paper_23-1465",
+    "vault": "v27",
+    "pdfFiles": [
+      "23-1465.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0020",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-0020.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0290",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-0290.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0428",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-0428.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/AleksiAvela/emco"
+  },
+  {
+    "folder": "Paper_24-0456",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-0456.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0526",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-0526.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/MiaCora/Two-way-Node-Popularity-Model"
+  },
+  {
+    "folder": "Paper_24-0637",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-0637.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0680",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-0680.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-0783",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-0783.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/SophieJaffard/CHANI"
+  },
+  {
+    "folder": "Paper_24-0792",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-0792.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/jonaskat87/AMD"
+  },
+  {
+    "folder": "Paper_24-1057",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-1057.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1139",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-1139.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1199",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-1199.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-1592",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-1592.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/estherrolf/tree_mapping/"
+  },
+  {
+    "folder": "Paper_24-1840",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-1840.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/iutzeler/skwdro"
+  },
+  {
+    "folder": "Paper_24-1901",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-1901.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2030",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-2030.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_24-2207",
+    "vault": "v27",
+    "pdfFiles": [
+      "24-2207.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/nicolagnecco/bcf-numerical-experiments"
+  },
+  {
+    "folder": "Paper_25-0012",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0012.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/twugithub/Tensor-ScaledGD"
+  },
+  {
+    "folder": "Paper_25-0121",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0121.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0151",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0151.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0185",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0185.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0376",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0376.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/Li-Chenqhao/DANNCE"
+  },
+  {
+    "folder": "Paper_25-0458",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0458.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0549",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0549.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/addskj2002/AttentionMD"
+  },
+  {
+    "folder": "Paper_25-0668",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0668.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0746",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0746.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-0858",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0858.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/dinoSciML/dinox"
+  },
+  {
+    "folder": "Paper_25-0899",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0899.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/EWeinstein/HCM"
+  },
+  {
+    "folder": "Paper_25-0989",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-0989.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-1017",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-1017.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-1024",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-1024.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/JuliaDiff/DifferentiationInterface.jl"
+  },
+  {
+    "folder": "Paper_25-1106",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-1106.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-1214",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-1214.pdf"
+    ],
+    "codeLink": null
+  },
+  {
+    "folder": "Paper_25-1557",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-1557.pdf"
+    ],
+    "codeLink": "Code repository/website available at:\r\nhttps://github.com/cvs-health/uqlm"
+  },
+  {
+    "folder": "Paper_25-2745",
+    "vault": "v27",
+    "pdfFiles": [
+      "25-2745.pdf"
+    ],
+    "codeLink": null
+  }
+]
