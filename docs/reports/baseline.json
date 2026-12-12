@@ -1,0 +1,387 @@
+{
+  "generated_at": "2026-12-12T14:51:41.140723+00:00",
+  "interpreter": {
+    "version": "3.15.2",
+    "executable": "D:\\program_software\\sdks\\Python315\\python.exe",
+    "platform": "win32"
+  },
+  "inventory": {
+    "personal_assistance/src": {
+      "py_files": 132,
+      "lines": 63009,
+      "parsed": 132
+    },
+    "apps": {
+      "py_files": 18,
+      "lines": 4133,
+      "parsed": 18
+    },
+    "src": {
+      "py_files": 4,
+      "lines": 198,
+      "parsed": 4
+    },
+    "scripts": {
+      "py_files": 15,
+      "lines": 2984,
+      "parsed": 15
+    },
+    "AGI/AVIS": {
+      "py_files": 10,
+      "lines": 1862,
+      "parsed": 10
+    },
+    "AGI/retry_automation": {
+      "py_files": 15,
+      "lines": 1620,
+      "parsed": 15
+    },
+    "burp_ai": {
+      "py_files": 0,
+      "lines": 0,
+      "parsed": 0
+    },
+    "tts/Spark-TTS": {
+      "py_files": 27,
+      "lines": 5650,
+      "parsed": 27
+    }
+  },
+  "syntax_errors": [],
+  "unresolved_first_party": {
+    "personal_assistance/src": [
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\agents\\agent_factory.py"
+      },
+      {
+        "module": "core.enums",
+        "file": "personal_assistance\\src\\agents\\agent_factory.py"
+      },
+      {
+        "module": "core.model_coordinator",
+        "file": "personal_assistance\\src\\agents\\agent_factory.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\agents\\agent_factory.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\agents\\manager_agent.py"
+      },
+      {
+        "module": "core.enums",
+        "file": "personal_assistance\\src\\agents\\manager_agent.py"
+      },
+      {
+        "module": "core.afl_system",
+        "file": "personal_assistance\\src\\agents\\prompt_editor_agent.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+      },
+      {
+        "module": "core.enums",
+        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+      },
+      {
+        "module": "core.model_loader",
+        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+      },
+      {
+        "module": "core.model_loader",
+        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+      },
+      {
+        "module": "core.model_loader",
+        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+      },
+      {
+        "module": "core.model_loader",
+        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\core\\error_recovery.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\core\\error_recovery.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\core\\error_recovery.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\core\\error_recovery.py"
+      },
+      {
+        "module": "src.core.autonomous_core",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.environmental_monitor",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.decision_engine",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.pattern_learner",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.autonomous_task_queue",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.information_capture",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.omniscient_access",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.safety.security_stealth",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.content_creator",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.predictive_execution",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.task_takeover",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.safety.system_domination",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.autonomous_communication",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.self_deployment",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.memory.persistence_manager",
+        "file": "personal_assistance\\src\\core\\final_integration.py"
+      },
+      {
+        "module": "src.core.agentic_loop_orchestrator",
+        "file": "personal_assistance\\src\\core\\jarvis.py"
+      },
+      {
+        "module": "src.core.autonomous_core",
+        "file": "personal_assistance\\src\\core\\jarvis.py"
+      },
+      {
+        "module": "src.core.autonomous_core",
+        "file": "personal_assistance\\src\\core\\jarvis.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\core\\jarvis_wrappers.py"
+      },
+      {
+        "module": "core.enums",
+        "file": "personal_assistance\\src\\core\\jarvis_wrappers.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\core\\jarvis_wrappers.py"
+      },
+      {
+        "module": "core.enums",
+        "file": "personal_assistance\\src\\core\\jarvis_wrappers.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\core\\verification.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\core\\verification.py"
+      },
+      {
+        "module": "agents.autonomous_executor.enhanced_safety_filter",
+        "file": "personal_assistance\\src\\safety\\safety_integration.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\safety\\safety_integration.py"
+      },
+      {
+        "module": "core.models",
+        "file": "personal_assistance\\src\\safety\\safety_integration.py"
+      },
+      {
+        "module": "core.enums",
+        "file": "personal_assistance\\src\\safety\\safety_integration.py"
+      }
+    ]
+  },
+  "third_party": {
+    "counts": {
+      "torch": 73,
+      "transformers": 38,
+      "numpy": 20,
+      "psutil": 13,
+      "pyautogui": 9,
+      "requests": 8,
+      "PIL": 7,
+      "mcp": 7,
+      "soundfile": 7,
+      "rich": 7,
+      "tensorrt_llm": 7,
+      "llama_cpp": 5,
+      "tqdm": 5,
+      "sentence_transformers": 5,
+      "pynput": 5,
+      "einops": 5,
+      "bs4": 4,
+      "cryptography": 4,
+      "sounddevice": 4,
+      "peft": 4,
+      "scapy": 4,
+      "chromadb": 3,
+      "datasets": 3,
+      "bitsandbytes": 3,
+      "tritonclient": 3,
+      "triton_python_backend_utils": 3,
+      "errors_20260117_20260118_20260126": 2,
+      "docx": 2,
+      "huggingface_hub": 2,
+      "watchdog": 2,
+      "pydantic": 2,
+      "win32api": 2,
+      "win32con": 2,
+      "mss": 2,
+      "faiss": 2,
+      "TTS": 2,
+      "cv2": 2,
+      "aiohttp": 2,
+      "app_utils": 2,
+      "scipy": 2,
+      "pypdf": 1,
+      "ddgs": 1,
+      "duckduckgo_search": 1,
+      "textblob": 1,
+      "spacy": 1,
+      "win32serviceutil": 1,
+      "win32service": 1,
+      "win32security": 1,
+      "ntsecuritycon": 1,
+      "send2trash": 1,
+      "win32com": 1,
+      "PyPDF2": 1,
+      "win32gui": 1,
+      "win32process": 1,
+      "arxiv": 1,
+      "github": 1,
+      "playwright": 1,
+      "faster_whisper": 1,
+      "kokoro_onnx": 1,
+      "openwakeword": 1,
+      "sklearn": 1,
+      "trl": 1,
+      "ctransformers": 1,
+      "ultralytics": 1,
+      "pywinauto": 1,
+      "tokenizers": 1,
+      "llm_utils": 1,
+      "gradio": 1,
+      "soxr": 1,
+      "torchaudio": 1,
+      "omegaconf": 1,
+      "einx": 1,
+      "packaging": 1
+    },
+    "installed": {
+      "PIL": true,
+      "PyPDF2": false,
+      "TTS": false,
+      "aiohttp": true,
+      "app_utils": false,
+      "arxiv": false,
+      "bitsandbytes": false,
+      "bs4": true,
+      "chromadb": false,
+      "cryptography": true,
+      "ctransformers": false,
+      "cv2": true,
+      "datasets": false,
+      "ddgs": true,
+      "docx": false,
+      "duckduckgo_search": true,
+      "einops": false,
+      "einx": false,
+      "errors_20260117_20260118_20260126": false,
+      "faiss": false,
+      "faster_whisper": false,
+      "github": false,
+      "gradio": false,
+      "huggingface_hub": true,
+      "kokoro_onnx": false,
+      "llama_cpp": true,
+      "llm_utils": false,
+      "mcp": false,
+      "mss": false,
+      "ntsecuritycon": true,
+      "numpy": true,
+      "omegaconf": false,
+      "openwakeword": false,
+      "packaging": true,
+      "peft": false,
+      "playwright": false,
+      "psutil": true,
+      "pyautogui": false,
+      "pydantic": true,
+      "pynput": false,
+      "pypdf": false,
+      "pywinauto": false,
+      "requests": true,
+      "rich": true,
+      "scapy": false,
+      "scipy": true,
+      "send2trash": true,
+      "sentence_transformers": false,
+      "sklearn": false,
+      "sounddevice": false,
+      "soundfile": false,
+      "soxr": false,
+      "spacy": false,
+      "tensorrt_llm": false,
+      "textblob": false,
+      "tokenizers": false,
+      "torch": false,
+      "torchaudio": false,
+      "tqdm": true,
+      "transformers": false,
+      "triton_python_backend_utils": false,
+      "tritonclient": false,
+      "trl": false,
+      "ultralytics": false,
+      "watchdog": false,
+      "win32api": true,
+      "win32com": true,
+      "win32con": true,
+      "win32gui": true,
+      "win32process": true,
+      "win32security": true,
+      "win32service": true,
+      "win32serviceutil": true
+    }
+  }
+}

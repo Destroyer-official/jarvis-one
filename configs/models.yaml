@@ -1,0 +1,42 @@
+# Local model catalogue. Paths are relative to the repository root unless
+# absolute. Models are git-ignored and exposed through models/README.md.
+
+local_gguf:
+  directory: models/jarvis
+  default: null
+  models:
+    - id: qwen2.5-3b-instruct
+      file: null
+      context: 8192
+      capabilities: [reasoning, coding, tool_calling]
+    - id: qwen2.5-coder-3b-instruct
+      file: null
+      context: 8192
+      capabilities: [coding, tool_calling]
+    - id: deepseek-r1-1.5b
+      file: null
+      context: 8192
+      capabilities: [reasoning]
+
+ollama:
+  host: http://localhost:11434
+  default: qwen2.5:3b
+  models:
+    - qwen2.5:3b
+    - deepseek-r1:1.5b
+    - llama3.1
+
+embeddings:
+  provider: sentence_transformers
+  model: all-MiniLM-L6-v2
+
+tts:
+  kokoro:
+    model: null
+  spark:
+    service_url: http://127.0.0.1:8101
+    enabled: false
+
+vision:
+  yolo:
+    model: yolov8n

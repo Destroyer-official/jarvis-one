@@ -1,0 +1,7 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Local model inference — requires CMake + a Windows compiler (build from source)
+# Install ONLY when you want GGUF/Llama local inference:
+#   uv pip install -r requirements/models.txt --python artifacts\venv\Scripts\python.exe
+# ─────────────────────────────────────────────────────────────────────────────
+
+llama-cpp-python>=0.2.68

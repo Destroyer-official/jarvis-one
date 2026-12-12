@@ -1,0 +1,278 @@
+# Autonomous Orchestration Brain - High-End Device Configuration
+# Optimized for: 6GB+ VRAM, 32GB+ RAM
+# Target: High-end Gaming PCs, Workstations, Server Hardware
+
+system:
+  name: "Autonomous Orchestration Brain"
+  version: "1.0.0"
+  device_profile: "high_end"
+  description: "Optimized for high-end devices with ample VRAM and RAM"
+
+# Hardware Constraints
+hardware:
+  vram_limit_mb: 8000  # 8GB VRAM limit (conservative for 12GB+ GPUs)
+  ram_limit_mb: 32000  # 32GB total RAM
+  reserved_ram_mb: 4000  # Reserve 4GB for OS
+  usable_ram_mb: 28000  # 28GB available for brain
+  
+  # GPU settings
+  gpu:
+    enabled: true
+    fallback_to_cpu: false  # No need for CPU fallback
+    max_gpu_layers: -1  # All layers on GPU
+    gpu_memory_fraction: 0.90  # Use 90% of available VRAM
+
+# Model Configuration
+models:
+  # Model storage
+  storage_path: "my_jarvis_models"
+  
+  # Ramdisk for ultra-fast model swapping (highly recommended)
+  ramdisk:
+    enabled: true  # Enable by default for high-end
+    path: "R:\\models"  # Windows: R:\models, Linux: /mnt/ramdisk/models
+    size_mb: 8192  # 8GB ramdisk
+    preload_models: true  # Copy models to ramdisk at startup
+  
+  # Model swap settings
+  swap:
+    timeout_seconds: 10
+    max_swap_time_seconds: 3  # Target: < 3 seconds with ramdisk
+    keep_alive_seconds: 30  # Keep models loaded for 30s
+    enable_aggressive_unload: false  # Can keep models longer
+  
+  # Core Metacognition Kernel (CEO) - Larger model
+  kernel:
+    name: "qwen2.5:7b-instruct-q4_K_M"
+    size_mb: 4100
+    vram_required_mb: 4500
+    quantization: "Q4_K_M"
+    context_length: 8192
+    batch_size: 1024
+    description: "CEO-level decision maker (higher quality)"
+  
+  # Coder Agent - Larger model
+  coder:
+    name: "qwen2.5-coder:7b-instruct-q4_K_M"
+    size_mb: 4100
+    vram_required_mb: 4500
+    quantization: "Q4_K_M"
+    context_length: 8192
+    batch_size: 1024
+    description: "Code generation and debugging (higher quality)"
+  
+  # Vision Agent
+  vision:
+    name: "qwen2-vl:7b-instruct-q4_K_M"
+    size_mb: 4000
+    vram_required_mb: 4400
+    quantization: "Q4_K_M"
+    context_length: 4096
+    batch_size: 512
+    description: "Image understanding and analysis (higher quality)"
+  
+  # Thinker Agent (Deep Reasoning)
+  thinker:
+    name: "deepseek-r1:7b-qwen-distill-q4_K_M"
+    size_mb: 4100
+    vram_required_mb: 4500
+    quantization: "Q4_K_M"
+    context_length: 8192
+    batch_size: 1024
+    description: "Deep reasoning and planning (higher quality)"
+  
+  # Research Agent / Manager Agent
+  research:
+    name: "qwen2.5:3b-instruct-q4_K_M"
+    size_mb: 1800
+    vram_required_mb: 2000
+    quantization: "Q4_K_M"
+    context_length: 8192
+    batch_size: 1024
+    description: "Web research and manager coordination"
+
+# Memory Configuration
+memory:
+  # Redis (enabled for better performance)
+  redis:
+    enabled: true
+    url: "redis://localhost:6379"
+    db: 0
+    max_memory_mb: 2048  # 2GB for Redis
+    eviction_policy: "allkeys-lru"
+  
+  # ChromaDB (vector database)
+  chromadb:
+    enabled: true
+    path: "data/chroma_db"
+    embedding_model: "all-MiniLM-L6-v2"
+    max_batch_size: 500
+    persist_directory: "data/chroma_db"
+  
+  # SQLite (state persistence)
+  sqlite:
+    enabled: true
+    path: "data/state/workflow_state.db"
+    checkpoint_interval_steps: 1  # Save after every step
+    max_checkpoints: 500  # Keep more checkpoints
+    auto_vacuum: true
+  
+  # Neo4j (knowledge graph - ENABLED for high-end)
+  neo4j:
+    enabled: true
+    url: "bolt://localhost:7687"
+    username: "neo4j"
+    password: "password"
+    max_connection_pool_size: 50
+  
+  # Context scoping
+  context:
+    max_lines_per_agent: 10  # More context for better quality
+    suppress_ancestral_history: false  # Can keep more history
+    enable_smart_filtering: true
+
+# Hierarchical Task Network (HTN)
+htn:
+  # Task decomposition
+  max_epochs: 10  # Support longer workflows
+  steps_per_epoch: 40
+  enable_dynamic_epochs: true
+  
+  # Planning
+  enable_forward_planning: true
+  enable_backward_planning: true
+  optimize_execution_order: true
+
+# Agent Factory
+agents:
+  # JIT instantiation
+  enable_jit_instantiation: true
+  max_active_agents: 10  # More concurrent agents
+  agent_timeout_seconds: 1200
+  auto_destroy_after_completion: true
+  
+  # Agent types
+  enable_unlimited_types: true
+  custom_prompt_generation: true
+
+# Execution Configuration
+execution:
+  # Parallelization (enabled on high-end)
+  max_parallel_agents: 2  # Can load 2 models simultaneously
+  max_parallel_tasks: 4
+  enable_task_queuing: true
+  
+  # Command execution
+  command_timeout_seconds: 600
+  max_command_retries: 5
+  shell: "auto"  # Auto-detect (PowerShell/Bash)
+  
+  # Distributed routing
+  enable_distributed_routing: true
+  prefer_local_execution: true
+  enable_cloud_fallback: true  # Can use cloud for heavy tasks
+
+# Docker Sandbox
+sandbox:
+  enabled: true
+  base_image: "python:3.11-slim"
+  timeout_seconds: 600
+  max_memory_mb: 2048  # More memory for sandbox
+  max_cpu_percent: 80
+  network_enabled: true
+  auto_cleanup: true
+  max_concurrent_containers: 5
+
+# Verification and QA
+verification:
+  enable_step_verification: true
+  enable_qa_swarm: true  # Enable for better quality
+  enable_devils_advocate: true  # Enable adversarial testing
+  max_verification_attempts: 5
+  parallel_verification: true  # Run verifications in parallel
+
+# Error Recovery
+error_recovery:
+  enable_auto_recovery: true
+  max_fix_attempts: 20
+  enable_execution_traceback_loop: true
+  enable_state_rollback: true
+  enable_timeline_branching: true  # Enable parallel fix exploration
+
+# Tool Forging (Never-Say-No)
+tool_forging:
+  enable_capability_acquisition: true
+  enable_gap_detection: true
+  enable_research_engine: true
+  enable_hot_swapping: true
+  sandbox_test_before_integration: true
+
+# Performance Optimization
+performance:
+  # Memory optimization
+  enable_aggressive_gc: false  # No need for aggressive GC
+  gc_interval_seconds: 300
+  enable_memory_monitoring: true
+  memory_warning_threshold_mb: 24000
+  memory_critical_threshold_mb: 26000
+  
+  # VRAM optimization
+  enable_vram_monitoring: true
+  vram_warning_threshold_mb: 7000
+  vram_critical_threshold_mb: 7500
+  
+  # Model optimization
+  enable_model_quantization_check: true
+  prefer_smaller_models: false  # Use larger models
+  enable_model_caching: true  # Cache models in RAM
+
+# Logging
+logging:
+  level: "INFO"  # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  path: "logs"
+  max_file_size_mb: 200  # Larger log files
+  backup_count: 10  # Keep more backups
+  enable_console_output: true
+  enable_file_output: true
+  format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+
+# Monitoring
+monitoring:
+  enable_health_checks: true
+  health_check_interval_seconds: 30
+  enable_performance_metrics: true
+  metrics_collection_interval_seconds: 10
+  enable_resource_monitoring: true
+  enable_detailed_profiling: true
+
+# Safety and Security
+safety:
+  enable_safety_filter: true
+  enable_sandbox_isolation: true
+  never_execute_unverified_on_host: true
+  enable_security_audit: true
+
+# Agentic Tools Integration (883+ skills)
+agentic_tools:
+  enabled: true
+  skills_path: "data/skills"
+  enable_skill_discovery: true
+  enable_skill_caching: true
+  max_cached_skills: 200  # Larger cache
+  enable_semantic_search: true
+  search_top_k: 10
+
+# Feature Flags
+features:
+  enable_gui: true
+  enable_voice_interface: true
+  enable_vision_interface: true
+  enable_web_interface: true
+  enable_api_server: true
+
+# Experimental Features
+experimental:
+  enable_model_fusion: true
+  enable_speculative_execution: true
+  enable_predictive_loading: true
+  enable_adaptive_quantization: false

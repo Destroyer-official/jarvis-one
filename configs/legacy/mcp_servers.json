@@ -1,0 +1,46 @@
+{
+  "_comment": "MCP Server Configuration for JARVIS. Add your MCP servers here.",
+  "servers": [
+    {
+      "name": "filesystem",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "C:\\Users\\shant"
+      ],
+      "env": {},
+      "enabled": false,
+      "auto_connect": true,
+      "timeout": 30
+    },
+    {
+      "name": "github",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-github"
+      ],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "your_token_here"
+      },
+      "enabled": false,
+      "auto_connect": false,
+      "timeout": 30
+    },
+    {
+      "name": "brave_search",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-brave-search"
+      ],
+      "env": {
+        "BRAVE_API_KEY": "your_key_here"
+      },
+      "enabled": false,
+      "auto_connect": false,
+      "timeout": 15
+    }
+  ]
+}

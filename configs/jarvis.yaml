@@ -1,0 +1,66 @@
+# JARVIS ONE — canonical runtime configuration.
+#
+# Every nested value can be overridden with an environment variable:
+#   JARVIS__GATEWAY__PORT=9000
+#
+# Keep secrets in .env (never in this file).
+
+app:
+  name: JARVIS ONE
+  environment: development
+  locale: en
+  timezone: UTC
+
+paths:
+  data: data
+  models: models
+  artifacts: artifacts
+  configs: configs
+
+providers:
+  # Local-first. Cloud is opt-in via requirements/cloud.txt.
+  default: local_gguf
+  fallback:
+    - local_gguf
+    - ollama
+  cloud_enabled: false
+  ollama_host: http://localhost:11434
+  model_config: configs/models.yaml
+
+memory:
+  persist_directory: data/memory
+  recall_max_turns: 50
+  consolidation_interval: 300
+  semantic_store: data/storage
+  db_path: data/db/assistant.db
+
+safety:
+  mode: balanced          # strict | balanced | autonomous
+  require_approval_for:
+    - caution
+    - dangerous
+  audit_log: data/logs/audit.jsonl
+
+gateway:
+  host: 127.0.0.1
+  port: 8000
+  cors_origins: []
+  request_timeout: 120
+
+voice:
+  enabled: false
+  wake_word: jarvis
+  tts_provider: kokoro    # kokoro | spark
+  stt_provider: whisper
+  microphone_enabled: false
+
+vision:
+  enabled: false
+  camera_index: 0
+  model: yolov8n
+
+plugins:
+  config: configs/plugins.yaml
+
+logging:
+  config: configs/logging.yaml

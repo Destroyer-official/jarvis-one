@@ -1,10 +1,11 @@
 # JARVIS ONE — unified AI platform
 #
-# Dependency source of truth for Phase 0 lives in requirements/*.txt.
-# Phase 1 migrates to PEP 621 optional-dependency groups and a uv lock.
-# Until then:
-#   uv venv --python 3.12
-#   uv pip install -r requirements/core.txt -r requirements/dev.txt
+# Dependency install contract lives in requirements/*.txt during Phase 0/1.
+# Editable dev install:  uv pip install -e . -r requirements/core.txt -r requirements/dev.txt
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
 
 [project]
 name = "jarvis-one"
@@ -15,22 +16,38 @@ requires-python = ">=3.10,<3.13"
 license = { text = "Proprietary" }
 authors = [{ name = "JARVIS ONE" }]
 keywords = ["ai", "agent", "jarvis", "local-first", "mcp"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = []
 
 [project.optional-dependencies]
-# Mirrors requirements/*.txt. Kept empty in Phase 0 to avoid two drifting
-# sources of truth; populated from the split files in Phase 1.
+# Mirrors requirements/*.txt. Kept empty in Phase 0/1 to avoid two drifting
+# sources of truth; migrated to PEP 621 groups in a later phase.
 core = []
 voice = []
 vision = []
 cloud = []
 dev = []
 
-[tool.uv]
-package = false
+[project.scripts]
+jarvis = "jarvis_one.__main__:main"
+
+[project.urls]
+Documentation = "https://github.com/Destroyer-official/personal_assistance"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis_one"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "configs", "README.md", "docs", "requirements"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 python_files = ["test_*.py", "*_test.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
@@ -44,13 +61,23 @@ markers = [
     "slow: takes more than 10 seconds",
 ]
 
+[tool.coverage.run]
+source = ["jarvis_one"]
+branch = true
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+
 [tool.ruff]
 line-length = 100
 target-version = "py310"
 exclude = [
-    ".git", ".venv", "jarvis_env", "artifacts", "archive",
-    "personal_assistance", "tts/Spark-TTS",
-    "AGI/Research_Papers", "**/node_modules", "**/dist",
+    ".git", ".venv", "jarvis_env", "artifacts", "archive", "legacy",
+    "vendor", "apps/web", "**/node_modules", "**/dist", "**/__pycache__",
 ]
 
 [tool.ruff.lint]
@@ -67,9 +94,9 @@ extend-exclude = '''
     | jarvis_env
     | artifacts
     | archive
-    | personal_assistance
-    | tts/Spark-TTS
-    | AGI/Research_Papers
+    | legacy
+    | vendor
+    | apps/web
     | node_modules
     | dist
 )/
@@ -78,4 +105,11 @@ extend-exclude = '''
 [tool.isort]
 profile = "black"
 line_length = 100
-skip = [".venv", "jarvis_env", "artifacts", "archive", "personal_assistance", "tts/Spark-TTS"]
+skip = [".venv", "jarvis_env", "artifacts", "archive", "legacy", "vendor", "apps/web"]
+
+[tool.mypy]
+python_version = "3.12"
+warn_unused_configs = true
+ignore_missing_imports = true
+mypy_path = "src"
+exclude = ["artifacts", "archive", "legacy", "vendor", "apps/web"]

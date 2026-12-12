@@ -4,7 +4,9 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── Kernel / models ─────────────────────────────────────────────────────────
-llama-cpp-python>=0.2.68
+# llama-cpp-python is intentionally NOT here: it requires CMake + a Windows
+# compiler to build from source on this machine. Install it separately from
+# requirements/models.txt when you want local GGUF inference.
 huggingface-hub
 sentence-transformers
 transformers>=4.37.0

@@ -1,0 +1,28 @@
+# MCP servers available to JARVIS ONE.
+# Disabled by default; enable only what you need.
+
+servers:
+  - name: filesystem
+    transport: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    enabled: false
+    auto_connect: false
+    timeout: 30
+
+  - name: github
+    transport: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env:
+      GITHUB_PERSONAL_ACCESS_TOKEN: ""
+    enabled: false
+    auto_connect: false
+    timeout: 30
+
+  - name: burp
+    transport: sse
+    url: http://127.0.0.1:9876/sse
+    enabled: false
+    auto_connect: false
+    timeout: 30

@@ -1,0 +1,31 @@
+{
+  "generated_at": "2026-12-12T15:14:24.846976+00:00",
+  "interpreter": {
+    "version": "3.15.2",
+    "executable": "D:\\program_software\\sdks\\Python315\\python.exe",
+    "platform": "win32"
+  },
+  "inventory": {
+    "src/jarvis_one": {
+      "py_files": 0,
+      "lines": 0,
+      "parsed": 0
+    },
+    "scripts": {
+      "py_files": 0,
+      "lines": 0,
+      "parsed": 0
+    },
+    "integrations": {
+      "py_files": 0,
+      "lines": 0,
+      "parsed": 0
+    }
+  },
+  "syntax_errors": [],
+  "unresolved_first_party": {},
+  "third_party": {
+    "counts": {},
+    "installed": {}
+  }
+}

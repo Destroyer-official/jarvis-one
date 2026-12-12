@@ -1,0 +1,37 @@
+"""
+Canonical filesystem paths for JARVIS ONE.
+
+All runtime components resolve directories through this module so the project
+can move without scattering relative paths across the codebase.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+# file: <repo>/src/jarvis_one/platform/paths.py
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+SRC_DIR = REPO_ROOT / "src"
+PACKAGE_DIR = SRC_DIR / "jarvis_one"
+CONFIG_DIR = REPO_ROOT / "configs"
+DATA_DIR = REPO_ROOT / "data"
+MODELS_DIR = REPO_ROOT / "models"
+ARTIFACTS_DIR = REPO_ROOT / "artifacts"
+DOCS_DIR = REPO_ROOT / "docs"
+TESTS_DIR = REPO_ROOT / "tests"
+
+LOG_DIR = DATA_DIR / "logs"
+DB_DIR = DATA_DIR / "db"
+MEMORY_DIR = DATA_DIR / "memory"
+CORPUS_DIR = DATA_DIR / "corpus"
+SKILLS_DIR = DATA_DIR / "skills"
+STORAGE_DIR = DATA_DIR / "storage"
+
+RUNTIME_DIRS = (LOG_DIR, DB_DIR, MEMORY_DIR, STORAGE_DIR, ARTIFACTS_DIR)
+
+
+def ensure_runtime_dirs() -> None:
+    """Create writable runtime directories if they do not exist."""
+    for directory in RUNTIME_DIRS:
+        directory.mkdir(parents=True, exist_ok=True)
