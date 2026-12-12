@@ -1,0 +1,16 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Voice — STT, wake word, VAD, Kokoro TTS
+# Install:  uv pip install -r requirements/voice.txt
+# GPU:      replace onnxruntime with onnxruntime-gpu
+# ─────────────────────────────────────────────────────────────────────────────
+
+faster-whisper
+kokoro-onnx
+sounddevice
+soundfile
+onnxruntime
+openwakeword
+
+# Silero VAD / model support. CPU build is enough for VAD.
+torch>=2.1
+torchaudio>=2.1

@@ -1,93 +1,104 @@
-# AI Project Collection
+# JARVIS ONE
 
-This repository is a collection of various AI projects, including chatbots, computer vision applications, and other scripts. The project has been organized into a new structure for better clarity and management.
+**One local-first AI platform built from eight separate projects** — chat, voice,
+vision, research, desktop automation, and authorized security testing sharing
+one brain, one memory, and one plugin system.
 
-## Project Structure
+> **Status:** Phase 0 complete (repo baseline + audit). The unified kernel
+> boots in Phase 1. See [`MASTER_PLAN.md`](MASTER_PLAN.md) for the full roadmap.
+
+---
+
+## Why this repo exists
+
+The workspace grew into independent projects that could not talk to each other:
+
+| Project | Role in JARVIS ONE |
+|---|---|
+| `personal_assistance/` (JARVIS) | **Kernel** — planner, memory, safety, local models, MCP |
+| `apps/` | Plugins — legacy chat backends, YOLO vision, voice |
+| `AGI/` | Research + AVIS verification plugin; React UI base; automation scripts |
+| `burp_ai/` | Security plugin via MCP (opt-in, authorized labs only) |
+| `tts/Spark-TTS/` | Voice-cloning TTS plugin (isolated Python 3.12 + CUDA service) |
+| `src/utils/` | Shared platform helpers (RAG, storage, Windows glue) |
+
+---
+
+## Current phase
+
+| Phase | Focus | State |
+|---|---|---|
+| **0** | Freeze, backup, baseline, dependency split | ✅ done |
+| **1** | Kernel extraction + plugin SDK + headless boot | ⏳ next |
+| 2 | Gateway (FastAPI) + web/CLI shell | planned |
+| 3–9 | Memory, voice, vision, research, security, automation, release | planned |
+
+Read:
+
+- [`MASTER_PLAN.md`](MASTER_PLAN.md) — architecture, phases, timeline, risks
+- [`docs/PHASE0_REPORT.md`](docs/PHASE0_REPORT.md) — what was done and found
+- [`docs/BASELINE.md`](docs/BASELINE.md) — code + dependency audit
+- [`docs/adr/ADR-001-unified-architecture.md`](docs/adr/ADR-001-unified-architecture.md) — design decision
+
+---
+
+## Environment
+
+Use **Python 3.12**. The machine-wide Python 3.15 is not supported by PyTorch
+and most of the stack.
+
+```powershell
+uv venv --python 3.12 artifacts\venv
+uv pip install -r requirements\core.txt -r requirements\dev.txt `
+  --python artifacts\venv\Scripts\python.exe
+```
+
+Optional feature sets: `requirements\voice.txt`, `requirements\vision.txt`,
+`requirements\cloud.txt`. Spark-TTS uses its own environment
+(`requirements\spark.txt`).
+
+---
+
+## Repository map (target)
 
 ```
-.
-├── apps/                     # Main applications
-│   ├── dialogpt_chat/        # DialoGPT based chatbot
-│   ├── enhanced_assistant/   # "JARVIS" assistant
-│   ├── fast_chat/            # FastChat application
-│   ├── mistral_chat/         # Various Mistral-based chatbots
-│   ├── phi_1_5_chat/         # Phi-1.5 based chatbot
-│   └── webcam_object_detection/ # YOLO based object detection from webcam
-│   └── voice_app/            # Voice related applications
-├── data/                     # Data files for training and conversations
-├── database/                 # Database files
-├── models/                   # AI models
-├── sandbox/                  # Temporary and experimental scripts
-├── scripts/                  # Utility scripts
-│   ├── conversion/           # Model conversion scripts
-│   ├── download/             # Model download scripts
-│   └── training/             # Training scripts
-├── src/                      # Source code
-│   └── utils/                # Shared utility files
-├── pyvenv.cfg                # Virtual environment configuration
-├── README.md                 # This file
-├── requirements_gguf.txt     # Python requirements for GGUF models
-├── requirements_transformers.txt # Python requirements for Transformers models
-└── requirements.txt          # Main Python requirements
+jarvis/        unified kernel package (extracted from personal_assistance/src)
+platform/      config, events, plugin SDK, gateway, storage, RAG, safety
+plugins/       tts_kokoro, tts_spark, stt_whisper, vision_yolo,
+               research_avis, research_papers, security_burp,
+               automation_desktop, model_backends
+ui/            web (React) + cli
+requirements/  split dependency sets
+docs/          plan, baseline, ADRs, runbooks
+archive/       frozen scratch/bundles (git-ignored)
 ```
 
-## Applications
+The folders above are created in Phase 1; today the original projects remain
+in place and are documented as legacy.
 
-This project contains several standalone applications. Here's a brief overview of each:
+---
 
-### DialoGPT Chatbot
-- **Location:** `apps/dialogpt_chat/`
-- **Description:** A chatbot based on Microsoft's DialoGPT model.
-- **To Run:** 
-  ```bash
-  python apps/dialogpt_chat/chatbot.py
-  ```
-  or for the API:
-  ```bash
-  python apps/dialogpt_chat/chatbot_api.py
-  ```
+## Baseline snapshot
 
-### Enhanced Assistant (JARVIS)
-- **Location:** `apps/enhanced_assistant/`
-- **Description:** A more advanced assistant with a "JARVIS" persona, using a database for memory.
-- **To Run:** 
-  ```bash
-  python apps/enhanced_assistant/enhanced_assistant.py
-  ```
+- 221 Python files (~79k lines) across the projects, **0 syntax errors**
+- **45 broken internal imports** and **30 silently-failed subsystems** —
+  both fixed in Phase 1
+- 73 third-party packages referenced; core set resolves on Python 3.12
+- Heavy assets kept out of git: 11.5 GB models, 1.8 GB paper vault,
+  bundled zips, private data
 
-### Phi-1.5 Chatbot
-- **Location:** `apps/phi_1_5_chat/`
-- **Description:** A chatbot using the Phi-1.5 model.
-- **To Run:** 
-  ```bash
-  python apps/phi_1_5_chat/main.py
-  ```
+Run the audit again at any time:
 
-### Mistral Chatbots
-- **Location:** `apps/mistral_chat/`
-- **Description:** A collection of various chatbots based on Mistral models. You may need to inspect the individual scripts to determine how to run them.
+```powershell
+python scripts\baseline_audit.py
+```
 
-### Webcam Object Detection
-- **Location:** `apps/webcam_object_detection/`
-- **Description:** Applications that use YOLO models for object detection from a webcam feed.
-- **To Run:** 
-  ```bash
-  # For YOLOv8
-  python apps/webcam_object_detection/webcam_yolov8n.py
-  
-  # For YOLONAS
-  python apps/webcam_object_detection/webcam_yolonas_ds.py
-  ```
+---
 
-## Requirements
+## Safety
 
-The Python requirements are separated into multiple files. You may need to install one or more of them depending on which application you want to run.
-
-- `requirements.txt`: Base requirements.
-- `requirements_gguf.txt`: Additional requirements for GGUF models.
-- `requirements_transformers.txt`: Additional requirements for Hugging Face Transformers models.
-
-Install the necessary requirements using pip:
-```bash
-pip install -r requirements.txt
-``` 
+- Local-first by default; cloud models are opt-in.
+- Dangerous tools require explicit approval and are audited.
+- The Burp security plugin is for systems you own or are explicitly authorized
+  to test, passive-first, scope-limited, off by default.
+- Camera and microphone are off unless explicitly started.

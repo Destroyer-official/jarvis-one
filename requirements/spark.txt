@@ -1,0 +1,24 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Spark-TTS — ISOLATED ENVIRONMENT ONLY
+#
+# Spark-TTS needs Python 3.12 + PyTorch 2.5.1 + CUDA and pins NumPy 2.2.3.
+# Do NOT install this into the core environment; run it as a separate service
+# (see plugins/tts_spark in Phase 4).
+#
+#   py -3.12 -m venv artifacts\spark-venv
+#   artifacts\spark-venv\Scripts\pip install -r requirements\spark.txt
+# ─────────────────────────────────────────────────────────────────────────────
+
+einops==0.8.1
+einx==0.3.0
+numpy==2.2.3
+omegaconf==2.3.0
+packaging==24.2
+safetensors==0.5.2
+soundfile==0.12.1
+soxr==0.5.0.post1
+torch==2.5.1
+torchaudio==2.5.1
+tqdm==4.66.5
+transformers==4.46.2
+gradio==5.18.0

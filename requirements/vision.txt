@@ -1,0 +1,8 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Vision — YOLO object detection
+# Install:  uv pip install -r requirements/vision.txt
+# ─────────────────────────────────────────────────────────────────────────────
+
+ultralytics
+opencv-python
+Pillow

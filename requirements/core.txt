@@ -1,0 +1,66 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Core runtime — kernel, memory, tools, MCP, gateway
+# Install:  uv pip install -r requirements/core.txt
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Kernel / models ─────────────────────────────────────────────────────────
+llama-cpp-python>=0.2.68
+huggingface-hub
+sentence-transformers
+transformers>=4.37.0
+accelerate>=0.21.0
+
+# ── Memory & orchestration ──────────────────────────────────────────────────
+chromadb
+langgraph>=0.2.0
+langchain>=0.3.0
+langchain-community>=0.3.0
+langchain-chroma
+redis>=5.0.0
+neo4j>=5.0.0
+docker>=7.0.0
+pynvml
+sqlitedict>=2.0.0
+
+# ── OS / desktop tools ──────────────────────────────────────────────────────
+pyautogui
+mss
+pywinauto
+pywin32
+comtypes
+pynput
+send2trash
+psutil
+watchdog
+Pillow
+numpy
+
+# ── Research / documents ────────────────────────────────────────────────────
+ddgs>=6.0.0
+beautifulsoup4
+newspaper3k
+requests
+pypdf
+python-docx
+playwright>=1.40.0
+arxiv>=2.0.0
+PyGithub>=2.0.0
+
+# ── Sandbox / testing hooks ─────────────────────────────────────────────────
+RestrictedPython>=7.0
+hypothesis
+pytest
+aiofiles>=23.0.0
+
+# ── MCP ─────────────────────────────────────────────────────────────────────
+mcp>=1.0.0
+
+# ── Gateway / CLI (JARVIS ONE additions) ────────────────────────────────────
+fastapi
+uvicorn[standard]
+pydantic
+python-dotenv
+pyyaml
+rich
+httpx
+websockets

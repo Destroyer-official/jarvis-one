@@ -1,0 +1,81 @@
+# JARVIS ONE — unified AI platform
+#
+# Dependency source of truth for Phase 0 lives in requirements/*.txt.
+# Phase 1 migrates to PEP 621 optional-dependency groups and a uv lock.
+# Until then:
+#   uv venv --python 3.12
+#   uv pip install -r requirements/core.txt -r requirements/dev.txt
+
+[project]
+name = "jarvis-one"
+version = "0.1.0"
+description = "Unified local-first AI platform: chat, voice, vision, research, automation and security."
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = { text = "Proprietary" }
+authors = [{ name = "JARVIS ONE" }]
+keywords = ["ai", "agent", "jarvis", "local-first", "mcp"]
+dependencies = []
+
+[project.optional-dependencies]
+# Mirrors requirements/*.txt. Kept empty in Phase 0 to avoid two drifting
+# sources of truth; populated from the split files in Phase 1.
+core = []
+voice = []
+vision = []
+cloud = []
+dev = []
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py", "*_test.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-ra --strict-markers --basetemp=artifacts/pytest-tmp"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::UserWarning",
+]
+markers = [
+    "integration: needs models, network, camera, microphone or GPU",
+    "slow: takes more than 10 seconds",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+exclude = [
+    ".git", ".venv", "jarvis_env", "artifacts", "archive",
+    "personal_assistance", "tts/Spark-TTS",
+    "AGI/Research_Papers", "**/node_modules", "**/dist",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.black]
+line-length = 100
+target-version = ["py310", "py311", "py312"]
+extend-exclude = '''
+/(
+    \.git
+    | \.venv
+    | jarvis_env
+    | artifacts
+    | archive
+    | personal_assistance
+    | tts/Spark-TTS
+    | AGI/Research_Papers
+    | node_modules
+    | dist
+)/
+'''
+
+[tool.isort]
+profile = "black"
+line_length = 100
+skip = [".venv", "jarvis_env", "artifacts", "archive", "personal_assistance", "tts/Spark-TTS"]

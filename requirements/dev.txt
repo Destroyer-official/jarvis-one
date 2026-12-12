@@ -1,0 +1,14 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Development tooling
+# Install:  uv pip install -r requirements/core.txt -r requirements/dev.txt
+# ─────────────────────────────────────────────────────────────────────────────
+
+pytest>=8
+pytest-asyncio
+pytest-cov
+hypothesis
+ruff
+black
+isort
+mypy
+pre-commit
