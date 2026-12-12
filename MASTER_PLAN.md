@@ -1,6 +1,7 @@
 # JARVIS ONE — Master Plan for Unifying All AI Projects
 
 **Status:** Draft v1.0
+**Progress:** **Phase 0 complete** (2026-12-12) → see [`docs/PHASE0_REPORT.md`](docs/PHASE0_REPORT.md). Next: Phase 1.
 **Date:** 2026-12-12
 **Goal:** Turn the 8 independent projects in `D:\code\Side_projects\ai` into **one installable, one-command, one-UI product** that shares one brain, one memory, one model layer, and one plugin system.
 
