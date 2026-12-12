@@ -5,25 +5,74 @@ JARVIS ONE Gateway routes — REST + WebSocket + SSE.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
-from typing import Any
+from typing import Any, Optional
 
+import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from jarvis_one.gateway.app import (
-    get_memory, get_events, get_integration, manager, ChatRequest, ChatResponse,
-    RememberRequest, RecallRequest,
-)
+from jarvis_one.gateway.state import get_memory, get_events, get_integration, manager
 
 logger = logging.getLogger("jarvis_one.gateway.routes")
 
 router = APIRouter()
 
 
+def _get_plugin_tool(tool_name: str):
+    """Look up a plugin tool spec by name (sets up plugin lazily on first use)."""
+    reg = get_plugin_registry()
+    if reg is None:
+        return None
+    # Set up plugins that haven't been set up yet
+    for name, plugin in reg.plugins.items():
+        if name not in reg.failures and not hasattr(plugin, "_setup_done"):
+            try:
+                import asyncio
+
+                loop = asyncio.get_event_loop()
+                loop.run_until_complete(plugin.setup(reg.context))
+                plugin._setup_done = True
+                # Register tools after setup
+                for spec in plugin.tools():
+                    if spec.name not in reg._tools:
+                        reg._tools[spec.name] = spec
+            except Exception as exc:  # noqa: BLE001
+                reg.failures[name] = f"setup: {exc}"
+                logger.warning("Plugin setup failed: %s: %s", name, exc)
+    return reg.tools.get(tool_name)
+
+
 # ── models defined locally to avoid circular imports ─────────────────────────
+
+class ChatRequest(BaseModel):
+    session_id: str
+    message: str
+    stream: bool = False
+
+
+class ChatResponse(BaseModel):
+    session_id: str
+    response: str
+    memories_used: int = 0
+
+
+class RememberRequest(BaseModel):
+    session_id: str
+    user_input: str
+    assistant_response: str
+    facts: list[dict[str, Any]] | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class RecallRequest(BaseModel):
+    session_id: str
+    query: str
+    top_k: int = 5
+
 
 class StatusResponse(BaseModel):
     integrated: bool
@@ -40,6 +89,27 @@ class PluginStatus(BaseModel):
     tools: int
     ok: bool
     error: str | None = None
+
+
+# ── Voice models ─────────────────────────────────────────────────────────────
+
+class TTSSpeakRequest(BaseModel):
+    text: str
+    voice: Optional[str] = None
+
+
+class STTTranscribeRequest(BaseModel):
+    audio_b64: str
+    language: Optional[str] = None
+
+
+class WakeWordStartRequest(BaseModel):
+    wake_words: Optional[list[str]] = None
+    sensitivity: Optional[float] = None
+
+
+class VADIsSpeechRequest(BaseModel):
+    audio_b64: str
 
 
 # ── REST endpoints ───────────────────────────────────────────────────────────
@@ -207,6 +277,77 @@ async def memory_recall(req: RecallRequest):
 async def memory_profile(session_id: str = Query("default_user")):
     memory = get_memory()
     return memory.profile(user_id=session_id)
+
+
+# ── Voice REST endpoints ─────────────────────────────────────────────────────
+
+@router.post("/api/tts/speak")
+async def tts_speak(req: TTSSpeakRequest):
+    """Synthesize text to speech using the Kokoro TTS plugin."""
+    tool = _get_plugin_tool("tts.speak")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="TTS plugin not available")
+    result = await tool.handler(text=req.text, voice=req.voice)
+    return result
+
+
+@router.post("/api/tts/stop")
+async def tts_stop():
+    """Stop any ongoing TTS playback."""
+    tool = _get_plugin_tool("tts.stop")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="TTS plugin not available")
+    return await tool.handler()
+
+
+@router.post("/api/stt/transcribe")
+async def stt_transcribe(req: STTTranscribeRequest):
+    """Transcribe base64-encoded audio to text using Whisper."""
+    tool = _get_plugin_tool("stt.transcribe")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="STT plugin not available")
+    return await tool.handler(audio_b64=req.audio_b64, language=req.language)
+
+
+@router.post("/api/wake_word/start")
+async def wake_word_start(req: WakeWordStartRequest):
+    """Start wake word detection."""
+    tool = _get_plugin_tool("wake_word.start")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Wake word plugin not available")
+    kwargs = {}
+    if req.wake_words is not None:
+        kwargs["wake_words"] = req.wake_words
+    if req.sensitivity is not None:
+        kwargs["sensitivity"] = req.sensitivity
+    return await tool.handler(**kwargs)
+
+
+@router.post("/api/wake_word/stop")
+async def wake_word_stop():
+    """Stop wake word detection."""
+    tool = _get_plugin_tool("wake_word.stop")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Wake word plugin not available")
+    return await tool.handler()
+
+
+@router.get("/api/wake_word/status")
+async def wake_word_status():
+    """Get wake word detection status."""
+    tool = _get_plugin_tool("wake_word.status")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Wake word plugin not available")
+    return await tool.handler()
+
+
+@router.post("/api/vad/is_speech")
+async def vad_is_speech(req: VADIsSpeechRequest):
+    """Check if audio contains speech using Silero VAD."""
+    tool = _get_plugin_tool("vad.is_speech")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="VAD plugin not available")
+    return await tool.handler(audio_b64=req.audio_b64)
 
 
 # ── WebSocket ────────────────────────────────────────────────────────────────

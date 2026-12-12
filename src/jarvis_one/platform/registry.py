@@ -30,7 +30,8 @@ class PluginRegistry:
     # ── registration ────────────────────────────────────────────────────────
     def register(self, plugin: JarvisPlugin) -> None:
         if plugin.name in self._plugins:
-            raise ValueError(f"Plugin already registered: {plugin.name}")
+            # Same plugin re-exported via __init__ and plugin.py — skip quietly.
+            return
         self._plugins[plugin.name] = plugin
 
     def discover(self, package: str = "jarvis_one.plugins") -> list[str]:
@@ -48,7 +49,10 @@ class PluginRegistry:
                 if (
                     issubclass(candidate, JarvisPlugin)
                     and candidate is not JarvisPlugin
-                    and candidate.__module__ == module_name
+                    and (
+                        candidate.__module__ == module_name
+                        or candidate.__module__.startswith(module_name + ".")
+                    )
                 ):
                     try:
                         plugin = candidate()
@@ -56,7 +60,8 @@ class PluginRegistry:
                         logger.debug("Skipping %s (requires constructor args)", candidate)
                         continue
                     self.register(plugin)
-                    discovered.append(plugin.name)
+                    if plugin.name not in discovered:
+                        discovered.append(plugin.name)
         return discovered
 
     # ── lifecycle ───────────────────────────────────────────────────────────

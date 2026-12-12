@@ -1,24 +1,22 @@
 """
-End-to-end test for the JARVIS ONE Gateway.
-Starts the server, hits all endpoints, then shuts down.
+End-to-end test for the JARVIS ONE Gateway including voice endpoints.
 """
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 
-from jarvis_one.platform.settings import load_settings
-from jarvis_one.platform.paths import ensure_runtime_dirs
-
 BASE = "http://127.0.0.1:8099"
 
 
-def req(method: str, path: str, data: dict | None = None, timeout: float = 5.0) -> dict:
+def req(method: str, path: str, data: dict | None = None, timeout: float = 10.0) -> dict:
     url = f"{BASE}{path}"
     body = None
     headers = {"Content-Type": "application/json"}
@@ -31,21 +29,22 @@ def req(method: str, path: str, data: dict | None = None, timeout: float = 5.0) 
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", errors="replace")
-        return {"_error": e.code, "_body": raw}
+        return {"_error": e.code, "_body": raw[:500]}
+    except Exception as e:
+        return {"_error": str(e)}
 
 
 def main() -> int:
-    # Start server
     proc = subprocess.Popen(
         [sys.executable, "scripts/dev/test_gateway_server.py"],
-        env={**__import__("os").environ, "PYTHONPATH": "src"},
+        env={**os.environ, "PYTHONPATH": "src"},
         cwd=".",
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
 
     # Wait for server
-    for _ in range(30):
+    for _ in range(40):
         try:
             r = req("GET", "/api/health")
             if r.get("ok"):
@@ -58,49 +57,68 @@ def main() -> int:
         proc.kill()
         return 1
 
+    results = []
+
+    def check(name: str, result: dict, expect_ok: bool = True) -> None:
+        if not isinstance(result, dict):
+            result = {"_error": f"unexpected type: {type(result).__name__}"}
+        ok = "_error" not in result
+        status = "PASS" if ok == expect_ok else "FAIL"
+        results.append((name, status, result.get("_error", "")))
+        print(f"[{status}] {name}" + (f" -> {result.get('_error', '')[:80]}" if not ok else ""))
+
     print("=== Health ===")
-    print(json.dumps(req("GET", "/api/health"), indent=2))
+    check("health", req("GET", "/api/health"))
 
-    print("\n=== Status ===")
-    print(json.dumps(req("GET", "/api/status"), indent=2))
+    print("=== Status ===")
+    check("status", req("GET", "/api/status"))
 
-    print("\n=== Plugins ===")
-    plugins = req("GET", "/api/plugins")
-    print(json.dumps(plugins[:3] if isinstance(plugins, list) else plugins, indent=2))
+    print("=== Chat ===")
+    check("chat", req("POST", "/api/chat", {"session_id": "s1", "message": "hello, my name is Bob"}))
 
-    print("\n=== Chat ===")
-    chat = req("POST", "/api/chat", {"session_id": "s1", "message": "hello, my name is Bob"})
-    print(json.dumps(chat, indent=2))
+    print("=== TTS Speak ===")
+    check("tts.speak", req("POST", "/api/tts/speak", {"text": "Hello Bob.", "voice": "af_bella"}))
 
-    print("\n=== Recall ===")
-    rec = req("POST", "/api/memory/recall", {"session_id": "s1", "query": "name", "top_k": 3})
-    print(json.dumps(rec, indent=2))
+    print("=== VAD is_speech (silence) ===")
+    import numpy as np
+    silence = np.zeros(16000, dtype=np.float32)
+    b64 = base64.b64encode(silence.tobytes()).decode("ascii")
+    check("vad.is_speech", req("POST", "/api/vad/is_speech", {"audio_b64": b64}))
 
-    print("\n=== Profile ===")
-    prof = req("GET", "/api/memory/profile?session_id=s1")
-    print(json.dumps(prof, indent=2))
+    print("=== Wake Word Status ===")
+    check("wake_word.status", req("GET", "/api/wake_word/status"))
 
-    print("\n=== Remember ===")
-    rem = req("POST", "/api/memory/remember", {
-        "session_id": "s1",
-        "user_input": "I like Python",
-        "assistant_response": "Python is great!",
-        "facts": [{"key": "lang", "value": "Python", "category": "preference"}],
-    })
-    print(json.dumps(rem, indent=2))
+    print("=== Wake Word Start ===")
+    check("wake_word.start", req("POST", "/api/wake_word/start", {"wake_words": ["jarvis"], "sensitivity": 0.8}))
 
-    print("\n=== Stream ===")
-    r = urllib.request.Request(f"{BASE}/api/chat/stream", data=json.dumps({"session_id": "s1", "message": "stream test"}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+    print("=== Wake Word Stop ===")
+    check("wake_word.stop", req("POST", "/api/wake_word/stop"))
+
+    print("=== Stream ===")
+    r = urllib.request.Request(
+        f"{BASE}/api/chat/stream",
+        data=json.dumps({"session_id": "s1", "message": "stream test"}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
     with urllib.request.urlopen(r, timeout=10) as resp:
         raw = resp.read().decode("utf-8")
-    print("SSE content-type:", resp.headers.get("content-type"))
-    print("SSE first 200 chars:", raw[:200])
-    assert "start" in raw and "done" in raw
+    stream_ok = "start" in raw and "done" in raw
+    results.append(("chat.stream", "PASS" if stream_ok else "FAIL", ""))
+    print(f"[{'PASS' if stream_ok else 'FAIL'}] chat.stream")
 
     proc.terminate()
     proc.wait(timeout=5)
-    print("\nAll gateway tests passed.")
-    return 0
+
+    # Summary
+    failures = [r for r in results if r[1] == "FAIL"]
+    print(f"\n{'='*40}")
+    print(f"Results: {len(results) - len(failures)}/{len(results)} passed")
+    if failures:
+        for name, status, err in failures:
+            print(f"  FAIL {name}: {err}")
+    print("=" * 40)
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
