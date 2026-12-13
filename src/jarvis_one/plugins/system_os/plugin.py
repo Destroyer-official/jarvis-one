@@ -29,34 +29,44 @@ from jarvis_one.platform.system_ops import (
     MAX_OUTPUT_CHARS,
     archive_create,
     archive_list,
+    bluetooth_info,
     clipboard_read,
     clipboard_write,
+    connections_info,
     copy_path,
+    default_apps_info,
+    displays_info,
     execute_power,
+    fonts_info,
     get_appearance,
     get_system_info,
     get_volume,
+    gpu_info,
     installed_apps,
     list_disks,
     list_processes,
     list_user_files,
+    media_control,
     mkdir_path,
     move_path,
     network_info,
     open_target,
     power_plan,
     power_scheme_info,
+    printers_info,
     process_detail,
     registry_read,
     running_windows,
     search_files,
     services_list,
+    sessions_info,
     set_appearance,
     set_volume,
     set_wallpaper,
     startup_items,
     tail_log,
     terminate_process,
+    time_info,
     trash_path,
     user_env_set,
     user_info,
@@ -174,6 +184,16 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.volume_set", "Volume up/down/mute/unmute/set.", self._tool_volume_set, safety="caution", category="system"),
             ToolSpec("system.registry_read", "Read a Windows registry key (sensitive value names skipped).", self._tool_registry_read, safety="caution", category="system"),
             ToolSpec("system.env_set", "Set/unset a per-user env var (Windows; empty value unsets).", self._tool_env_set, safety="caution", category="system"),
+            ToolSpec("system.bluetooth", "Bluetooth devices known to the OS.", self._tool_bluetooth, safety="safe", category="system"),
+            ToolSpec("system.displays", "Connected displays / video controllers.", self._tool_displays, safety="safe", category="system"),
+            ToolSpec("system.printers", "Installed printers.", self._tool_printers, safety="safe", category="system"),
+            ToolSpec("system.gpu", "GPU/driver inventory.", self._tool_gpu, safety="safe", category="system"),
+            ToolSpec("system.sessions", "Logged-on user sessions.", self._tool_sessions, safety="safe", category="system"),
+            ToolSpec("system.time", "Local time, timezone and sync status where reported.", self._tool_time, safety="safe", category="system"),
+            ToolSpec("system.default_apps", "Default browser/mail/pdf handlers.", self._tool_default_apps, safety="safe", category="system"),
+            ToolSpec("system.connections", "Live TCP/UDP connections (bounded, filterable by state).", self._tool_connections, safety="safe", category="system"),
+            ToolSpec("system.fonts", "Installed font files (count + sample).", self._tool_fonts, safety="safe", category="system"),
+            ToolSpec("system.media", "Media transport keys: play_pause/next/prev/stop.", self._tool_media, safety="caution", category="system"),
         ]
 
     # ── helpers ─────────────────────────────────────────────────────────
@@ -628,3 +648,39 @@ class SystemOSPlugin(JarvisPlugin):
         self._audit(action=action, decision="allowed", params=params, outcome="ok" if ok else "error", detail=result.get("reason"))
         await self._publish(f"system.{action}", {"ok": ok})
         return {"allowed": True, **result}
+
+    # ── round-2 inventory (read-only) + media keys ─────────────────────────
+
+    async def _tool_bluetooth(self) -> dict[str, Any]:
+        return bluetooth_info()
+
+    async def _tool_displays(self) -> dict[str, Any]:
+        return displays_info()
+
+    async def _tool_printers(self) -> dict[str, Any]:
+        return printers_info()
+
+    async def _tool_gpu(self) -> dict[str, Any]:
+        return gpu_info()
+
+    async def _tool_sessions(self) -> dict[str, Any]:
+        return sessions_info()
+
+    async def _tool_time(self) -> dict[str, Any]:
+        return time_info()
+
+    async def _tool_default_apps(self) -> dict[str, Any]:
+        return default_apps_info()
+
+    async def _tool_connections(self, state: Optional[str] = None, limit: int = 100) -> dict[str, Any]:
+        return connections_info(state=state, limit=int(limit or 100))
+
+    async def _tool_fonts(self, limit: int = 50) -> dict[str, Any]:
+        return fonts_info(limit=int(limit or 50))
+
+    async def _tool_media(self, action: str = "", approved: bool = False) -> dict[str, Any]:
+        params = {"action": str(action or "").lower()}
+        blocked = self._guard("media", approved)
+        if blocked is not None:
+            return self._block("media", blocked, params)
+        return await self._finish("media", params, media_control(str(action or "")))

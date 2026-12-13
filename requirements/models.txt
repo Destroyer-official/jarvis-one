@@ -5,3 +5,9 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 llama-cpp-python>=0.2.68
+
+# Windows shortcut (verified on this machine): upstream publishes no plain
+# CPU win_amd64 wheel on PyPI, but the Vulkan build wheel (py3-none, includes
+# the CPU backend) installs cleanly and runs the on-disk GGUF models:
+#   uv pip install --python artifacts\venv\Scripts\python.exe `
+#     https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38-vulkan/llama_cpp_python-0.3.38-py3-none-win_amd64.whl

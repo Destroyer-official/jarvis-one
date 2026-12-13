@@ -328,3 +328,18 @@ def test_readonly_delegations(tmp_path, monkeypatch):
     assert asyncio.run(plugin._tool_startup_items())["items"][0]["name"] == "x"
     assert asyncio.run(plugin._tool_logs(name="app.log", lines=5))["file"] == "app.log"
     assert asyncio.run(plugin._tool_wifi())["ssid"] == "HomeNet"
+
+
+def test_media_gated(tmp_path, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        plugin_module, "media_control",
+        lambda action: calls.append(action) or {"available": True, "ok": True, "action": action},
+    )
+    plugin = _plugin(tmp_path)
+    denied = asyncio.run(plugin._tool_media(action="next", approved=False))
+    assert denied["allowed"] is False
+    assert calls == []
+    allowed = asyncio.run(plugin._tool_media(action="next", approved=True))
+    assert allowed["ok"] is True
+    assert calls == ["next"]

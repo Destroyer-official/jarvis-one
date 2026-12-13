@@ -28,6 +28,7 @@ sqlitedict>=2.0.0
 # ── OS / desktop tools ──────────────────────────────────────────────────────
 pyautogui
 mss
+pycaw; sys_platform == "win32"   # CoreAudio volume endpoint control
 pywinauto; sys_platform == "win32"
 pywin32; sys_platform == "win32"
 comtypes; sys_platform == "win32"

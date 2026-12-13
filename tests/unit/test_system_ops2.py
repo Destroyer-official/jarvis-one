@@ -166,7 +166,7 @@ def test_set_volume_windows_media_keys_and_unsupported_set():
     assert presses == [0xAD]
     refused = system_ops.set_volume("set", level=40, system_name="Windows", key_fn=presses.append)
     assert refused["available"] is False
-    assert "media keys" in refused["reason"]
+    assert "CoreAudio" in refused["reason"] or "media keys" in refused["reason"]
 
 
 def test_set_volume_linux_pactl():

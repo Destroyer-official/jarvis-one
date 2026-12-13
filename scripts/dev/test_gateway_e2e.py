@@ -95,7 +95,14 @@ def main() -> int:
     check("status", req("GET", "/api/status"))
 
     print("=== Chat ===")
-    chat_result = req("POST", "/api/chat", {"session_id": "s1", "message": "hello, my name is Bob"})
+    # max_tokens small + generous timeout: with a local GGUF backend present
+    # this performs real CPU generation (model load alone can take ~40s).
+    chat_result = req(
+        "POST",
+        "/api/chat",
+        {"session_id": "s1", "message": "hello, my name is Bob", "max_tokens": 32},
+        timeout=600.0,
+    )
     check("chat", chat_result)
     check(
         "chat.honest_status",
@@ -268,6 +275,21 @@ def main() -> int:
     print("=== Watcher Status ===")
     check("watcher.status", req("GET", "/api/system/watcher/status"))
 
+    print("=== System Displays ===")
+    check("system.displays", req("GET", "/api/system/displays"))
+
+    print("=== System GPU ===")
+    check("system.gpu", req("GET", "/api/system/gpu"))
+
+    print("=== System Connections ===")
+    check("system.connections", req("GET", "/api/system/connections?state=LISTEN&limit=3"))
+
+    print("=== System Default Apps ===")
+    check("system.default_apps", req("GET", "/api/system/default-apps"))
+
+    print("=== System Time ===")
+    check("system.time_info", req("GET", "/api/system/time"))
+
     print("=== VAD is_speech (silence) ===")
     import numpy as np
     silence = np.zeros(16000, dtype=np.float32)
@@ -286,11 +308,11 @@ def main() -> int:
     print("=== Stream ===")
     r = urllib.request.Request(
         f"{BASE}/api/chat/stream",
-        data=json.dumps({"session_id": "s1", "message": "stream test"}).encode("utf-8"),
+        data=json.dumps({"session_id": "s1", "message": "stream test", "max_tokens": 16}).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(r, timeout=10) as resp:
+    with urllib.request.urlopen(r, timeout=600) as resp:
         raw = resp.read().decode("utf-8")
     stream_ok = "start" in raw and "done" in raw
     results.append(("chat.stream", "PASS" if stream_ok else "FAIL", ""))

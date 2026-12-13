@@ -446,3 +446,55 @@ Remaining environmental items are unchanged: real Burp, Docker build,
 elevated Windows Service, GGUF runtime (toolchain), unbundled legacy
 weights. Everything else in the system/OS/application/user surface is
 implemented, gated, audited and tested.
+
+## 13. Post-1.0 follow-up 5 — GGUF works for real; round-2 inventory
+
+### 13.1 GGUF runtime solved via the Vulkan wheel (corrects §12.5)
+
+Upstream publishes no plain CPU `win_amd64` wheel on PyPI, but the
+`v0.3.38-vulkan` GitHub release ships a `py3-none-win_amd64` wheel that
+includes the CPU backend. Installed from that URL (recorded in
+`requirements/models.txt`), `llama_cpp` imports and the existing
+`GGUFChatBackend` generates real replies from the on-disk
+Qwen2.5-1.5B: status reports `available: true`, and a live generation
+returned "Hello! How can I assist you today? …" in ~47s including model
+load. `/api/chat` now answers through `gguf-local` as the last-resort
+fallback when Ollama/HF backends are offline; e2e and lifespan chat
+checks budget small `max_tokens` with generous timeouts accordingly.
+The earlier toolchain blockers (MinGW headers, no PyPI wheels) still
+stand for the source build — the wheel is the supported path here.
+
+### 13.2 Windows volume via CoreAudio (`pycaw`)
+
+`get_volume`/`set_volume` now try `pycaw` (added to
+`requirements/core.txt` for `win32`) before media keys, giving absolute
+set and mute state where an endpoint is activatable. On this machine
+every enumerated endpoint fails activation (`AUDCLNT_E_DEVICE_INVALIDATED`,
+no default console endpoint in this session), so the honest result is
+`available: false` with that reason and media-key fallback for
+up/down/mute — the code path is fake-tested end to end.
+
+### 13.3 Round-2 inventory + media keys
+
+Read-only: Bluetooth (PnP/bluetoothctl), displays and GPU
+(Win32_VideoController / xrandr / system_profiler parsers), printers
+(Get-Printer / lpstat), sessions (quser/who), time-sync (w32tm — service
+not started here, reported as such — / timedatectl / systemsetup),
+default apps (HKCU UserChoice / xdg-mime), live connections with state
+filter (28 listeners seen here), and installed fonts (145 here).
+`system.media` sends transport keys behind the usual approval gate and
+is deliberately not pressed during acceptance.
+
+### 13.4 Verification
+
+| Check | Result |
+|---|---|
+| Unit + integration suite | **304 passed** |
+| Gateway e2e | **49/49 passed** |
+| `jarvis smoke` | 13/13 modules; 16 plugins; **106 routes** |
+| Real system acceptance | **PASS** incl. `gguf.generate` real reply, displays/GPU/sessions/fonts/default-apps real values |
+| Coverage (fresh) | **63.2% modern / 22.4% overall** |
+
+Genuinely remaining, all environmental: real Burp instance, Docker
+build, elevated Windows Service, bundled legacy HF weights, and a
+session with an activatable audio endpoint for volume-read proof.

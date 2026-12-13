@@ -1706,13 +1706,17 @@ def _win_key_press(keycode: int) -> None:
 def get_volume(
     system_name: str | None = None,
     runner: Callable[..., Any] = subprocess.run,
+    pycaw_module: Any = None,
 ) -> dict[str, Any]:
     system_name = system_name or platform.system()
     try:
         if system_name == "Windows":
+            via_pycaw = _win_volume("get", pycaw_module=pycaw_module)
+            if via_pycaw is not None:
+                return {"available": True, **via_pycaw}
             return {
                 "available": False,
-                "reason": "reading speaker volume on Windows needs the CoreAudio COM API; use set up/down/mute instead",
+                "reason": "no activatable CoreAudio endpoint in this session via pycaw (install pycaw from requirements/core.txt if missing); media-key set still works",
             }
         if system_name == "Darwin":
             result = runner(
@@ -1745,6 +1749,7 @@ def set_volume(
     system_name: str | None = None,
     runner: Callable[..., Any] = subprocess.run,
     key_fn: Callable[[int], Any] | None = None,
+    pycaw_module: Any = None,
 ) -> dict[str, Any]:
     action = (action or "").lower()
     if action not in {"up", "down", "mute", "unmute", "set"}:
@@ -1754,11 +1759,14 @@ def set_volume(
     system_name = system_name or platform.system()
     try:
         if system_name == "Windows":
+            via_pycaw = _win_volume(action, level=int(level) if level is not None else None, pycaw_module=pycaw_module)
+            if via_pycaw is not None:
+                return {"available": True, "ok": True, "action": action, **via_pycaw}
             if action == "set":
                 return {
                     "available": False,
                     "ok": False,
-                    "reason": "absolute volume set is not supported via media keys on Windows; use up/down (each press is a step)",
+                    "reason": "absolute volume set needs an activatable CoreAudio endpoint via pycaw, unavailable in this session; use up/down (each press is a step)",
                 }
             codes = {"up": 0xAF, "down": 0xAE, "mute": 0xAD, "unmute": 0xAD}  # VK_VOLUME_*
             press = key_fn or _win_key_press
@@ -2314,4 +2322,569 @@ def user_env_set(
         "action": action,
         "broadcast": broadcast_ok,
         "note": "new terminals/processes pick this up; the running gateway environment is unchanged",
+    }
+
+
+# ── volume via CoreAudio (pycaw) with media-key fallback ────────────────────
+
+def _pycaw_endpoint(pycaw_module: Any = None) -> Any:
+    """Return a CoreAudio endpoint-volume object or raise."""
+    mod = pycaw_module
+    if mod is None:
+        from pycaw.pycaw import AudioUtilities
+
+        mod = AudioUtilities
+    try:
+        return mod.GetSpeakers().EndpointVolume
+    except Exception:
+        devices = mod.GetAllDevices()
+        last_error: Exception | None = None
+        for device in devices:
+            try:
+                return device.EndpointVolume
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError("no audio devices reported")
+
+
+def _win_volume(action: str, level: Optional[int] = None, pycaw_module: Any = None) -> Optional[dict[str, Any]]:
+    """Windows volume via pycaw; None when the endpoint is unavailable here."""
+    try:
+        endpoint = _pycaw_endpoint(pycaw_module)
+    except Exception:
+        return None
+    if action == "get":
+        percent = round(float(endpoint.GetMasterVolumeLevelScalar()) * 100)
+        return {"percent": percent, "muted": bool(endpoint.GetMute()), "mechanism": "CoreAudio via pycaw"}
+    if action == "set":
+        assert level is not None
+        endpoint.SetMasterVolumeLevelScalar(int(level) / 100.0, None)
+    elif action == "mute":
+        endpoint.SetMute(1, None)
+    elif action == "unmute":
+        endpoint.SetMute(0, None)
+    elif action in {"up", "down"}:
+        current = float(endpoint.GetMasterVolumeLevelScalar())
+        delta = 0.06 if action == "up" else -0.06
+        endpoint.SetMasterVolumeLevelScalar(max(0.0, min(1.0, current + delta)), None)
+    return {
+        "percent": round(float(endpoint.GetMasterVolumeLevelScalar()) * 100),
+        "muted": bool(endpoint.GetMute()),
+        "mechanism": "CoreAudio via pycaw",
+    }
+
+
+def media_control(
+    action: str,
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    key_fn: Callable[[int], Any] | None = None,
+) -> dict[str, Any]:
+    aliases = {"play": "play_pause", "pause": "play_pause"}
+    action = aliases.get((action or "").lower(), (action or "").lower())
+    if action not in {"play_pause", "next", "prev", "stop"}:
+        return {"available": False, "ok": False, "reason": "action must be play_pause, next, prev or stop"}
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            codes = {"play_pause": 0xB3, "next": 0xB0, "prev": 0xB1, "stop": 0xB2}  # VK_MEDIA_*
+            (key_fn or _win_key_press)(codes[action])
+            return {"available": True, "ok": True, "action": action, "mechanism": "VK_MEDIA_* media key"}
+        if system_name == "Darwin":
+            codes = {"play_pause": 16, "next": 17, "prev": 18, "stop": 19}
+            script = f'tell application "System Events" to key code {codes[action]}'
+            result = runner(["osascript", "-e", script], capture_output=True, text=True, timeout=15, check=False)
+            return {"available": True, "ok": result.returncode == 0, "action": action, "mechanism": "osascript media key code"}
+        if shutil.which("playerctl"):
+            verbs = {"play_pause": "play-pause", "next": "next", "prev": "previous", "stop": "stop"}
+            result = runner(["playerctl", verbs[action]], capture_output=True, text=True, timeout=15, check=False)
+            return {"available": True, "ok": result.returncode == 0, "action": action, "mechanism": "playerctl"}
+        return {"available": False, "ok": False, "reason": "playerctl is not installed"}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "ok": False, "reason": str(exc)}
+
+
+# ── more inventory: bluetooth, printers, displays, GPU, sessions, time ──────
+
+def _powershell_json(command: str, runner: Callable[..., Any]) -> Any:
+    result = runner(
+        ["powershell", "-NoProfile", "-Command", command],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or result.stdout or f"powershell exited {result.returncode}").strip()[:300])
+    import json as _json
+
+    text = (result.stdout or "").strip()
+    return _json.loads(text) if text else None
+
+
+def _parse_bluetoothctl_devices(text: str) -> list[dict[str, Any]]:
+    devices: list[dict[str, Any]] = []
+    for line in (text or "").splitlines():
+        parts = line.strip().split(maxsplit=2)
+        if len(parts) == 3 and parts[0] == "Device":
+            devices.append({"address": parts[1], "name": parts[2]})
+    return devices
+
+
+def bluetooth_info(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            data = _powershell_json(
+                "@(Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue) | Select-Object FriendlyName,Status | ConvertTo-Json -Compress",
+                runner,
+            )
+            entries = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+            devices = [
+                {"name": str(e.get("FriendlyName") or ""), "status": str(e.get("Status") or "")}
+                for e in entries if isinstance(e, dict)
+            ]
+            return {"available": True, "source": "Get-PnpDevice (Bluetooth)", "devices": devices}
+        if system_name == "Darwin":
+            return {"available": False, "reason": "Bluetooth enumeration on macOS is not implemented (no system_profiler parser)"}
+        if shutil.which("bluetoothctl"):
+            result = runner(["bluetoothctl", "devices"], capture_output=True, text=True, timeout=20, check=False)
+            devices = _parse_bluetoothctl_devices(result.stdout or "")
+            powered = None
+            show = runner(["bluetoothctl", "show"], capture_output=True, text=True, timeout=20, check=False)
+            for line in (show.stdout or "").splitlines():
+                if "Powered:" in line:
+                    powered = "yes" in line.lower()
+            return {"available": True, "source": "bluetoothctl", "powered": powered, "devices": devices}
+        return {"available": False, "reason": "bluetoothctl is not installed"}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "devices": []}
+
+
+def _parse_lpstat(text: str) -> list[dict[str, Any]]:
+    printers: list[dict[str, Any]] = []
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("printer "):
+            parts = stripped.split(maxsplit=2)
+            if len(parts) >= 2:
+                printers.append({"name": parts[1], "status": parts[2] if len(parts) > 2 else ""})
+    return printers
+
+
+def printers_info(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    win32print_module: Any = None,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            try:
+                data = _powershell_json(
+                    "Get-Printer -ErrorAction SilentlyContinue | Select-Object Name,PrinterStatus,Default | ConvertTo-Json -Compress",
+                    runner,
+                )
+                entries = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+                printers = [
+                    {
+                        "name": str(e.get("Name") or ""),
+                        "status": str(e.get("PrinterStatus") if e.get("PrinterStatus") is not None else ""),
+                        "default": bool(e.get("Default")),
+                    }
+                    for e in entries if isinstance(e, dict)
+                ]
+                return {"available": True, "source": "Get-Printer", "printers": printers}
+            except Exception:
+                mod = win32print_module
+                if mod is None:
+                    import win32print as mod  # type: ignore[no-redef]
+
+                printers = [
+                    {"name": str(entry[2]), "status": "", "default": False}
+                    for entry in mod.EnumPrinters(1)
+                ]
+                return {"available": True, "source": "win32print EnumPrinters", "printers": printers}
+        if shutil.which("lpstat"):
+            result = runner(["lpstat", "-p"], capture_output=True, text=True, timeout=20, check=False)
+            printers = _parse_lpstat(result.stdout or "")
+            default_result = runner(["lpstat", "-d"], capture_output=True, text=True, timeout=20, check=False)
+            default_name = None
+            default_text = (default_result.stdout or "").strip()
+            if ":" in default_text:
+                default_name = default_text.rsplit(":", 1)[-1].strip() or None
+            for printer in printers:
+                printer["default"] = printer["name"] == default_name
+            return {"available": True, "source": "lpstat", "printers": printers}
+        return {"available": False, "reason": "lpstat is not installed", "printers": []}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "printers": []}
+
+
+def _parse_xrandr(text: str) -> list[dict[str, Any]]:
+    import re
+
+    displays: list[dict[str, Any]] = []
+    for line in (text or "").splitlines():
+        if " connected" not in line:
+            continue
+        parts = line.split()
+        geometry = re.search(r"(\d+)x(\d+)\+", line)
+        displays.append(
+            {
+                "name": parts[0] if parts else "",
+                "primary": "primary" in line,
+                "width": int(geometry.group(1)) if geometry else None,
+                "height": int(geometry.group(2)) if geometry else None,
+            }
+        )
+    return displays
+
+
+def _parse_spdisplays(text: str) -> list[dict[str, Any]]:
+    import re
+
+    entries: list[dict[str, Any]] = []
+    current_name: str | None = None
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Chipset Model:") or stripped.startswith("Chipset:"):
+            current_name = stripped.split(":", 1)[-1].strip()
+        match = re.search(r"Resolution:\s*(\d+)\s*x\s*(\d+)", stripped)
+        if match:
+            entries.append(
+                {"name": current_name or "", "width": int(match.group(1)), "height": int(match.group(2))}
+            )
+            current_name = None
+    return entries
+
+
+def displays_info(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            data = _powershell_json(
+                "@(Get-CimInstance Win32_VideoController) | Select-Object Name,CurrentHorizontalResolution,CurrentVerticalResolution | ConvertTo-Json -Compress",
+                runner,
+            )
+            entries = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+            displays = [
+                {
+                    "name": str(e.get("Name") or ""),
+                    "width": e.get("CurrentHorizontalResolution"),
+                    "height": e.get("CurrentVerticalResolution"),
+                }
+                for e in entries if isinstance(e, dict)
+            ]
+            if not displays:
+                return {"available": False, "reason": "no video controllers reported", "displays": []}
+            return {"available": True, "source": "Win32_VideoController", "displays": displays}
+        if system_name == "Darwin":
+            result = runner(["system_profiler", "SPDisplaysDataType"], capture_output=True, text=True, timeout=30, check=False)
+            displays = _parse_spdisplays(result.stdout or "")
+            return {"available": bool(displays), "source": "system_profiler", "displays": displays,
+                    "reason": None if displays else "no displays parsed from system_profiler"}
+        if shutil.which("xrandr"):
+            result = runner(["xrandr"], capture_output=True, text=True, timeout=20, check=False)
+            displays = _parse_xrandr(result.stdout or "")
+            return {"available": bool(displays), "source": "xrandr", "displays": displays,
+                    "reason": None if displays else "no connected outputs in xrandr output"}
+        return {"available": False, "reason": "xrandr is not installed", "displays": []}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "displays": []}
+
+
+def _parse_nvidia_smi(text: str) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for line in (text or "").splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 3:
+            entries.append({"name": parts[0], "driver_version": parts[1], "memory_total_mib": parts[2]})
+    return entries
+
+
+def gpu_info(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            data = _powershell_json(
+                "@(Get-CimInstance Win32_VideoController) | Select-Object Name,DriverVersion,AdapterRAM | ConvertTo-Json -Compress",
+                runner,
+            )
+            entries = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+            gpus = [
+                {
+                    "name": str(e.get("Name") or ""),
+                    "driver_version": str(e.get("DriverVersion") or ""),
+                    "adapter_ram_bytes": e.get("AdapterRAM"),
+                }
+                for e in entries if isinstance(e, dict)
+            ]
+            return {"available": bool(gpus), "source": "Win32_VideoController", "gpus": gpus,
+                    "reason": None if gpus else "no video controllers reported"}
+        if system_name == "Darwin":
+            result = runner(["system_profiler", "SPDisplaysDataType"], capture_output=True, text=True, timeout=30, check=False)
+            names = [d["name"] for d in _parse_spdisplays(result.stdout or "") if d.get("name")]
+            return {"available": bool(names), "source": "system_profiler",
+                    "gpus": [{"name": n} for n in names]}
+        if shutil.which("nvidia-smi"):
+            result = runner(
+                ["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            gpus = _parse_nvidia_smi(result.stdout or "")
+            return {"available": bool(gpus), "source": "nvidia-smi", "gpus": gpus}
+        return {"available": False, "reason": "nvidia-smi is not installed; AMD/Intel GPU detail is not enumerated on Linux here", "gpus": []}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "gpus": []}
+
+
+def _parse_quser(text: str) -> list[dict[str, Any]]:
+    states = {"active", "disc", "idle", "listen", "conn", "curr"}
+    sessions: list[dict[str, Any]] = []
+    for line in (text or "").splitlines()[1:]:
+        tokens = line.split()
+        if len(tokens) < 2:
+            continue
+        state = next((t for t in tokens if t.lower() in states), None)
+        session_id = next((t for t in tokens if t.isdigit()), None)
+        sessions.append(
+            {
+                "user": tokens[0].lstrip(">"),
+                "session": tokens[1] if session_id != tokens[1] else "",
+                "id": session_id,
+                "state": state,
+            }
+        )
+    return sessions
+
+
+def _parse_who(text: str) -> list[dict[str, Any]]:
+    sessions: list[dict[str, Any]] = []
+    for line in (text or "").splitlines():
+        tokens = line.split()
+        if len(tokens) >= 2:
+            sessions.append({"user": tokens[0], "tty": tokens[1], "detail": " ".join(tokens[2:5])})
+    return sessions
+
+
+def sessions_info(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            result = runner(["quser"], capture_output=True, text=True, timeout=20, check=False)
+            if result.returncode != 0:
+                return {"available": False, "reason": f"quser exited {result.returncode}: {(result.stderr or '').strip()[:200]}", "sessions": []}
+            sessions = _parse_quser(result.stdout or "")
+            return {"available": True, "source": "quser", "sessions": sessions}
+        result = runner(["who"], capture_output=True, text=True, timeout=20, check=False)
+        if result.returncode != 0:
+            return {"available": False, "reason": f"who exited {result.returncode}", "sessions": []}
+        return {"available": True, "source": "who", "sessions": _parse_who(result.stdout or "")}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "sessions": []}
+
+
+def _parse_w32tm(text: str) -> dict[str, Any]:
+    fields: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        if ":" in line:
+            key, _, value = line.partition(":")
+            fields[key.strip()] = value.strip()
+    return {
+        "source": fields.get("Source"),
+        "last_successful_sync": fields.get("Last Successful Sync Time"),
+        "leap_indicator": fields.get("Leap Indicator"),
+    }
+
+
+def time_info(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    base: dict[str, Any] = {
+        "available": True,
+        "local_time": datetime.now().astimezone().isoformat(),
+        "timezone": str(datetime.now().astimezone().tzinfo),
+    }
+    try:
+        if system_name == "Windows":
+            result = runner(["w32tm", "/query", "/status"], capture_output=True, text=True, timeout=20, check=False)
+            if result.returncode == 0:
+                base.update(_parse_w32tm(result.stdout or ""))
+                base["source"] = "w32tm"
+            else:
+                detail = ((result.stdout or "") + (result.stderr or "")).strip().splitlines()
+                base["source"] = "w32tm (unavailable)"
+                base["sync_status"] = detail[0][:200] if detail else f"w32tm exited {result.returncode}"
+            return base
+        if system_name == "Darwin":
+            result = runner(["systemsetup", "-getusingnetworktime"], capture_output=True, text=True, timeout=20, check=False)
+            text = (result.stdout or "").lower()
+            base["network_time"] = "on" in text if text else None
+            base["source"] = "systemsetup"
+            return base
+        if shutil.which("timedatectl"):
+            result = runner(
+                ["timedatectl", "show", "--property=LocalRTC,NTPSynchronized,TimeZone,CanSynchronize"],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            for line in (result.stdout or "").splitlines():
+                if "=" in line:
+                    key, _, value = line.partition("=")
+                    base[key.strip()] = value.strip()
+            base["source"] = "timedatectl"
+            return base
+        base["sync_status"] = "timedatectl not available"
+        return base
+    except Exception as exc:  # noqa: BLE001
+        return {**base, "available": False, "reason": str(exc)}
+
+
+# ── default apps, connections, fonts ────────────────────────────────────────
+
+def _win_user_choice(subkey: str, reg_reader: Callable[[int, str, str], Any] | None) -> Optional[str]:
+    if reg_reader is not None:
+        try:
+            return reg_reader(1, subkey, "ProgId")  # hive int is the fake's business in tests
+        except Exception:  # noqa: BLE001
+            return None
+    import winreg
+
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey)
+        try:
+            value, _ = winreg.QueryValueEx(key, "ProgId")
+            return str(value)
+        finally:
+            winreg.CloseKey(key)
+    except OSError:
+        return None
+
+
+def default_apps_info(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    reg_reader: Callable[[int, str, str], Any] | None = None,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            base = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations"
+            defaults = {
+                "browser_http": _win_user_choice(base + r"\http\UserChoice", reg_reader),
+                "mail": _win_user_choice(base + r"\mailto\UserChoice", reg_reader),
+                "pdf": _win_user_choice(
+                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice", reg_reader
+                ),
+            }
+            return {"available": True, "source": "HKCU UserChoice", "defaults": defaults}
+        if system_name == "Darwin":
+            return {"available": False, "reason": "default-app lookup on macOS (LaunchServices) is not implemented"}
+        if shutil.which("xdg-mime"):
+            defaults = {}
+            for label, mime in {
+                "browser_http": "x-scheme-handler/http",
+                "mail": "x-scheme-handler/mailto",
+                "pdf": "application/pdf",
+            }.items():
+                result = runner(["xdg-mime", "query", "default", mime], capture_output=True, text=True, timeout=15, check=False)
+                defaults[label] = (result.stdout or "").strip() or None
+            return {"available": True, "source": "xdg-mime", "defaults": defaults}
+        return {"available": False, "reason": "xdg-mime is not installed", "defaults": {}}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "defaults": {}}
+
+
+def _format_addr(addr: Any) -> Optional[str]:
+    if not addr:
+        return None
+    try:
+        ip, port = addr[0], addr[1]
+        return f"{ip}:{port}"
+    except Exception:  # noqa: BLE001
+        return str(addr)
+
+
+def connections_info(
+    state: str | None = None,
+    limit: int = 100,
+    psutil_module: Any = None,
+) -> dict[str, Any]:
+    psutil = psutil_module if psutil_module is not None else _psutil()
+    if psutil is None:
+        return {"available": False, "reason": "psutil is not installed", "connections": []}
+    limit = max(1, min(int(limit or 100), 500))
+    try:
+        raw = psutil.net_connections(kind="inet")
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": f"net_connections unavailable: {exc}", "connections": []}
+    wanted = (state or "").upper() or None
+    entries: list[dict[str, Any]] = []
+    for conn in raw or []:
+        status = str(getattr(conn, "status", "") or "")
+        if wanted and status.upper() != wanted:
+            continue
+        entries.append(
+            {
+                "pid": getattr(conn, "pid", None),
+                "local": _format_addr(getattr(conn, "laddr", None)),
+                "remote": _format_addr(getattr(conn, "raddr", None)),
+                "status": status,
+                "type": str(getattr(conn, "type", "")),
+            }
+        )
+    entries.sort(key=lambda e: (e["pid"] is None, e["pid"] or 0))
+    return {"available": True, "count": len(entries), "connections": entries[:limit]}
+
+
+_FONT_SUFFIXES = {".ttf", ".otf", ".ttc", ".woff", ".woff2", ".pfb", ".bdf"}
+
+
+def fonts_info(
+    system_name: str | None = None,
+    home: Path | None = None,
+    limit: int = 50,
+    font_dirs: list[Path] | None = None,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    home = home or Path.home()
+    if font_dirs is None:
+        if system_name == "Windows":
+            windir = os.environ.get("WINDIR", r"C:\Windows")
+            font_dirs = [Path(windir) / "Fonts"]
+        elif system_name == "Darwin":
+            font_dirs = [Path("/Library/Fonts"), home / "Library/Fonts", Path("/System/Library/Fonts")]
+        else:
+            font_dirs = [home / ".fonts", home / ".local/share/fonts", Path("/usr/share/fonts")]
+    names: list[str] = []
+    scanned: list[str] = []
+    for directory in font_dirs:
+        scanned.append(str(directory))
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.rglob("*")):
+            if path.is_file() and path.suffix.lower() in _FONT_SUFFIXES:
+                names.append(path.name)
+                if len(names) >= 5000:
+                    break
+    limit = max(1, min(int(limit or 50), 500))
+    return {
+        "available": True,
+        "source": "font directories",
+        "scanned": scanned,
+        "count": len(names),
+        "fonts": sorted(names)[:limit],
     }

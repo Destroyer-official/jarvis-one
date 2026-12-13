@@ -1224,6 +1224,71 @@ async def system_env_set(req: SystemEnvSetRequest):
     return await (await _system_tool("system.env_set")).handler(name=req.name, value=req.value, approved=req.approved)
 
 
+class SystemMediaRequest(BaseModel):
+    action: str
+    approved: bool = False
+
+
+@router.get("/api/system/bluetooth")
+async def system_bluetooth():
+    """Bluetooth devices known to the OS."""
+    return await (await _system_tool("system.bluetooth")).handler()
+
+
+@router.get("/api/system/displays")
+async def system_displays():
+    """Connected displays / video controllers."""
+    return await (await _system_tool("system.displays")).handler()
+
+
+@router.get("/api/system/printers")
+async def system_printers():
+    """Installed printers."""
+    return await (await _system_tool("system.printers")).handler()
+
+
+@router.get("/api/system/gpu")
+async def system_gpu():
+    """GPU/driver inventory."""
+    return await (await _system_tool("system.gpu")).handler()
+
+
+@router.get("/api/system/sessions")
+async def system_sessions():
+    """Logged-on user sessions."""
+    return await (await _system_tool("system.sessions")).handler()
+
+
+@router.get("/api/system/time")
+async def system_time():
+    """Local time, timezone and sync status where reported."""
+    return await (await _system_tool("system.time")).handler()
+
+
+@router.get("/api/system/default-apps")
+async def system_default_apps():
+    """Default browser/mail/pdf handlers."""
+    return await (await _system_tool("system.default_apps")).handler()
+
+
+@router.get("/api/system/connections")
+async def system_connections(state: Optional[str] = None, limit: int = Query(100, ge=1, le=500)):
+    """Live TCP/UDP connections (bounded, filterable by state)."""
+    return await (await _system_tool("system.connections")).handler(state=state, limit=limit)
+
+
+@router.get("/api/system/fonts")
+async def system_fonts(limit: int = Query(50, ge=1, le=500)):
+    """Installed font files (count + sample)."""
+    return await (await _system_tool("system.fonts")).handler(limit=limit)
+
+
+@router.post("/api/system/media")
+async def system_media(req: SystemMediaRequest):
+    """Media transport keys (enabled + approval)."""
+    return await (await _system_tool("system.media")).handler(action=req.action, approved=req.approved)
+
+
 # ── Scheduler ────────────────────────────────────────────────────────────────
 
 class ScheduleCreateRequest(BaseModel):

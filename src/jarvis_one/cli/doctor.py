@@ -140,7 +140,7 @@ def run_checks() -> list[tuple[str, bool, str, bool]]:
         (
             "system",
             ["psutil", "send2trash", "watchdog"]
-            + (["win32clipboard"] if sys.platform == "win32" else []),
+            + (["win32clipboard", "pycaw"] if sys.platform == "win32" else []),
         ),
         ("models", ["llama_cpp"]),
     ]

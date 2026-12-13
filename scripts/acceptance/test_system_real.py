@@ -287,6 +287,72 @@ async def run() -> int:
             await watcher.teardown()
             _shutil.rmtree(watch_dir, ignore_errors=True)
 
+        # ── round-2 inventory (read-only reports) ───────────────────────
+        displays = await system_plugin._tool_displays()
+        check("system.displays", displays.get("available") is True,
+              str(displays.get("reason", "")))
+        print(f"       displays: {displays.get('displays')}")
+
+        gpu = await system_plugin._tool_gpu()
+        print(f"       gpu: available={gpu.get('available')} {gpu.get('gpus')}")
+        check("system.gpu", gpu.get("available") is True)
+
+        sessions = await system_plugin._tool_sessions()
+        check("system.sessions", sessions.get("available") is True)
+        print(f"       sessions: {sessions.get('sessions')}")
+
+        time_info = await system_plugin._tool_time()
+        check("system.time", time_info.get("available") is True)
+        print(f"       time: source={time_info.get('source')} sync={time_info.get('sync_status') or time_info.get('last_successful_sync')}")
+
+        fonts = await system_plugin._tool_fonts(limit=3)
+        check("system.fonts", fonts.get("available") is True and fonts.get("count", 0) > 0)
+        print(f"       fonts: {fonts.get('count')} installed")
+
+        defaults = await system_plugin._tool_default_apps()
+        check("system.default_apps", defaults.get("available") is True)
+        print(f"       default apps: {defaults.get('defaults')}")
+
+        bluetooth = await system_plugin._tool_bluetooth()
+        print(f"       bluetooth: available={bluetooth.get('available')} devices={len(bluetooth.get('devices') or [])} ({bluetooth.get('reason') or ''})")
+
+        printers = await system_plugin._tool_printers()
+        print(f"       printers: available={printers.get('available')} {[p.get('name') for p in printers.get('printers') or []]}")
+
+        conns = await system_plugin._tool_connections(state="LISTEN", limit=3)
+        check("system.connections", conns.get("available") is True, str(conns.get("reason", "")))
+
+        volume_now = await system_plugin._tool_volume_get()
+        print(f"       volume: available={volume_now.get('available')} percent={volume_now.get('percent')} muted={volume_now.get('muted')}")
+        if volume_now.get("available"):
+            level = int(volume_now.get("percent") or 0)
+            set_same = await system_plugin._tool_volume_set(action="set", level=level, approved=True)
+            check("system.volume_set_same", set_same.get("ok") is True)
+            if not volume_now.get("muted"):
+                await system_plugin._tool_volume_set(action="mute", approved=True)
+                muted_now = await system_plugin._tool_volume_get()
+                check("system.volume_mute", muted_now.get("muted") is True)
+                await system_plugin._tool_volume_set(action="unmute", approved=True)
+        else:
+            print(f"       volume note: {volume_now.get('reason')}")
+        print("       media keys: not pressed in acceptance (would play/pause user media)")
+
+        # ── GGUF local generation (real, when runtime+model present) ────
+        from jarvis_one.platform.chat_backends import GGUFChatBackend
+
+        gguf = GGUFChatBackend(
+            name="gguf-local",
+            path="models/jarvis/research/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+            n_ctx=2048,
+        )
+        gguf_status = await gguf.status()
+        if gguf_status.get("available"):
+            generated = await gguf.generate("Say hello in one short sentence.", max_tokens=16, temperature=0.2)
+            check("gguf.generate", bool((generated.get("content") or "").strip()))
+            print(f"       gguf reply: {(generated.get('content') or '')[:80]!r}")
+        else:
+            print(f"NOTE: GGUF unavailable here ({gguf_status.get('reason')})")
+
         # ── desktop notification ────────────────────────────────────────
         notified = await system_plugin._tool_notify(
             title="JARVIS ONE",

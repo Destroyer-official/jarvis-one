@@ -272,7 +272,15 @@ and `system_watcher` records file events in watched folders
 
 Local GGUF models under `models/` are wired as the `gguf-local` backend
 (`kind: gguf` entries in `model_backends.legacy`). Status distinguishes a
-missing file from a missing `llama-cpp-python` runtime; install it with
-`uv pip install -r requirements/models.txt` on a machine with MSVC (Windows)
-or a C++ toolchain — on this machine the Strawberry MinGW headers lack
-`THREAD_POWER_THROTTLING_STATE`, so GGUF honestly reports unavailable.
+missing file from a missing `llama-cpp-python` runtime. On Windows the
+PyPI source build fails without MSVC; install upstream's Vulkan wheel
+instead (URL in `requirements/models.txt`) — verified here: the on-disk
+Qwen2.5-1.5B GGUF generates real replies through `/api/chat` (CPU:
+~40s first load, then seconds per token, so keep `max_tokens` small).
+
+Round-2 read-only inventory: Bluetooth devices, displays, printers, GPU,
+logged-on sessions, time-sync status, default apps, live connections
+(state-filterable), and installed fonts (`/api/system/bluetooth|displays|
+printers|gpu|sessions|time|default-apps|connections|fonts`), plus media
+transport keys (`POST /api/system/media`, approval-gated). Windows volume
+goes through CoreAudio via `pycaw` with media-key fallback.

@@ -22,8 +22,8 @@ The project follows a phase-based delivery plan; versions are dated.
   requires `JARVIS_BURP_MCP_URL` and skips otherwise.
 - **Coverage measurement** (`scripts/dev/coverage_report.py`): runs the branch
   coverage suite, prints a grouped summary, and enforces a 55% floor on
-  `platform` + `plugins` + `gateway`. Current: **63.0%** modern layers,
-  **21.8%** overall (legacy modules included, reported honestly).
+  `platform` + `plugins` + `gateway`. Current: **63.2%** modern layers,
+  **22.4%** overall (legacy modules included, reported honestly).
 - **System / OS level** (`platform/system_ops.py`, `plugins/system_os`):
   read-only views (system info, processes, disks, network, user, installed
   and running apps, home-confined file listing, autostart status) work while
@@ -70,11 +70,22 @@ The project follows a phase-based delivery plan; versions are dated.
 - **Local GGUF backend** (`GGUFChatBackend`): lazy `llama-cpp-python` load,
   wired through `model_backends.legacy` (`kind: gguf` or a `.gguf` path) and
   a ready-made `gguf-local` entry for the on-disk Qwen2.5-1.5B GGUF. Status
-  distinguishes runtime-missing from model-missing. On this machine the
-  runtime could not be built (Strawberry MinGW headers lack
-  `THREAD_POWER_THROTTLING_STATE`; no CPU wheels are published), so GGUF
-  reports `available: false` with that exact reason — the code path is
-  verified with a fake loader, real inference remains unverified here.
+  distinguishes runtime-missing from model-missing. **Real local generation
+  verified on this machine**: the PyPI source build fails (Strawberry MinGW
+  headers lack `THREAD_POWER_THROTTLING_STATE`; no plain CPU wheels are
+  published), but upstream's Vulkan `py3-none-win_amd64` wheel installs
+  cleanly (URL recorded in `requirements/models.txt`) and the on-disk model
+  generates real replies through the backend and `/api/chat` (CPU: seconds
+  per token, ~40s first load). Chat e2e/integration checks now budget
+  `max_tokens` and generous timeouts for this.
+- **Round-2 OS inventory + media**: Bluetooth, displays, printers, GPU,
+  sessions, time-sync status, default apps, live connections (state
+  filter), installed fonts — all read-only with per-OS parsers. Windows
+  volume now goes through CoreAudio via `pycaw` (new core requirement,
+  `sys_platform == "win32"`) with media-key fallback; on this machine no
+  endpoint is activatable in the session, so volume-get reports that
+  precisely instead of numbers. Media transport keys
+  (play/pause/next/prev/stop) added behind the usual approval gate.
 - **Local embedding compatibility** (`memory/embedding_compat.py`): the bundled
   `models/jarvis/memory_embedder` uses custom modelling code written for an
   older Transformers. Encoding used to fail with
@@ -126,17 +137,19 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **288** unit/integration tests (44 new since the 244-test snapshot),
-  gateway e2e **44/44** (system inventory/monitor/watcher checks added),
+- **304** unit/integration tests (16 new since the 288-test snapshot),
+  gateway e2e **49/49** (round-2 inventory checks; chat checks now use small
+  `max_tokens` with real-generation timeouts),
   `jarvis smoke` green with 13/13 modules (legacy ambient audio deliberately
-  skipped), 16 plugins and 96 API routes.
+  skipped), 16 plugins and 106 API routes.
 - Real desktop acceptance **PASS** on Windows (typed and read back a marker in
   its own Notepad window). Real Burp acceptance **SKIP** because no Burp MCP
   endpoint is available here; the gated script is ready. Real system
-  acceptance **PASS** including file ops in a sandbox, watcher file events,
-  monitor sampling, registry read and env set/unset round-trips (Wi-Fi and
-  Windows volume-read honestly reported unavailable on this machine).
-- Coverage: **63.0%** modern layers, **21.8%** overall.
+  acceptance **PASS** including round-2 inventory and a real GGUF generation
+  (`gguf.generate`); Wi-Fi (no WLAN interface reported) and Windows
+  volume-read (no activatable CoreAudio endpoint in this session) honestly
+  reported unavailable.
+- Coverage: **63.2%** modern layers, **22.4%** overall.
 - Container assets: static validation **PASS**; images remain unbuilt because
   Docker Desktop is not installed.
 

@@ -53,7 +53,7 @@ def test_models_backends_share_the_kernel_router(client):
 def test_chat_returns_a_body_and_availability(client):
     response = client.post(
         "/api/chat",
-        json={"session_id": "lifespan", "message": "say hello"},
+        json={"session_id": "lifespan", "message": "say hello", "max_tokens": 32},
     )
     assert response.status_code == 200
     payload = response.json()
@@ -204,3 +204,21 @@ def test_gguf_backend_is_registered(client):
     names = {b["name"]: b for b in response.json()["backends"]}
     assert "gguf-local" in names
     assert names["gguf-local"]["kind"] == "gguf"
+
+
+def test_system_inventory_round2(client):
+    displays = client.get("/api/system/displays")
+    assert displays.status_code == 200
+    assert "displays" in displays.json()
+
+    connections = client.get("/api/system/connections?state=LISTEN&limit=3")
+    assert connections.status_code == 200
+    assert "connections" in connections.json()
+
+    defaults = client.get("/api/system/default-apps")
+    assert defaults.status_code == 200
+    assert "defaults" in defaults.json()
+
+    media = client.post("/api/system/media", json={"action": "next", "approved": True})
+    assert media.status_code == 200
+    assert media.json()["decision"] == "disabled"  # plugin off by default
