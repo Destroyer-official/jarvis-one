@@ -17,6 +17,8 @@ import sqlite3
 from sentence_transformers import SentenceTransformer
 from typing import List, Dict, Any, Optional
 
+from jarvis_one.platform.paths import MEMORY_EMBEDDER_DIR, REPO_ROOT, local_model_dir
+
 
 class EpisodicStore:
     def __init__(self, persist_dir: str = "jarvis_memory/chroma_episodic"):
@@ -37,16 +39,24 @@ class EpisodicStore:
         self._db_path = os.path.join(os.path.dirname(self.persist_dir), "episodic_index.db")
         self._init_temporal_db()
 
-        # Load local embedding model
-        model_path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-            "my_jarvis_models", "memory_embedder"
+        # Load the local embedding model. Never fall back to a hub id: an
+        # absent model means vector search is disabled, not silently downloaded.
+        model_path = local_model_dir(
+            MEMORY_EMBEDDER_DIR,
+            REPO_ROOT / "my_jarvis_models" / "memory_embedder",
         )
-        try:
-            self.embedder = SentenceTransformer(model_path)
-        except Exception as e:
-            print(f"Warning: Could not load local embedder from {model_path}. Error: {e}")
+        if model_path is None:
+            print(
+                "Warning: no local embedding model found; episodic vector "
+                "search is disabled."
+            )
             self.embedder = None
+        else:
+            try:
+                self.embedder = SentenceTransformer(str(model_path))
+            except Exception as e:
+                print(f"Warning: Could not load local embedder from {model_path}. Error: {e}")
+                self.embedder = None
 
     def _init_temporal_db(self):
         """Initialize temporal index for fast time-range queries."""
@@ -121,6 +131,26 @@ class EpisodicStore:
         except Exception as e:
             print(f"Error storing episode: {e}")
             return False
+
+    def delete_episode(self, episode_id: str) -> bool:
+        """Remove an episode from the vector collection and temporal index."""
+        removed = False
+        try:
+            self.collection.delete(ids=[episode_id])
+            removed = True
+        except Exception as e:
+            print(f"Error deleting episode vector: {e}")
+        try:
+            conn = sqlite3.connect(self._db_path)
+            cur = conn.execute(
+                "DELETE FROM episodes WHERE episode_id = ?", (episode_id,)
+            )
+            conn.commit()
+            removed = removed or bool(cur.rowcount)
+            conn.close()
+        except Exception as e:
+            print(f"Error deleting episode index: {e}")
+        return removed
 
     # ─────────────────────────────────────────────
     # SEARCH EPISODES

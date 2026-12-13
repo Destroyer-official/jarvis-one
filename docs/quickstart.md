@@ -101,6 +101,12 @@ curl.exe -X POST http://127.0.0.1:8000/api/chat `
 
 OpenAPI docs: <http://127.0.0.1:8000/docs>
 
+Chat generates through the kernel model router. With no Ollama service and no
+local model configured, the response is an explicit degraded message naming
+each backend it tried; the turn is still stored in memory. Start Ollama
+(`ollama pull qwen2.5:3b`) or point `model_backends.legacy[].path` at a local
+model directory to get real answers.
+
 | Area | Routes |
 |---|---|
 | Kernel | `GET /api/health`, `GET /api/status`, `GET /api/plugins` |
@@ -110,6 +116,11 @@ OpenAPI docs: <http://127.0.0.1:8000/docs>
 | Vision | `/api/vision/*` |
 | Research | `/api/research/*` |
 | Security | `/api/security/*` |
+
+Memory embeddings load only from `models/jarvis/memory_embedder`. If that
+directory is absent, the archival vector tier is disabled and reported as
+`archival_vector: false`; set `memory.allow_model_download: true` to opt in to
+downloading a model from Hugging Face.
 | Models | `/api/models/*` |
 | Automation | `/api/automation/*` |
 

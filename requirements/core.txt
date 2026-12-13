@@ -11,6 +11,7 @@ huggingface-hub
 sentence-transformers
 transformers>=4.37.0
 accelerate>=0.21.0
+einops>=0.8        # required by the bundled nomic-bert embedding model
 
 # ── Memory & orchestration ──────────────────────────────────────────────────
 chromadb

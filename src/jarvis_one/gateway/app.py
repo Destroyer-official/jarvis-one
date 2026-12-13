@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from jarvis_one.platform.memory_api import MemoryAPI
 from jarvis_one.platform.events import EventBus
+from jarvis_one.platform.model_router import ModelRouter
 from jarvis_one.platform.settings import load_settings
 from jarvis_one.platform.paths import ensure_runtime_dirs, LOG_DIR
 from jarvis_one.core.final_integration import FinalSystemIntegration
@@ -37,18 +38,20 @@ async def lifespan(app: FastAPI):
 
     memory = MemoryAPI(settings)
     events = EventBus()
+    models = ModelRouter(settings)
     integration = FinalSystemIntegration()
     status = integration.integrate_all_components()
 
     # Plugin registry: plugins are set up lazily on first use (model downloads
     # can be slow and should not block server startup)
     plugin_registry = PluginRegistry(
-        PluginContext(settings=settings, events=events, memory=memory)
+        PluginContext(settings=settings, events=events, memory=memory, models=models)
     )
     plugin_registry.discover()  # just discover, don't set up yet
 
     _state["memory"] = memory
     _state["events"] = events
+    _state["models"] = models
     _state["integration"] = integration
     _state["plugin_registry"] = plugin_registry
     _state["settings"] = settings

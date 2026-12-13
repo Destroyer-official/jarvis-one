@@ -1,9 +1,9 @@
 """
 Tests for the Phase 3 MemoryAPI.
 
-Pure unit tests — they use ephemeral in-memory/SQLite stores and do not
-require network, models, or GPU. The embedding model is downloaded once
-from HuggingFace (cached) but tests tolerate its absence gracefully.
+Pure unit tests — they use ephemeral in-memory/SQLite stores. The embedding
+model is loaded only from the local `models/` directory; when it is absent the
+archival tier degrades honestly instead of downloading anything.
 """
 
 from __future__ import annotations
@@ -129,6 +129,49 @@ def test_migration_source_files_exist():
     assert (root / "data" / "conversations" / "conversations.txt").exists()
     assert (root / "data" / "conversations" / "my_personal_chats.json").exists()
     assert (root / "data" / "training" / "training_data.jsonl").exists()
+
+
+# ── local-only embedding resolution ─────────────────────────────────────────
+
+def test_embedding_model_prefers_local_directory(tmp_path, monkeypatch):
+    from jarvis_one.platform import memory_api
+
+    embedder = tmp_path / "embedder"
+    embedder.mkdir()
+    (embedder / "config.json").write_text("{}")
+    monkeypatch.setattr(memory_api, "MEMORY_EMBEDDER_DIR", embedder)
+
+    assert memory_api._embedding_model_path({}) == embedder
+
+
+def test_embedding_model_uses_configured_path(tmp_path, monkeypatch):
+    from jarvis_one.platform import memory_api
+
+    configured = tmp_path / "custom"
+    configured.mkdir()
+    (configured / "config.json").write_text("{}")
+    monkeypatch.setattr(memory_api, "MEMORY_EMBEDDER_DIR", tmp_path / "missing")
+
+    assert memory_api._embedding_model_path({"embedding_model": str(configured)}) == configured
+
+
+def test_embedding_model_never_downloads_by_default(tmp_path, monkeypatch):
+    from jarvis_one.platform import memory_api
+
+    monkeypatch.setattr(memory_api, "MEMORY_EMBEDDER_DIR", tmp_path / "missing")
+
+    assert memory_api._embedding_model_path({}) is None
+    assert memory_api._embedding_model_path({"allow_model_download": False}) is None
+
+
+def test_embedding_model_download_requires_explicit_opt_in(tmp_path, monkeypatch):
+    from jarvis_one.platform import memory_api
+
+    monkeypatch.setattr(memory_api, "MEMORY_EMBEDDER_DIR", tmp_path / "missing")
+
+    assert memory_api._embedding_model_path({"allow_model_download": True}) == Path(
+        "all-MiniLM-L6-v2"
+    )
 
 
 def test_assistant_db_schema():

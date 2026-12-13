@@ -16,6 +16,7 @@ from typing import Any, Mapping, Optional
 import yaml
 
 from jarvis_one.platform.chat_backends import ChatBackendError, ChatBackendRegistry
+from jarvis_one.platform.model_router import ModelRouter, ModelRouterError
 from jarvis_one.platform.paths import REPO_ROOT
 from jarvis_one.platform.plugin import JarvisPlugin, PluginContext, ToolSpec
 
@@ -60,6 +61,7 @@ class ModelBackendsPlugin(JarvisPlugin):
         self.enabled = False
         self.default = "ollama"
         self.registry = ChatBackendRegistry()
+        self.router: Optional[ModelRouter] = None
 
     async def setup(self, context: PluginContext) -> None:
         self._ctx = context
@@ -69,15 +71,26 @@ class ModelBackendsPlugin(JarvisPlugin):
         cfg.update(_load_plugins_file(settings))
         cfg.update(dict(settings.get("model_backends") or {}))
 
+        models = getattr(context, "models", None)
+        if getattr(models, "__jarvis_router__", False):
+            # The gateway attached the kernel router; reuse its registry so the
+            # tools, chat and API share one set of backends.
+            self.router = models
+            self.registry = models.registry
+            self.default = models.default
+        else:
+            self.router = None
+            merged = {**settings, "model_backends": cfg}
+            self.registry = ChatBackendRegistry.from_settings(merged, models=models)
+            self.default = str(cfg.get("default") or "ollama")
+
         self.enabled = bool(cfg.get("enabled", False))
-        self.default = str(cfg.get("default") or "ollama")
-        merged = {**settings, "model_backends": cfg}
-        self.registry = ChatBackendRegistry.from_settings(merged, models=getattr(context, "models", None))
         logger.info(
-            "Model backends ready: enabled=%s default=%s backends=%s",
+            "Model backends ready: enabled=%s default=%s backends=%s router=%s",
             self.enabled,
             self.default,
             ",".join(self.registry.names),
+            bool(self.router),
         )
 
     # ── tools ──────────────────────────────────────────────────────────────
@@ -130,13 +143,18 @@ class ModelBackendsPlugin(JarvisPlugin):
 
     async def _tool_backends(self) -> dict[str, Any]:
         statuses = await self.registry.status()
-        return {
+        payload = {
             "enabled": self.enabled,
             "default": self.default,
             "count": len(statuses),
             "available": [item["name"] for item in statuses if item.get("available")],
             "backends": statuses,
+            "routing": {
+                "mode": "kernel-router" if self.router is not None else "registry",
+                "preference": self.router.preference if self.router else [self.default],
+            },
         }
+        return payload
 
     async def _tool_generate(
         self,
@@ -154,23 +172,43 @@ class ModelBackendsPlugin(JarvisPlugin):
                 "decision": "disabled",
                 "reason": "plugin disabled; set enabled: true in configs/plugins.yaml",
             }
-        name = (backend or self.default).strip()
-        try:
-            result = await self.registry.generate(
-                name,
-                prompt,
-                system=system,
-                temperature=float(temperature),
-                max_tokens=int(max_tokens),
-            )
-        except ChatBackendError as exc:
-            return {"available": False, "backend": name, "error": str(exc)}
+        requested = (backend or "").strip() or None
+
+        if self.router is not None:
+            try:
+                result = await self.router.generate(
+                    prompt,
+                    system=system,
+                    temperature=float(temperature),
+                    max_tokens=int(max_tokens),
+                    backend=requested,
+                )
+            except ModelRouterError as exc:
+                return {
+                    "available": False,
+                    "backend": requested or self.default,
+                    "error": str(exc),
+                    "attempts": exc.attempts,
+                }
+            selected = result.get("backend") or requested or self.default
+        else:
+            selected = requested or self.default
+            try:
+                result = await self.registry.generate(
+                    selected,
+                    prompt,
+                    system=system,
+                    temperature=float(temperature),
+                    max_tokens=int(max_tokens),
+                )
+            except ChatBackendError as exc:
+                return {"available": False, "backend": selected, "error": str(exc)}
 
         await self._publish(
             "models.generated",
             {"backend": result.get("backend"), "chars": len(result.get("content", ""))},
         )
-        return {"available": True, "backend": name, **result}
+        return {"available": True, "backend": selected, **result}
 
     async def _tool_status(self) -> dict[str, Any]:
         statuses = await self.registry.status()
@@ -180,6 +218,8 @@ class ModelBackendsPlugin(JarvisPlugin):
             "count": len(statuses),
             "configured": self.registry.names,
             "available": [item["name"] for item in statuses if item.get("available")],
+            "router": self.router is not None,
+            "preference": self.router.preference if self.router else [self.default],
         }
 
     async def _publish(self, event_type: str, payload: dict[str, Any]) -> None:

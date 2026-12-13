@@ -13,15 +13,17 @@ from typing import Any, Optional
 import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from jarvis_one.gateway.state import (
     get_memory,
     get_events,
     get_integration,
+    get_models,
     get_plugin_registry,
     manager,
 )
+from jarvis_one.platform.model_router import ModelRouterError
 
 logger = logging.getLogger("jarvis_one.gateway.routes")
 
@@ -42,12 +44,19 @@ class ChatRequest(BaseModel):
     session_id: str
     message: str
     stream: bool = False
+    backend: Optional[str] = None
+    temperature: float = Field(0.7, ge=0.0, le=2.0)
+    max_tokens: int = Field(512, ge=1, le=8192)
 
 
 class ChatResponse(BaseModel):
     session_id: str
     response: str
     memories_used: int = 0
+    backend: Optional[str] = None
+    model: Optional[str] = None
+    available: bool = True
+    degraded_reason: Optional[str] = None
 
 
 class RememberRequest(BaseModel):
@@ -158,6 +167,12 @@ class PapersSearchRequest(BaseModel):
     top_k: int = 5
 
 
+class ResearchDeepRequest(BaseModel):
+    topic: str = Field(min_length=3, max_length=500)
+    depth: int = Field(2, ge=1, le=3)
+    approved: bool = False
+
+
 # ── Security models ──────────────────────────────────────────────────────────
 
 class SecurityScopeCheckRequest(BaseModel):
@@ -266,34 +281,92 @@ async def plugins():
     return out
 
 
+SYSTEM_PROMPT = (
+    "You are JARVIS ONE, a local-first AI assistant running on the user's own "
+    "machine. Answer concisely and accurately, state uncertainty plainly, and "
+    "never claim an action succeeded unless a tool reported success."
+)
+
+
+async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
+    """Generate one chat answer through the kernel router.
+
+    Returns a dict with content/available/backend/model/degraded_reason. A
+    missing backend never raises: the caller gets an honest degraded answer.
+    """
+    router = get_models()
+    if router is None:
+        return {
+            "content": (
+                "[No model router is attached]\n"
+                "The kernel is running but chat generation is unavailable. "
+                "Your message was stored in memory."
+            ),
+            "available": False,
+            "backend": req.backend,
+            "model": None,
+            "degraded_reason": "model router unavailable",
+        }
+
+    system = SYSTEM_PROMPT
+    if context:
+        system += "\n\nRelevant long-term memory (may be incomplete):\n" + context
+
+    try:
+        result = await router.chat(
+            [{"role": "user", "content": req.message}],
+            system=system,
+            temperature=req.temperature,
+            max_tokens=req.max_tokens,
+            backend=req.backend,
+        )
+    except ModelRouterError as exc:
+        return {
+            "content": (
+                "[No local model backend is available]\n"
+                f"{exc}\n\n"
+                "Your message was stored in memory. Start Ollama or configure a "
+                "local model, then retry."
+            ),
+            "available": False,
+            "backend": req.backend or getattr(router, "default", None),
+            "model": None,
+            "degraded_reason": str(exc),
+        }
+
+    return {
+        "content": str(result.get("content") or ""),
+        "available": True,
+        "backend": result.get("backend"),
+        "model": result.get("model"),
+        "degraded_reason": None,
+    }
+
+
 @router.post("/api/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest):
-    """Send a message and get a response. Uses memory for context."""
+    """Send a message and get a model-generated response with memory context."""
     memory = get_memory()
-    integration = get_integration()
 
     # 1. Recall relevant memories for context
     memories = memory.recall(req.session_id, req.message, top_k=5)
     context_lines = [m.summary for m in memories[:3]]
     context = "\n".join(context_lines)
 
-    # 2. Build the assistant response
-    if context:
-        response = (
-            f"(Recalling {len(memories)} related memory/ies.)\n"
-            f"You said: {req.message}\n"
-            f"Context: {context}\n"
-            f"JARVIS: I'm processing your request with memory context."
-        )
-    else:
-        response = f"You said: {req.message}\nJARVIS: Received. How can I help?"
+    # 2. Generate through the local router (honest degradation if offline)
+    result = await _generate_chat(req, context)
+    response = result["content"]
 
     # 3. Store the turn in memory
     memory.remember(
         session_id=req.session_id,
         user_input=req.message,
         assistant_response=response,
-        metadata={"source": "gateway_chat"},
+        metadata={
+            "source": "gateway_chat",
+            "backend": result["backend"],
+            "available": result["available"],
+        },
     )
 
     # 4. Broadcast to any connected websocket clients for this session
@@ -302,42 +375,50 @@ async def chat(req: ChatRequest):
         "session_id": req.session_id,
         "response": response,
         "memories_used": len(memories),
+        "backend": result["backend"],
+        "available": result["available"],
     })
 
     return ChatResponse(
         session_id=req.session_id,
         response=response,
         memories_used=len(memories),
+        backend=result["backend"],
+        model=result["model"],
+        available=result["available"],
+        degraded_reason=result["degraded_reason"],
     )
 
 
 @router.post("/api/chat/stream")
 async def chat_stream(req: ChatRequest):
-    """Stream the assistant response as SSE."""
+    """Stream the assistant response as SSE (generated once, then chunked)."""
     memory = get_memory()
 
     memories = memory.recall(req.session_id, req.message, top_k=3)
     context_lines = [m.summary for m in memories[:2]]
     context = "\n".join(context_lines)
 
+    result = await _generate_chat(req, context)
+
     async def event_generator():
-        yield f"data: {json.dumps({'type': 'start', 'session_id': req.session_id})}\n\n"
-        response = (
-            f"You said: {req.message}\n"
-            f"Context: {context}\n"
-            f"JARVIS: Streaming response..."
-        )
-        # Stream word by word
-        for word in response.split(" "):
-            yield f"data: {json.dumps({'type': 'token', 'text': word + ' '})}\n\n"
+        yield f"data: {json.dumps({'type': 'start', 'session_id': req.session_id, 'backend': result['backend'], 'available': result['available']})}\n\n"
+        # The model answer is produced once; chunks are presentation only.
+        for index, word in enumerate(result["content"].split(" ")):
+            prefix = "" if index == 0 else " "
+            yield f"data: {json.dumps({'type': 'token', 'text': prefix + word})}\n\n"
             await asyncio.sleep(0.02)
         memory.remember(
             session_id=req.session_id,
             user_input=req.message,
-            assistant_response=response,
-            metadata={"source": "gateway_stream"},
+            assistant_response=result["content"],
+            metadata={
+                "source": "gateway_stream",
+                "backend": result["backend"],
+                "available": result["available"],
+            },
         )
-        yield f"data: {json.dumps({'type': 'done', 'memories_used': len(memories)})}\n\n"
+        yield f"data: {json.dumps({'type': 'done', 'memories_used': len(memories), 'backend': result['backend'], 'available': result['available'], 'degraded_reason': result['degraded_reason']})}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
@@ -544,6 +625,24 @@ async def research_papers_stats():
     if tool is None:
         raise HTTPException(status_code=503, detail="Research papers plugin not available")
     return await tool.handler()
+
+
+@router.get("/api/research/deep/status")
+async def research_deep_status():
+    """Report deep-research enablement and model readiness."""
+    tool = await _get_plugin_tool("research.deep_status")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Deep research plugin not available")
+    return await tool.handler()
+
+
+@router.post("/api/research/deep")
+async def research_deep_run(req: ResearchDeepRequest):
+    """Run an approval-gated deep web research loop."""
+    tool = await _get_plugin_tool("research.deep_run")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Deep research plugin not available")
+    return await tool.handler(topic=req.topic, depth=req.depth, approved=req.approved)
 
 
 @router.post("/api/research/verify_claim")

@@ -120,4 +120,5 @@ behaviour, approval denial, input limits, and audit content when applicable.
 | [`security_burp`](../src/jarvis_one/plugins/security_burp/plugin.py) | MCP client, scope policy, approval + redacted JSONL audit |
 | [`automation_desktop`](../src/jarvis_one/plugins/automation_desktop/plugin.py) | Arm/disarm, hard step budget, kill switch, screenshots |
 | [`model_backends`](../src/jarvis_one/plugins/model_backends/plugin.py) | Lazy optional backends with per-backend status |
+| [`research_deep`](../src/jarvis_one/plugins/research_deep/plugin.py) | Approval-gated network research, worker-thread model calls, timeout |
 | [`vision_yolo`](../src/jarvis_one/plugins/vision_yolo/plugin.py) | Weight discovery, honest `available`, image handling |

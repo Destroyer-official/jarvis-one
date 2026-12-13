@@ -29,6 +29,12 @@ plugins:
     category: research
     safety: safe
     corpus: data/corpus/research_papers
+  research_deep:
+    enabled: false
+    category: research
+    safety: caution
+    max_depth: 2
+    timeout: 300
   security_burp:
     enabled: false
     category: security

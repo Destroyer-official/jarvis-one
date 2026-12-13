@@ -21,6 +21,10 @@ ARTIFACTS_DIR = REPO_ROOT / "artifacts"
 DOCS_DIR = REPO_ROOT / "docs"
 TESTS_DIR = REPO_ROOT / "tests"
 
+# The only embedding model the memory tiers load by default. Resolved from disk;
+# it is never a Hugging Face hub id, so startup stays offline.
+MEMORY_EMBEDDER_DIR = MODELS_DIR / "jarvis" / "memory_embedder"
+
 LOG_DIR = DATA_DIR / "logs"
 DB_DIR = DATA_DIR / "db"
 MEMORY_DIR = DATA_DIR / "memory"
@@ -35,3 +39,16 @@ def ensure_runtime_dirs() -> None:
     """Create writable runtime directories if they do not exist."""
     for directory in RUNTIME_DIRS:
         directory.mkdir(parents=True, exist_ok=True)
+
+
+def local_model_dir(*candidates: Path | str) -> Path | None:
+    """Return the first on-disk model directory (must contain config.json).
+
+    Missing candidates are skipped without touching the network, which is what
+    keeps model loading offline-first.
+    """
+    for candidate in candidates:
+        path = Path(candidate)
+        if path.is_dir() and (path / "config.json").exists():
+            return path
+    return None

@@ -3,6 +3,39 @@
 All notable changes to JARVIS ONE are recorded here.
 The project follows a phase-based delivery plan; versions are dated.
 
+## [Unreleased]
+
+### Added
+
+- **Kernel model router** (`platform/model_router.py`): ordered preference,
+  automatic failover, per-attempt error reporting, and `chat_silent` for legacy
+  synchronous pipelines. Attached to `PluginContext.models` by the gateway.
+- **Model-backed chat**: `POST /api/chat` and `/api/chat/stream` now generate
+  through the router, accept `backend`, `temperature` and `max_tokens`, and
+  return `backend`, `model`, `available` and `degraded_reason`. With no backend
+  online they return an honest degraded answer instead of a fake reply.
+- **Deep web research** (`plugins/research_deep`): `research.deep_status` and
+  `research.deep_run` plus `/api/research/deep[/status]`. Disabled by default,
+  approval-gated, depth-capped and time-limited.
+- `models.*` tools reuse the kernel router registry, so API, chat and tools see
+  the same backends and the same failover order.
+
+### Changed
+
+- `ChatBackendRegistry.from_settings` can omit the kernel adapter
+  (`include_kernel=False`), which prevents router self-recursion.
+- `research_papers` and `model_backends` plugin discovery now includes the new
+  plugin; the gateway discovers 12 plugins.
+- **Memory embeddings are local-only.** `MemoryAPI` and `EpisodicStore` load
+  `models/jarvis/memory_embedder` (or `memory.embedding_model`), never a
+  Hugging Face hub id. `memory.allow_model_download` defaults to `false`; when
+  no local model exists the archival tier reports `archival_vector: false`.
+
+### Tests
+
+- 152 unit/integration tests (27 new), gateway e2e 27/27, smoke 12 plugins /
+  44 routes.
+
 ## [1.0.0] — 2026-12-13
 
 First unified release. Eight previously separate projects now share one kernel,

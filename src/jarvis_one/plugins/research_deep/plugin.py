@@ -1,0 +1,268 @@
+"""
+Deep web research plugin.
+
+Wraps `skills.web_research_pipeline.WebResearchPipeline`, which previously had
+no way to obtain a model. The kernel router is now attached to the plugin
+context, and its synchronous `chat_silent` bridge is used inside a worker
+thread.
+
+This tool performs outbound network requests and can run for minutes, so it is
+disabled by default, requires `approved=true`, caps depth and enforces a
+timeout. It reports honestly when no model or no network is available.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any, Callable, Mapping, Optional
+
+import yaml
+
+from jarvis_one.platform.paths import REPO_ROOT
+from jarvis_one.platform.plugin import JarvisPlugin, PluginContext, ToolSpec
+
+logger = logging.getLogger("jarvis_one.plugins.research_deep")
+
+DEFAULTS: dict[str, Any] = {
+    "enabled": False,
+    "require_approval": True,
+    "max_depth": 2,
+    "max_topic_chars": 500,
+    "timeout": 300,
+}
+
+
+def _resolve(path_value: str):
+    from pathlib import Path
+
+    path = Path(path_value)
+    return path if path.is_absolute() else REPO_ROOT / path
+
+
+def _load_plugins_file(settings: Mapping[str, Any]) -> dict[str, Any]:
+    section = settings.get("plugins") or {}
+    if not isinstance(section, Mapping) or not section.get("config"):
+        return {}
+    location = _resolve(str(section["config"]))
+    if not location.exists():
+        return {}
+    try:
+        payload = yaml.safe_load(location.read_text(encoding="utf-8")) or {}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Could not read %s: %s", location, exc)
+        return {}
+    entry = (payload.get("plugins") or {}).get("research_deep") if isinstance(payload, Mapping) else None
+    return dict(entry) if isinstance(entry, Mapping) else {}
+
+
+class ResearchDeepPlugin(JarvisPlugin):
+    name = "research_deep"
+    version = "1.0.0"
+    capabilities = ("research", "web", "deep-research")
+
+    def __init__(self) -> None:
+        self._ctx: Optional[PluginContext] = None
+        self.enabled = False
+        self.require_approval = True
+        self.max_depth = 2
+        self.max_topic_chars = 500
+        self.timeout = 300
+        self.pipeline_factory: Callable[[Any], Any] = self._default_pipeline_factory
+
+    async def setup(self, context: PluginContext) -> None:
+        self._ctx = context
+        settings = context.settings or {}
+
+        cfg = dict(DEFAULTS)
+        cfg.update(_load_plugins_file(settings))
+        cfg.update(dict(settings.get("research_deep") or {}))
+
+        self.enabled = bool(cfg.get("enabled", False))
+        self.require_approval = bool(cfg.get("require_approval", True))
+        self.max_depth = max(1, min(int(cfg.get("max_depth", 2)), 3))
+        self.max_topic_chars = max(16, int(cfg.get("max_topic_chars", 500)))
+        self.timeout = max(5, int(cfg.get("timeout", 300)))
+        logger.info(
+            "Deep research ready: enabled=%s max_depth=%d timeout=%ss",
+            self.enabled,
+            self.max_depth,
+            self.timeout,
+        )
+
+    def _default_pipeline_factory(self, router: Any) -> Any:
+        from jarvis_one.skills.web_research_pipeline import WebResearchPipeline  # noqa: PLC0415
+
+        return WebResearchPipeline(router)
+
+    @property
+    def router(self) -> Any:
+        models = getattr(self._ctx, "models", None) if self._ctx else None
+        return models if getattr(models, "__jarvis_router__", False) else None
+
+    # ── tools ──────────────────────────────────────────────────────────────
+
+    def tools(self) -> list[ToolSpec]:
+        return [
+            ToolSpec(
+                name="research.deep_status",
+                description="Report deep-research enablement, router readiness and limits.",
+                handler=self._tool_status,
+                parameters={"type": "object", "properties": {}, "required": []},
+                safety="safe",
+                category="research",
+            ),
+            ToolSpec(
+                name="research.deep_run",
+                description=(
+                    "Run an approval-gated deep web research loop: generate "
+                    "queries, search, extract and synthesize a report. Requires "
+                    "a ready local model and network access."
+                ),
+                handler=self._tool_run,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "topic": {"type": "string", "minLength": 3, "maxLength": 500},
+                        "depth": {"type": "integer", "minimum": 1, "maximum": 3},
+                        "approved": {"type": "boolean"},
+                    },
+                    "required": ["topic"],
+                },
+                safety="caution",
+                category="research",
+            ),
+        ]
+
+    # ── handlers ───────────────────────────────────────────────────────────
+
+    async def _tool_status(self) -> dict[str, Any]:
+        router = self.router
+        ready = False
+        available: list[str] = []
+        if router is not None:
+            try:
+                status = await router.status()
+                ready = bool(status.get("ready"))
+                available = list(status.get("available") or [])
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Router status failed: %s", exc)
+        return {
+            "enabled": self.enabled,
+            "require_approval": self.require_approval,
+            "router_attached": router is not None,
+            "router_ready": ready,
+            "available_backends": available,
+            "max_depth": self.max_depth,
+            "timeout": self.timeout,
+        }
+
+    async def _tool_run(
+        self,
+        topic: str,
+        depth: Optional[int] = None,
+        approved: bool = False,
+    ) -> dict[str, Any]:
+        if not self.enabled:
+            return {
+                "available": False,
+                "decision": "disabled",
+                "reason": "plugin disabled; set enabled: true in configs/plugins.yaml",
+            }
+        if self.require_approval and not approved:
+            return {
+                "available": False,
+                "decision": "approval_required",
+                "reason": "research.deep_run performs network requests and requires approved=true",
+            }
+
+        topic = (topic or "").strip()
+        if len(topic) < 3:
+            return {"available": False, "decision": "invalid_topic", "reason": "topic is too short"}
+        if len(topic) > self.max_topic_chars:
+            return {
+                "available": False,
+                "decision": "invalid_topic",
+                "reason": f"topic exceeds {self.max_topic_chars} characters",
+            }
+
+        router = self.router
+        if router is None:
+            return {
+                "available": False,
+                "decision": "unavailable",
+                "reason": "kernel model router is not attached to the plugin context",
+            }
+        try:
+            status = await router.status()
+        except Exception as exc:  # noqa: BLE001
+            return {"available": False, "decision": "unavailable", "reason": f"router status failed: {exc}"}
+        if not status.get("ready"):
+            return {
+                "available": False,
+                "decision": "unavailable",
+                "reason": "no local model backend is available",
+                "available_backends": status.get("available") or [],
+            }
+
+        requested_depth = int(depth or self.max_depth)
+        depth_used = max(1, min(requested_depth, self.max_depth))
+
+        pipeline = self.pipeline_factory(router)
+        if pipeline is None:
+            return {
+                "available": False,
+                "decision": "unavailable",
+                "reason": "research pipeline could not be constructed",
+            }
+
+        started = time.perf_counter()
+        try:
+            report = await asyncio.wait_for(
+                asyncio.to_thread(pipeline.run_deep_research, topic, depth_used),
+                timeout=self.timeout,
+            )
+        except asyncio.TimeoutError:
+            return {
+                "available": False,
+                "decision": "timeout",
+                "error": f"deep research exceeded {self.timeout}s",
+                "topic": topic,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "available": False,
+                "decision": "error",
+                "error": str(exc) or type(exc).__name__,
+                "topic": topic,
+            }
+
+        report = str(report or "")
+        duration = int((time.perf_counter() - started) * 1000)
+        await self._publish(
+            "research.deep_completed",
+            {"topic": topic, "depth": depth_used, "chars": len(report), "duration_ms": duration},
+        )
+        return {
+            "available": True,
+            "decision": "completed",
+            "topic": topic,
+            "depth": depth_used,
+            "backend": status.get("available", [None])[0],
+            "chars": len(report),
+            "duration_ms": duration,
+            "report": report,
+        }
+
+    async def _publish(self, event_type: str, payload: dict[str, Any]) -> None:
+        events = getattr(self._ctx, "events", None) if self._ctx else None
+        if events is None:
+            return
+        try:
+            await events.publish(event_type, payload, source=self.name)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed to publish %s: %s", event_type, exc)
+
+
+Plugin = ResearchDeepPlugin

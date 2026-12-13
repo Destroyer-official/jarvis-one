@@ -124,9 +124,30 @@ Added or rewrote:
 
 ## 8. Post-1.0 backlog
 
-1. Attach the model router to the plugin context; expose the deferred
-   deep-research loop.
-2. Add the UI backend picker and automation controls.
-3. Validate the Compose profiles on a machine with Docker Desktop.
-4. Add real Burp and real keypress acceptance tests behind explicit opt-in.
-5. Measure coverage and raise it where the release target requires.
+1. Add the UI backend picker and automation controls.
+2. Validate the Compose profiles on a machine with Docker Desktop.
+3. Add real Burp and real keypress acceptance tests behind explicit opt-in.
+4. Measure coverage and raise it where the release target requires.
+
+## 9. Post-1.0 follow-up (unreleased)
+
+Closed the two highest-value items from the backlog:
+
+1. **Kernel router attached.** `platform/model_router.py` is created in the
+   gateway lifespan and passed as `PluginContext.models`. `POST /api/chat` and
+   `/api/chat/stream` now generate through it, expose backend/model/availability
+   metadata, and return an honest degraded answer when every backend is offline.
+   `models.*` reuses the router registry.
+2. **Deep research exposed.** `plugins/research_deep` runs the existing
+   `WebResearchPipeline` in a worker thread through `router.chat_silent`. It is
+   disabled by default, requires `approved=true`, caps depth at 3 and enforces a
+   timeout.
+3. **Memory embeddings are local-only.** `MemoryAPI`, `UnifiedMemory` and
+   `EpisodicStore` load `models/jarvis/memory_embedder`; a Hugging Face download
+   now requires `memory.allow_model_download: true`. Episodic/archival recall is
+   session-filtered, and `forget` deletes the vector copy as well as the SQLite
+   row.
+
+Verification: 152 tests, e2e 27/27, smoke 12 plugins / 44 routes
+(including `/api/research/deep`). Remaining gaps are the UI selector, real
+Burp/desktop acceptance, coverage measurement and unbuilt Docker images.

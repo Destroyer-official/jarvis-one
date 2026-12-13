@@ -79,7 +79,15 @@ def main() -> int:
     check("status", req("GET", "/api/status"))
 
     print("=== Chat ===")
-    check("chat", req("POST", "/api/chat", {"session_id": "s1", "message": "hello, my name is Bob"}))
+    chat_result = req("POST", "/api/chat", {"session_id": "s1", "message": "hello, my name is Bob"})
+    check("chat", chat_result)
+    check(
+        "chat.honest_status",
+        {"_error": None}
+        if isinstance(chat_result, dict)
+        and (chat_result.get("available") or chat_result.get("degraded_reason"))
+        else {"_error": "chat response lacks availability metadata"},
+    )
 
     print("=== TTS Speak ===")
     check(
@@ -161,6 +169,13 @@ def main() -> int:
 
     print("=== Research Papers Stats ===")
     check("research.papers_stats", req("GET", "/api/research/papers/stats"))
+
+    print("=== Deep Research (disabled, graceful) ===")
+    check("research.deep_status", req("GET", "/api/research/deep/status"))
+    check(
+        "research.deep_disabled",
+        req("POST", "/api/research/deep", {"topic": "quantum computing", "approved": True}),
+    )
 
     print("=== Security Status ===")
     check("security.status", req("POST", "/api/security/status", {"probe": False}))

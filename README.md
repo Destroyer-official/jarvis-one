@@ -36,10 +36,10 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 | Kernel | Plugin discovery, lazy per-tool setup, events, safety levels | on |
 | Gateway | FastAPI REST + WebSocket + SSE, OpenAPI docs | on |
 | Memory | Five-tier memory, 2,035 migrated turns, backup/restore | on |
-| Chat | Local GGUF / Ollama backends; streaming | on |
+| Chat | Kernel router over local Ollama / legacy HF backends; streaming | on (needs a backend) |
 | Voice | Whisper STT, Kokoro TTS, Spark-TTS adapter, wake word, VAD | off |
 | Vision | YOLO detection, screenshot capture, image description | off |
-| Research | AVIS verification + local paper index (TF-IDF) | AVIS on |
+| Research | AVIS verification, local paper index, deep web research | AVIS on; deep off |
 | Security | Burp MCP client, scope allowlist, approval, audit | off |
 | Models | Selectable Ollama / kernel / legacy HF backends | off |
 | Automation | Arm/disarm, step budget, screenshots, window control | off |
@@ -89,7 +89,7 @@ src/jarvis_one/
   platform/     plugin SDK, settings, events, voice, vision,
                 chat backends, MCP client, audit, redaction, backup
   plugins/      tts_kokoro, tts_spark, stt_whisper, wake_word, vad,
-                vision_yolo, research_avis, research_papers,
+                vision_yolo, research_avis, research_papers, research_deep,
                 security_burp, model_backends, automation_desktop
   safety/       policy engine
   skills/       desktop control and automation helpers

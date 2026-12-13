@@ -40,6 +40,10 @@ def get_plugin_registry() -> Any:
     return _state.get("plugin_registry")
 
 
+def get_models() -> Any:
+    return _state.get("models")
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # WebSocket connection manager
 # ─────────────────────────────────────────────────────────────────────────────

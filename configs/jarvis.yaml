@@ -33,6 +33,8 @@ memory:
   consolidation_interval: 300
   semantic_store: data/storage
   db_path: data/db/assistant.db
+  embedding_model: models/jarvis/memory_embedder  # local path only
+  allow_model_download: false                     # opt in to Hugging Face
 
 safety:
   mode: balanced          # strict | balanced | autonomous
@@ -73,6 +75,13 @@ research_avis:
 research_papers:
   corpus: data/corpus/research_papers
   index: data/storage/research_papers_index.json
+
+research_deep:
+  enabled: false          # network research; opt-in
+  require_approval: true  # every run needs approved=true
+  max_depth: 2
+  max_topic_chars: 500
+  timeout: 300
 
 security_burp:
   enabled: false           # must be explicitly enabled to contact Burp

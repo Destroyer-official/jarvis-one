@@ -357,7 +357,13 @@ class ChatBackendRegistry:
         )
 
     @classmethod
-    def from_settings(cls, settings: Mapping[str, Any], models: Any = None) -> "ChatBackendRegistry":
+    def from_settings(
+        cls,
+        settings: Mapping[str, Any],
+        models: Any = None,
+        *,
+        include_kernel: bool = True,
+    ) -> "ChatBackendRegistry":
         registry = cls()
         cfg = dict(settings.get("model_backends") or {})
 
@@ -371,7 +377,8 @@ class ChatBackendRegistry:
             )
         )
 
-        registry.register(KernelChatBackend(models=models))
+        if include_kernel:
+            registry.register(KernelChatBackend(models=models))
 
         for entry in cfg.get("legacy") or []:
             if not isinstance(entry, Mapping):

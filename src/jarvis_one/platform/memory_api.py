@@ -26,7 +26,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from jarvis_one.platform.paths import DATA_DIR, MODELS_DIR
+from jarvis_one.platform.paths import (
+    DATA_DIR,
+    MEMORY_EMBEDDER_DIR,
+    REPO_ROOT,
+    local_model_dir,
+)
 from jarvis_one.memory.unified_memory import UnifiedMemory
 from jarvis_one.memory.working_memory import WorkingMemory
 from jarvis_one.memory.episodic_store import EpisodicStore
@@ -50,6 +55,28 @@ class MemoryItem:
     session_id: str
     metadata: dict[str, Any] = field(default_factory=dict)
     relevance: float = 0.0
+
+
+def _embedding_model_path(memory_cfg: dict[str, Any]) -> Optional[Path]:
+    """Resolve the embedding model from disk; downloading is opt-in only.
+
+    Returns a local directory when one exists, the configured hub id only when
+    `memory.allow_model_download` is true, and None otherwise.
+    """
+    configured = str(memory_cfg.get("embedding_model") or "").strip()
+    candidates: list[Path] = []
+    if configured:
+        path = Path(configured)
+        candidates.append(path if path.is_absolute() else REPO_ROOT / path)
+    candidates.append(MEMORY_EMBEDDER_DIR)
+
+    local = local_model_dir(*candidates)
+    if local is not None:
+        return local
+    if bool(memory_cfg.get("allow_model_download", False)):
+        # Explicit opt-in: this may fetch the model from Hugging Face.
+        return Path(configured or "all-MiniLM-L6-v2")
+    return None
 
 
 class MemoryAPI:
@@ -93,14 +120,24 @@ class MemoryAPI:
 
         # Semantic facts (SQLite) + archival vectors (Chroma)
         self.semantic = SemanticStore(db_path=str(persist_dir / "semantic.sqlite"))
-        try:
-            self.archival = MemoryModule(
-                persist_directory=str(persist_dir / "archival_chroma"),
-                embedding_model_path="all-MiniLM-L6-v2",
+        embedder = _embedding_model_path(memory_cfg)
+        if embedder is None:
+            logger.warning(
+                "Archival vector store disabled: no local embedding model at %s. "
+                "Set memory.embedding_model or memory.allow_model_download: true "
+                "to opt in.",
+                MEMORY_EMBEDDER_DIR,
             )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Archival vector store unavailable: %s", exc)
             self.archival = None
+        else:
+            try:
+                self.archival = MemoryModule(
+                    persist_directory=str(persist_dir / "archival_chroma"),
+                    embedding_model_path=str(embedder),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Archival vector store unavailable: %s", exc)
+                self.archival = None
 
         # Graph
         try:
@@ -307,11 +344,17 @@ class MemoryAPI:
             if tier in {"all", "episodic"} and self.episodic_vec is not None:
                 try:
                     hits = self.episodic_vec.search_episodes(  # type: ignore[attr-defined]
-                        query=query, limit=top_k
+                        query=query, limit=max(top_k * 3, top_k)
                     )
+                    added = 0
                     for h in hits:
                         mid = h.get("id")
                         if mid in seen_ids:
+                            continue
+                        metadata = h.get("metadata", {}) or {}
+                        hit_session = metadata.get("session_id")
+                        # Never leak another session's turns into this one.
+                        if hit_session and hit_session != session_id:
                             continue
                         seen_ids.add(mid)
                         # distance -> similarity (lower distance = higher relevance)
@@ -325,10 +368,13 @@ class MemoryAPI:
                                 summary=h.get("text", "")[:120],
                                 timestamp=self._now(),
                                 session_id=session_id,
-                                metadata=h.get("metadata", {}),
+                                metadata=metadata,
                                 relevance=relevance,
                             )
                         )
+                        added += 1
+                        if added >= top_k:
+                            break
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Episodic vector recall skipped: %s", exc)
 
@@ -367,6 +413,10 @@ class MemoryAPI:
                         mid = h.id
                         if mid in seen_ids:
                             continue
+                        metadata = h.metadata or {}
+                        hit_session = metadata.get("session_id")
+                        if hit_session and hit_session != session_id:
+                            continue
                         seen_ids.add(mid)
                         results.append(
                             MemoryItem(
@@ -376,7 +426,7 @@ class MemoryAPI:
                                 summary=h.content[:120],
                                 timestamp=h.timestamp or self._now(),
                                 session_id=session_id,
-                                metadata=h.metadata or {},
+                                metadata=metadata,
                                 relevance=h.relevance_score,
                             )
                         )
@@ -454,6 +504,14 @@ class MemoryAPI:
                 conn.close()
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Episodic forget skipped: %s", exc)
+
+            # Episodic vector
+            if self.episodic_vec is not None:
+                try:
+                    if self.episodic_vec.delete_episode(memory_id):  # type: ignore[attr-defined]
+                        removed = True
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Episodic vector forget skipped: %s", exc)
 
             # Working memory
             try:

@@ -39,13 +39,27 @@ class UnifiedMemory:
 
         # 3. Archival Memory (ChromaDB + semantic search via MemoryModule)
         self.archival = None
+        self.archival_error: Optional[str] = None
         try:
             from jarvis_one.memory.memory_module import MemoryModule
-            self.archival = MemoryModule(
-                persist_directory=os.path.join(self.persist_dir, "chroma"),
-                embedding_model_path="all-MiniLM-L6-v2"
-            )
+            from jarvis_one.platform.paths import MEMORY_EMBEDDER_DIR, local_model_dir
+
+            model_path = local_model_dir(MEMORY_EMBEDDER_DIR)
+            if model_path is None:
+                self.archival_error = (
+                    f"no local embedding model at {MEMORY_EMBEDDER_DIR}"
+                )
+                logger.warning(
+                    "Archival memory disabled: no local embedding model at %s",
+                    MEMORY_EMBEDDER_DIR,
+                )
+            else:
+                self.archival = MemoryModule(
+                    persist_directory=os.path.join(self.persist_dir, "chroma"),
+                    embedding_model_path=str(model_path),
+                )
         except Exception as e:
+            self.archival_error = str(e)
             logger.warning(f"Could not initialize Archival Memory: {e}")
 
         # 4. Knowledge Graph (Entity-Relationship Store) — NOW WIRED
