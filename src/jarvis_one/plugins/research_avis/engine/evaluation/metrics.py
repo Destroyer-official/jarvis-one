@@ -87,7 +87,7 @@ def compute_metrics(
     -------
     AVISMetrics
     """
-    from AVIS.core.audit import Decision
+    from ..core.audit import Decision
 
     n = len(results)
     assert n == len(true_answers), "Length mismatch: results vs true_answers"

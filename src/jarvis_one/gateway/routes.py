@@ -118,6 +118,46 @@ class VisionCaptureRequest(BaseModel):
     iou: Optional[float] = None
 
 
+# ── Research models ──────────────────────────────────────────────────────────
+
+class VerifyClaimRequest(BaseModel):
+    claim: str
+    evidence: list[str]
+    threshold: float = 0.5
+
+
+class DriftCheckRequest(BaseModel):
+    reference: list[list[float]]
+    test: list[list[float]]
+    significance: float = 0.05
+
+
+class HaltDecisionRequest(BaseModel):
+    e_value: float
+    prediction_set: list[str]
+    shift_detected: bool = False
+    stop_step: int = 0
+    max_steps: int = 50
+    alpha: Optional[float] = None
+
+
+class AVISRunRequest(BaseModel):
+    query: str
+    candidates: list[str]
+    calibration_scores: Optional[list[float]] = None
+    alpha: Optional[float] = None
+    shift_detected: bool = False
+
+
+class PapersIndexRequest(BaseModel):
+    force: bool = False
+
+
+class PapersSearchRequest(BaseModel):
+    query: str
+    top_k: int = 5
+
+
 # ── REST endpoints ───────────────────────────────────────────────────────────
 
 @router.get("/api/health")
@@ -420,6 +460,90 @@ async def vision_classes():
     if tool is None:
         raise HTTPException(status_code=503, detail="Vision plugin not available")
     return await tool.handler()
+
+
+@router.post("/api/research/papers/index")
+async def research_papers_index(req: PapersIndexRequest):
+    """(Re)build the local research paper index."""
+    tool = await _get_plugin_tool("research.papers_index")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Research papers plugin not available")
+    return await tool.handler(force=req.force)
+
+
+@router.post("/api/research/papers/search")
+async def research_papers_search(req: PapersSearchRequest):
+    """Search the local research paper corpus."""
+    tool = await _get_plugin_tool("research.papers_search")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Research papers plugin not available")
+    return await tool.handler(query=req.query, top_k=req.top_k)
+
+
+@router.get("/api/research/papers/stats")
+async def research_papers_stats():
+    """Report corpus and index statistics."""
+    tool = await _get_plugin_tool("research.papers_stats")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Research papers plugin not available")
+    return await tool.handler()
+
+
+@router.post("/api/research/verify_claim")
+async def research_verify_claim(req: VerifyClaimRequest):
+    """Check a claim against supplied evidence using the AVIS lexical verifier."""
+    tool = await _get_plugin_tool("research.verify_claim")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Research AVIS plugin not available")
+    return await tool.handler(
+        claim=req.claim,
+        evidence=req.evidence,
+        threshold=req.threshold,
+    )
+
+
+@router.post("/api/research/drift_check")
+async def research_drift_check(req: DriftCheckRequest):
+    """Detect distribution shift with AVIS linear-time MMD."""
+    tool = await _get_plugin_tool("research.drift_check")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Research AVIS plugin not available")
+    return await tool.handler(
+        reference=req.reference,
+        test=req.test,
+        significance=req.significance,
+    )
+
+
+@router.post("/api/research/halt_decision")
+async def research_halt_decision(req: HaltDecisionRequest):
+    """Apply the AVIS audit routing policy."""
+    tool = await _get_plugin_tool("research.halt_decision")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Research AVIS plugin not available")
+    return await tool.handler(
+        e_value=req.e_value,
+        prediction_set=req.prediction_set,
+        shift_detected=req.shift_detected,
+        stop_step=req.stop_step,
+        max_steps=req.max_steps,
+        alpha=req.alpha,
+    )
+
+
+@router.post("/api/research/avis_run")
+async def research_avis_run(req: AVISRunRequest):
+    """Run the full AVIS pipeline over candidate answers."""
+    tool = await _get_plugin_tool("research.avis_run")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Research AVIS plugin not available")
+    return await tool.handler(
+        query=req.query,
+        candidates=req.candidates,
+        calibration_scores=req.calibration_scores,
+        alpha=req.alpha,
+        shift_detected=req.shift_detected,
+    )
 
 
 # ── WebSocket ────────────────────────────────────────────────────────────────

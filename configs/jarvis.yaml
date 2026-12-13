@@ -67,6 +67,13 @@ vision:
   auto_download: false    # keep offline-first; place weights in models/vision
   max_detections: 300
 
+research_avis:
+  alpha: 0.10
+
+research_papers:
+  corpus: data/corpus/research_papers
+  index: data/storage/research_papers_index.json
+
 plugins:
   config: configs/plugins.yaml
 

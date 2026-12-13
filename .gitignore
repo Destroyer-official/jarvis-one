@@ -23,6 +23,9 @@ __pycache__/
 *.so
 *.pyd
 .pytest_cache/
+
+# Generated experiment outputs
+src/jarvis_one/plugins/research_avis/engine/experiments/results_*.json
 .ruff_cache/
 .mypy_cache/
 .hypothesis/

@@ -114,6 +114,54 @@ def main() -> int:
         req("POST", "/api/vision/describe", {"image_b64": image_b64}, timeout=120.0),
     )
 
+    print("=== Research Verify Claim ===")
+    check(
+        "research.verify_claim",
+        req(
+            "POST",
+            "/api/research/verify_claim",
+            {
+                "claim": "Self-attention captures long-range dependencies",
+                "evidence": [
+                    "Self-attention lets models capture long-range dependencies.",
+                    "Pasta is best cooked al dente.",
+                ],
+            },
+        ),
+    )
+
+    print("=== Research Halt Decision ===")
+    check(
+        "research.halt_decision",
+        req(
+            "POST",
+            "/api/research/halt_decision",
+            {
+                "e_value": 100.0,
+                "prediction_set": ["Paris"],
+                "shift_detected": False,
+                "stop_step": 3,
+                "max_steps": 50,
+            },
+        ),
+    )
+
+    print("=== Research AVIS Run ===")
+    check(
+        "research.avis_run",
+        req(
+            "POST",
+            "/api/research/avis_run",
+            {
+                "query": "What is the capital of France?",
+                "candidates": ["Paris", "Berlin"],
+            },
+        ),
+    )
+
+    print("=== Research Papers Stats ===")
+    check("research.papers_stats", req("GET", "/api/research/papers/stats"))
+
     print("=== VAD is_speech (silence) ===")
     import numpy as np
     silence = np.zeros(16000, dtype=np.float32)

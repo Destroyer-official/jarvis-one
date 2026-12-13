@@ -224,9 +224,9 @@ class AVISPipeline:
         use_shift_detection: bool = True,
         calib_db_size: int = 200,
     ):
-        from AVIS.core.e_process import EProcess, ReasoningTree
-        from AVIS.core.mmd_detector import HiddenStateMonitor
-        from AVIS.core.adaptive_cp import AdaptiveConformalPredictor
+        from .e_process import EProcess, ReasoningTree
+        from .mmd_detector import HiddenStateMonitor
+        from .adaptive_cp import AdaptiveConformalPredictor
 
         self.llm_fn = llm_fn
         self.verifier_fn = verifier_fn

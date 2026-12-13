@@ -1,7 +1,7 @@
 # JARVIS ONE — Master Plan for Unifying All AI Projects
 
-**Status:** Draft v1.1
-**Progress:** **Phases 0–4 complete** (2026-12-13). **Phase 5 (Vision) complete** — `vision_yolo` plugin with `vision.detect` / `vision.describe` / `vision.capture` / `vision.status` / `vision.classes`, gateway routes, event emission and 18 new unit tests. Next: Phase 6 (Research + AVIS).
+**Status:** Draft v1.2
+**Progress:** **Phases 0–6 complete** (2026-12-13). Latest: Phase 6 — AVIS research plugin (`verify_claim`, `drift_check`, `halt_decision`, `avis_run`) and local paper index with gateway routes. Next: Phase 7 (Security / Burp MCP).
 **Date:** 2026-12-12
 **Goal:** Turn the 8 independent projects in `D:\code\Side_projects\ai` into **one installable, one-command, one-UI product** that shares one brain, one memory, one model layer, and one plugin system.
 

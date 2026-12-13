@@ -227,10 +227,10 @@ def run_experiment():
     hs_gen   = MockHiddenStateGen(d=64, seed=40)
 
     # 3. Build AVIS pipeline components directly (avoid import path issues)
-    from AVIS.core.e_process import EProcess, ReasoningTree
-    from AVIS.core.mmd_detector import LinearMMDDetector
-    from AVIS.core.adaptive_cp import AdaptiveConformalPredictor, ConformalCalibrationDB
-    from AVIS.core.audit import AVISAudit, Decision, AVISResult
+    from jarvis_one.plugins.research_avis.engine.core.e_process import EProcess, ReasoningTree
+    from jarvis_one.plugins.research_avis.engine.core.mmd_detector import LinearMMDDetector
+    from jarvis_one.plugins.research_avis.engine.core.adaptive_cp import AdaptiveConformalPredictor, ConformalCalibrationDB
+    from jarvis_one.plugins.research_avis.engine.core.audit import AVISAudit, Decision, AVISResult
 
     print(f"\n[1/5] Calibrating on {N_CALIB} examples...")
     # Estimate p_null from early calibration verifier scores
@@ -353,7 +353,7 @@ def run_experiment():
 
     # 5. Compute metrics
     print("\n[3/5] Computing metrics...")
-    from AVIS.evaluation.metrics import compute_metrics, compare_baselines
+    from jarvis_one.plugins.research_avis.engine.evaluation.metrics import compute_metrics, compare_baselines
 
     avis_results  = [r for r, _ in results]
     true_answers_l = [a for _, a in results]
