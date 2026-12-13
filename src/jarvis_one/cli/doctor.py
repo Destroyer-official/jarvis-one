@@ -1,17 +1,19 @@
 """
 `jarvis doctor` — environment validation.
 
-Checks Python version, installed packages, model directories, config files,
-ports, and optional GPU availability. Returns a clear pass/fail report.
-
-Optional checks (llama-cpp, CUDA) do not fail the overall result.
+Required checks cover the kernel + gateway. Optional checks cover feature
+profiles (voice, vision, research, security, automation) and hardware. Optional
+failures never block boot: the corresponding plugin degrades gracefully.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import socket
 import sys
+import tempfile
+import urllib.request
 from pathlib import Path
 
 try:
@@ -32,22 +34,23 @@ except ImportError:  # allow `python src/.../cli/doctor.py`
 
 def _check_python() -> tuple[str, bool, str]:
     major, minor = sys.version_info[:2]
-    ok = (major, minor) >= (3, 10)
+    ok = (3, 10) <= (major, minor) < (3, 13)
     return "Python version", ok, f"Python {sys.version.split()[0]} (need >=3.10, <3.13)"
 
 
-def _check_package(name: str, optional: bool = False) -> tuple[str, bool, str]:
+def _check_package(name: str, optional: bool = False, label: str | None = None) -> tuple[str, bool, str]:
     spec = importlib.util.find_spec(name)
     ok = spec is not None
-    return f"{name}", ok, f"{name}: {'installed' if ok else 'missing'}{' (optional)' if optional else ''}"
+    display = label or name
+    return display, ok, f"{name}: {'installed' if ok else 'missing'}{' (optional)' if optional else ''}"
 
 
-def _check_file(path: Path, label: str) -> tuple[str, bool, str]:
+def _check_file(path: Path, label: str, optional: bool = False) -> tuple[str, bool, str]:
     exists = path.exists()
     return label, exists, f"{label}: {'present' if exists else 'missing'} ({path})"
 
 
-def _check_dir(path: Path, label: str) -> tuple[str, bool, str]:
+def _check_dir(path: Path, label: str, optional: bool = False) -> tuple[str, bool, str]:
     exists = path.is_dir()
     return label, exists, f"{label}: {'present' if exists else 'missing'} ({path})"
 
@@ -59,11 +62,30 @@ def _check_port(host: str, port: int) -> tuple[str, bool, str]:
     return f"port {port}", ok, f"port {port}: {'free' if ok else 'in use'}"
 
 
+def _check_writable(directory: Path) -> tuple[str, bool, str]:
+    if not directory.is_dir():
+        return "data writable", False, f"{directory} does not exist"
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".doctor-", delete=True):
+            pass
+        return "data writable", True, f"{directory} is writable"
+    except OSError as exc:
+        return "data writable", False, f"{directory} is not writable: {exc}"
+
+
+def _check_ollama(host: str = "http://127.0.0.1:11434") -> tuple[str, bool, str]:
+    try:
+        with urllib.request.urlopen(f"{host}/api/tags", timeout=1.5) as response:
+            ok = response.status == 200
+        return "Ollama service", ok, f"{host}: {'reachable' if ok else 'unhealthy'}"
+    except Exception as exc:  # noqa: BLE001
+        return "Ollama service", False, f"{host}: not reachable ({type(exc).__name__})"
+
+
 def run_checks() -> list[tuple[str, bool, str, bool]]:
     """Returns (label, ok, msg, is_optional)."""
     checks: list[tuple[str, bool, str, bool]] = []
 
-    # Required checks
     label, ok, msg = _check_python()
     checks.append((label, ok, msg, False))
 
@@ -72,62 +94,104 @@ def run_checks() -> list[tuple[str, bool, str, bool]]:
         lambda: _check_file(CONFIG_DIR / "models.yaml", "models config"),
         lambda: _check_file(CONFIG_DIR / "plugins.yaml", "plugins config"),
         lambda: _check_file(CONFIG_DIR / "logging.yaml", "logging config"),
+        lambda: _check_file(CONFIG_DIR / "security_scope.yaml", "security scope"),
         lambda: _check_dir(DATA_DIR, "data directory"),
         lambda: _check_dir(MODELS_DIR, "models directory"),
         lambda: _check_dir(ARTIFACTS_DIR, "artifacts directory"),
+        lambda: _check_writable(DATA_DIR),
         lambda: _check_port("127.0.0.1", 8000),
     ]:
         label, ok, msg = label_func()
         checks.append((label, ok, msg, False))
 
-    # Core packages
-    for pkg in ["fastapi", "pydantic", "yaml", "rich", "httpx", "pytest"]:
+    for pkg in ["fastapi", "uvicorn", "pydantic", "yaml", "rich", "httpx", "pytest"]:
         label, ok, msg = _check_package(pkg)
         checks.append((label, ok, msg, False))
 
-    # Optional packages
-    label, ok, msg = _check_package("llama_cpp", optional=True)
+    # Feature profiles — all optional.
+    profiles = [
+        ("voice", ["faster_whisper", "kokoro", "soundfile", "numpy"]),
+        ("vision", ["ultralytics", "cv2", "torch"]),
+        ("research", ["pypdf", "chromadb"]),
+        ("security", ["mcp"]),
+        ("automation", ["pyautogui", "mss", "PIL"]),
+    ]
+    for profile, packages in profiles:
+        for package in packages:
+            label, ok, msg = _check_package(package, optional=True, label=f"{profile}: {package}")
+            checks.append((label, ok, msg, True))
+
+    label, ok, msg = _check_ollama()
+    checks.append((label, ok, msg, True))
+
+    weights = MODELS_DIR / "vision" / "yolov8n.pt"
+    label, ok, msg = _check_file(weights, "vision weights", optional=True)
     checks.append((label, ok, msg, True))
 
     # GPU hint (optional)
     try:
         import torch  # type: ignore
 
-        ok = bool(torch.cuda.is_available())
-        checks.append(("CUDA GPU", ok, f"torch.cuda.is_available()={ok}", True))
+        cuda = bool(torch.cuda.is_available())
+        checks.append(("CUDA GPU", cuda, f"torch.cuda.is_available()={cuda}", True))
     except Exception:
         checks.append(("CUDA GPU", False, "torch not installed or no CUDA", True))
 
     return checks
 
 
-def main() -> int:
-    checks = run_checks()
-    required_failures = [c for c in checks if not c[1] and not c[3]]
-    optional_failures = [c for c in checks if not c[1] and c[3]]
+def summary(checks: list[tuple[str, bool, str, bool]]) -> dict[str, object]:
+    required = [c for c in checks if not c[1] and not c[3]]
+    optional = [c for c in checks if not c[1] and c[3]]
+    return {
+        "ok": not required,
+        "required_failures": [c[0] for c in required],
+        "optional_failures": [c[0] for c in optional],
+        "checks": len(checks),
+    }
 
-    print("=" * 60)
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="jarvis doctor", description="JARVIS ONE environment check")
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
+    args = parser.parse_args(argv)
+
+    checks = run_checks()
+    result = summary(checks)
+
+    if args.json:
+        print(
+            json.dumps(
+                [
+                    {"label": label, "ok": ok, "message": msg, "optional": optional}
+                    for label, ok, msg, optional in checks
+                ],
+                indent=2,
+            )
+        )
+        return 0 if result["ok"] else 1
+
+    print("=" * 64)
     print("JARVIS ONE — environment check")
-    print("=" * 60)
+    print("=" * 64)
     for label, ok, msg, optional in checks:
         marker = "PASS" if ok else ("FAIL (optional)" if optional else "FAIL")
         print(f"  [{marker}] {label}: {msg}")
-    print("=" * 60)
+    print("=" * 64)
 
-    if required_failures:
-        print(f"\n{len(required_failures)} required check(s) failed — fix these before booting.")
-        for label, _, msg, _ in required_failures:
-            print(f"  - {label}: {msg}")
+    if not result["ok"]:
+        print(f"\n{len(result['required_failures'])} required check(s) failed — fix before booting.")
+        for label in result["required_failures"]:
+            print(f"  - {label}")
         return 1
 
-    if optional_failures:
-        print(f"\n{len(optional_failures)} optional check(s) failed (non-fatal):")
-        for label, _, msg, _ in optional_failures:
-            print(f"  - {label}: {msg}")
-        print("\nAll required checks passed. Ready to boot JARVIS ONE.")
-        return 0
-
-    print("\nAll checks passed. Ready to boot JARVIS ONE.")
+    if result["optional_failures"]:
+        print(f"\n{len(result['optional_failures'])} optional check(s) unavailable (non-fatal):")
+        for label in result["optional_failures"]:
+            print(f"  - {label}")
+    print("\nAll required checks passed. Ready to boot JARVIS ONE.")
     return 0
 
 

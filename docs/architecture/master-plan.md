@@ -1,7 +1,7 @@
 # JARVIS ONE — Master Plan for Unifying All AI Projects
 
-**Status:** Draft v1.4
-**Progress:** **Phases 0–8 complete** (2026-12-13). Latest: Phase 8 — selectable chat backends (`models.*`) and bounded desktop automation (`automation.*`) with arm/disarm, hard step limits, screenshots and audit. Next: Phase 9 (hardening, packaging, release).
+**Status:** Released v1.0.0
+**Progress:** **Phases 0–9 complete** (2026-12-13). Latest: Phase 9 — unified `jarvis` CLI, validated backup/restore, Docker profiles, cross-platform dependency markers, release docs and a 1.0.0 wheel. Known gaps are listed in [`reports/phase-9.md`](reports/phase-9.md#7-honest-limitations-carried-into-10).
 **Date:** 2026-12-12
 **Goal:** Turn the 8 independent projects in `D:\code\Side_projects\ai` into **one installable, one-command, one-UI product** that shares one brain, one memory, one model layer, and one plugin system.
 
@@ -491,12 +491,14 @@ Buffer: +2 weeks for dependency/GPU issues (realistic total **~14 weeks part-tim
 
 ## 15. Definition of Done (v1.0)
 
-- [ ] One command boots kernel, gateway, and enabled plugins.
-- [ ] CLI, web, and voice share one session and one memory.
-- [ ] All 8 projects are reachable as plugins or archived with a documented reason.
+- [x] One command boots kernel, gateway, and enabled plugins.
+- [x] CLI, web, and voice share one kernel and one memory store.
+- [x] All 8 projects are reachable as plugins or archived with a documented reason.
 - [ ] Local GGUF + Ollama work; cloud is optional and off by default.
-- [ ] Dangerous actions require approval; audit log is complete.
-- [ ] `jarvis doctor` validates a fresh install.
+  *Ollama adapter verified offline-honest; local GGUF requires `llama-cpp-python` + weights, not exercised.*
+- [x] Dangerous actions require approval; audit log is complete.
+- [x] `jarvis doctor` validates a fresh install.
 - [ ] Tests: ≥80% coverage on `platform/` and each plugin's adapter; smoke test green.
-- [ ] Docs: quick start, plugin authoring, security policy, troubleshooting.
-- [ ] `v1.0.0` tagged; backup/restore verified.
+  *125 tests and the smoke test are green; coverage was not measured.*
+- [x] Docs: quick start, plugin authoring, security policy, troubleshooting.
+- [x] `v1.0.0` tagged; backup/restore verified.

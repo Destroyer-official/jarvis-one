@@ -1,0 +1,123 @@
+# Plugin Authoring
+
+A plugin is a Python package under `src/jarvis_one/plugins/` that implements
+`JarvisPlugin` and exposes `ToolSpec` entries. Discovery is automatic: the
+registry imports every non-underscore package in `jarvis_one.plugins` and
+registers concrete subclasses.
+
+## Minimal plugin
+
+```text
+src/jarvis_one/plugins/echo/
+├── __init__.py
+├── plugin.py
+└── README.md
+```
+
+```python
+# plugin.py
+from jarvis_one.platform.plugin import JarvisPlugin, PluginContext, ToolSpec
+
+
+class EchoPlugin(JarvisPlugin):
+    name = "echo"
+    version = "1.0.0"
+    capabilities = ("demo",)
+
+    async def setup(self, context: PluginContext) -> None:
+        self.context = context
+
+    def tools(self) -> list[ToolSpec]:
+        return [
+            ToolSpec(
+                name="echo.say",
+                description="Return the text unchanged.",
+                handler=self._say,
+                parameters={
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                },
+                safety="safe",
+                category="demo",
+            )
+        ]
+
+    async def _say(self, text: str) -> dict:
+        return {"text": text}
+```
+
+```python
+# __init__.py
+from .plugin import EchoPlugin
+
+Plugin = EchoPlugin
+```
+
+That is enough for:
+
+- `registry.discover()` to find it;
+- `ensure_tool("echo.say")` to set up only this plugin;
+- the gateway, CLI and MCP bridge to call it.
+
+## Rules
+
+1. **Lazy setup.** `setup()` should parse config and create clients, not load
+   multi-gigabyte models. Load weights on first tool use. One capability must
+   never trigger an unrelated download.
+2. **Honest failure.** Return `{"available": False, "reason": "..."}` when a
+   dependency, model or service is missing. Never return fake success.
+3. **Safety level.** `safe` runs freely; `caution` and `dangerous` require
+   explicit approval in the gateway/policy layer. Mark write actions
+   `dangerous`.
+4. **Bounded input.** Validate and cap numeric inputs (steps, counts, sizes).
+   Reject actions outside an allowlist rather than passing through.
+5. **Secrets.** Read from environment or `.env`; never log tokens, cookies or
+   typed text. Use `platform/redaction.py` before writing audits.
+6. **Events.** Publish meaningful events (`vision.detected`, `automation.step`)
+   through `context.events`; swallow publish failures.
+7. **Teardown.** Close clients and stop background tasks in `teardown()`.
+
+## Configuration
+
+Add a section to [`configs/jarvis.yaml`](../configs/jarvis.yaml) and an entry
+to [`configs/plugins.yaml`](../configs/plugins.yaml):
+
+```yaml
+# jarvis.yaml
+echo:
+  greeting: hi          # every key can be overridden: JARVIS__ECHO__GREETING
+
+# plugins.yaml
+plugins:
+  echo:
+    enabled: true
+    category: demo
+    safety: safe
+```
+
+The executable gate is `plugins.yaml`: the registry ignores disabled plugins.
+Prefer reading your section without creating it on import.
+
+## Tests
+
+Add `tests/unit/test_echo_plugin.py` with a fake context:
+
+```python
+from jarvis_one.platform.events import EventBus
+from jarvis_one.platform.plugin import PluginContext
+
+context = PluginContext(settings={"echo": {}}, events=EventBus())
+```
+
+Cover: discovery, declared tools, the disabled gate, missing-dependency
+behaviour, approval denial, input limits, and audit content when applicable.
+
+## Reference plugins
+
+| Plugin | Pattern |
+|---|---|
+| [`security_burp`](../src/jarvis_one/plugins/security_burp/plugin.py) | MCP client, scope policy, approval + redacted JSONL audit |
+| [`automation_desktop`](../src/jarvis_one/plugins/automation_desktop/plugin.py) | Arm/disarm, hard step budget, kill switch, screenshots |
+| [`model_backends`](../src/jarvis_one/plugins/model_backends/plugin.py) | Lazy optional backends with per-backend status |
+| [`vision_yolo`](../src/jarvis_one/plugins/vision_yolo/plugin.py) | Weight discovery, honest `available`, image handling |

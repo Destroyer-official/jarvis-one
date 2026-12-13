@@ -1,0 +1,107 @@
+# JARVIS ONE — Docker Compose profiles
+#
+#   docker compose --profile core up --build
+#   docker compose --profile voice up --build
+#   docker compose --profile vision up --build
+#   docker compose --profile research up --build
+#   docker compose --profile security up --build
+#
+# Every profile runs the same kernel/gateway; the profile only selects which
+# optional dependencies are installed and which host port is published.
+# Feature plugins still follow configs/plugins.yaml and stay disabled until
+# enabled there. Desktop automation is host-only and intentionally not
+# containerised.
+#
+# Configuration is mounted read-only from ./configs, so edit it on the host.
+# Runtime state lives in named volumes.
+
+name: jarvis-one
+
+x-jarvis: &jarvis
+  restart: unless-stopped
+  environment:
+    JARVIS__GATEWAY__HOST: 0.0.0.0
+    JARVIS__GATEWAY__PORT: "8000"
+  volumes:
+    - ./configs:/app/configs:ro
+    - jarvis-data:/app/data
+    - jarvis-models:/app/models
+    - jarvis-artifacts:/app/artifacts
+    - jarvis-backups:/app/backups
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
+    interval: 30s
+    timeout: 5s
+    start_period: 20s
+    retries: 3
+
+services:
+  core:
+    <<: *jarvis
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        JARVIS_EXTRAS: ""
+    image: jarvis-one:core
+    ports:
+      - "8000:8000"
+
+  voice:
+    <<: *jarvis
+    profiles: ["voice"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        JARVIS_EXTRAS: requirements/voice.txt
+    image: jarvis-one:voice
+    ports:
+      - "8001:8000"
+
+  vision:
+    <<: *jarvis
+    profiles: ["vision"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        JARVIS_EXTRAS: requirements/vision.txt
+    image: jarvis-one:vision
+    ports:
+      - "8002:8000"
+
+  research:
+    <<: *jarvis
+    profiles: ["research"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        JARVIS_EXTRAS: ""
+    image: jarvis-one:research
+    ports:
+      - "8003:8000"
+
+  security:
+    <<: *jarvis
+    profiles: ["security"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        JARVIS_EXTRAS: ""
+    image: jarvis-one:security
+    ports:
+      - "8004:8000"
+    # Burp/MCP runs on the host or another container. Point the plugin at it
+    # and enable it explicitly in configs/plugins.yaml first.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  jarvis-data:
+  jarvis-models:
+  jarvis-artifacts:
+  jarvis-backups:

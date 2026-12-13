@@ -27,9 +27,9 @@ sqlitedict>=2.0.0
 # ── OS / desktop tools ──────────────────────────────────────────────────────
 pyautogui
 mss
-pywinauto
-pywin32
-comtypes
+pywinauto; sys_platform == "win32"
+pywin32; sys_platform == "win32"
+comtypes; sys_platform == "win32"
 pynput
 send2trash
 psutil

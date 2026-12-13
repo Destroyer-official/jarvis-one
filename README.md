@@ -1,104 +1,148 @@
 # JARVIS ONE
 
-**One local-first AI platform built from eight separate projects** — chat, voice,
-vision, research, desktop automation, and authorized security testing sharing
-one brain, one memory, and one plugin system.
+**One local-first AI platform built from eight separate projects** - chat,
+voice, vision, research, desktop automation, and authorized security testing
+sharing one kernel, one memory, and one plugin system.
 
-> **Status:** Phase 0 complete (repo baseline + audit). The unified kernel
-> boots in Phase 1. See [`MASTER_PLAN.md`](MASTER_PLAN.md) for the full roadmap.
+> **Status:** `v1.0.0` (2026-12-13). All nine phases complete.
+> See [`CHANGELOG.md`](CHANGELOG.md) and
+> [`docs/architecture/master-plan.md`](docs/architecture/master-plan.md).
 
 ---
 
 ## Why this repo exists
 
-The workspace grew into independent projects that could not talk to each other:
+The workspace grew into independent projects that could not talk to each other.
+JARVIS ONE unifies them without deleting the originals:
 
-| Project | Role in JARVIS ONE |
+| Original project | Role in JARVIS ONE |
 |---|---|
-| `personal_assistance/` (JARVIS) | **Kernel** — planner, memory, safety, local models, MCP |
-| `apps/` | Plugins — legacy chat backends, YOLO vision, voice |
-| `AGI/` | Research + AVIS verification plugin; React UI base; automation scripts |
-| `burp_ai/` | Security plugin via MCP (opt-in, authorized labs only) |
-| `tts/Spark-TTS/` | Voice-cloning TTS plugin (isolated Python 3.12 + CUDA service) |
+| `personal_assistance/` (JARVIS) | **Kernel** - planner, memory, safety, local models, MCP |
+| `apps/` | **Legacy chat backends** - now selectable offline model backends |
+| `AGI/` | **Research + AVIS** verification plugin; React UI base |
+| `burp_ai/` | **Security plugin** via MCP (opt-in, authorized labs only) |
+| `tts/Spark-TTS/` | **Voice-cloning TTS** plugin (isolated Python 3.12 + CUDA service) |
 | `src/utils/` | Shared platform helpers (RAG, storage, Windows glue) |
 
+Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
+`archive/` and `models/` and are not tracked.
+
 ---
 
-## Current phase
+## Capabilities
 
-| Phase | Focus | State |
+| Area | What works | Default |
 |---|---|---|
-| **0** | Freeze, backup, baseline, dependency split | ✅ done |
-| **1** | Kernel extraction + plugin SDK + headless boot | ⏳ next |
-| 2 | Gateway (FastAPI) + web/CLI shell | planned |
-| 3–9 | Memory, voice, vision, research, security, automation, release | planned |
+| Kernel | Plugin discovery, lazy per-tool setup, events, safety levels | on |
+| Gateway | FastAPI REST + WebSocket + SSE, OpenAPI docs | on |
+| Memory | Five-tier memory, 2,035 migrated turns, backup/restore | on |
+| Chat | Local GGUF / Ollama backends; streaming | on |
+| Voice | Whisper STT, Kokoro TTS, Spark-TTS adapter, wake word, VAD | off |
+| Vision | YOLO detection, screenshot capture, image description | off |
+| Research | AVIS verification + local paper index (TF-IDF) | AVIS on |
+| Security | Burp MCP client, scope allowlist, approval, audit | off |
+| Models | Selectable Ollama / kernel / legacy HF backends | off |
+| Automation | Arm/disarm, step budget, screenshots, window control | off |
 
-Read:
-
-- [`MASTER_PLAN.md`](MASTER_PLAN.md) — architecture, phases, timeline, risks
-- [`docs/PHASE0_REPORT.md`](docs/PHASE0_REPORT.md) — what was done and found
-- [`docs/BASELINE.md`](docs/BASELINE.md) — code + dependency audit
-- [`docs/adr/ADR-001-unified-architecture.md`](docs/adr/ADR-001-unified-architecture.md) — design decision
+Every optional capability reports `available: false` with a concrete reason
+when its dependency, model or service is missing. Nothing is downloaded
+implicitly.
 
 ---
 
-## Environment
-
-Use **Python 3.12**. The machine-wide Python 3.15 is not supported by PyTorch
-and most of the stack.
+## Quick start
 
 ```powershell
 uv venv --python 3.12 artifacts\venv
 uv pip install -r requirements\core.txt -r requirements\dev.txt `
   --python artifacts\venv\Scripts\python.exe
+
+# optional feature sets
+uv pip install -r requirements\voice.txt  --python artifacts\venv\Scripts\python.exe
+uv pip install -r requirements\vision.txt --python artifacts\venv\Scripts\python.exe
 ```
-
-Optional feature sets: `requirements\voice.txt`, `requirements\vision.txt`,
-`requirements\cloud.txt`. Spark-TTS uses its own environment
-(`requirements\spark.txt`).
-
----
-
-## Repository map (target)
-
-```
-jarvis/        unified kernel package (extracted from personal_assistance/src)
-platform/      config, events, plugin SDK, gateway, storage, RAG, safety
-plugins/       tts_kokoro, tts_spark, stt_whisper, vision_yolo,
-               research_avis, research_papers, security_burp,
-               automation_desktop, model_backends
-ui/            web (React) + cli
-requirements/  split dependency sets
-docs/          plan, baseline, ADRs, runbooks
-archive/       frozen scratch/bundles (git-ignored)
-```
-
-The folders above are created in Phase 1; today the original projects remain
-in place and are documented as legacy.
-
----
-
-## Baseline snapshot
-
-- 221 Python files (~79k lines) across the projects, **0 syntax errors**
-- **45 broken internal imports** and **30 silently-failed subsystems** —
-  both fixed in Phase 1
-- 73 third-party packages referenced; core set resolves on Python 3.12
-- Heavy assets kept out of git: 11.5 GB models, 1.8 GB paper vault,
-  bundled zips, private data
-
-Run the audit again at any time:
 
 ```powershell
-python scripts\baseline_audit.py
+artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main doctor   # environment check
+artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main up       # http://127.0.0.1:8000
+artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main chat     # terminal shell
+artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main smoke    # fast acceptance test
 ```
+
+With an editable install (`uv pip install -e .`), use `jarvis doctor`,
+`jarvis up`, `jarvis chat`, `jarvis status`, `jarvis smoke`, `jarvis backup`
+and `jarvis restore`.
+
+Full instructions: [`docs/quickstart.md`](docs/quickstart.md).
+Docker: [`docker/README.md`](docker/README.md).
+
+---
+
+## Repository map
+
+```
+src/jarvis_one/
+  agents/       model providers and LLM agent
+  core/         kernel integration
+  gateway/      FastAPI app, routes, state
+  memory/       memory tiers
+  platform/     plugin SDK, settings, events, voice, vision,
+                chat backends, MCP client, audit, redaction, backup
+  plugins/      tts_kokoro, tts_spark, stt_whisper, wake_word, vad,
+                vision_yolo, research_avis, research_papers,
+                security_burp, model_backends, automation_desktop
+  safety/       policy engine
+  skills/       desktop control and automation helpers
+  tools/        tool registry
+  cli/          `jarvis` commands and interactive shell
+configs/        canonical runtime configuration
+requirements/   split dependency sets (core, voice, vision, cloud, dev, spark)
+tests/          unit, integration and e2e tests
+docs/           plan, ADRs, phase reports, guides
+docker/         Dockerfile and Compose notes
+legacy/         original projects, preserved without import side effects
+vendor/         third-party source (Spark-TTS)
+archive/        frozen heavy assets (git-ignored)
+```
+
+---
+
+## Tests
+
+```powershell
+artifacts\venv\Scripts\python.exe -m pytest tests -q
+artifacts\venv\Scripts\python.exe scripts\dev\test_gateway_e2e.py
+```
+
+The e2e script starts a real gateway on port 8099 and exercises kernel,
+chat, voice, vision, research, security, models, automation and streaming
+routes. It is the reliable integration check (the in-process TestClient
+fixture does not run the app lifespan).
 
 ---
 
 ## Safety
 
-- Local-first by default; cloud models are opt-in.
-- Dangerous tools require explicit approval and are audited.
-- The Burp security plugin is for systems you own or are explicitly authorized
-  to test, passive-first, scope-limited, off by default.
+- Local-first by default; cloud is opt-in and off.
+- `caution` and `dangerous` tools require explicit approval.
+- Desktop automation has a kill switch, hard step limits and safe-mode default.
+- The Burp plugin is passive-first, scope-limited, audited and off by default.
 - Camera and microphone are off unless explicitly started.
+- Backups exclude logs, caches and screenshots; model weights are opt-in.
+
+Read [`docs/security-policy.md`](docs/security-policy.md) before enabling
+security or automation features.
+
+---
+
+## Documentation
+
+| Document | Purpose |
+|---|---|
+| [`docs/quickstart.md`](docs/quickstart.md) | Install, verify, run, enable features |
+| [`docs/architecture/master-plan.md`](docs/architecture/master-plan.md) | Architecture, phases, timeline, risks |
+| [`docs/plugin-authoring.md`](docs/plugin-authoring.md) | Build and test a plugin |
+| [`docs/security-policy.md`](docs/security-policy.md) | Safety levels, approval, audit |
+| [`docs/troubleshooting.md`](docs/troubleshooting.md) | Common failures and fixes |
+| [`docs/reports/phase-9.md`](docs/reports/phase-9.md) | Release report and known gaps |
+| [`docs/adr/ADR-001-unified-architecture.md`](docs/adr/ADR-001-unified-architecture.md) | Kernel + plugin mesh decision |

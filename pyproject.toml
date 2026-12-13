@@ -9,7 +9,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jarvis-one"
-version = "0.1.0"
+version = "1.0.0"
 description = "Unified local-first AI platform: chat, voice, vision, research, automation and security."
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
@@ -17,7 +17,7 @@ license = { text = "Proprietary" }
 authors = [{ name = "JARVIS ONE" }]
 keywords = ["ai", "agent", "jarvis", "local-first", "mcp"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -34,9 +34,9 @@ cloud = []
 dev = []
 
 [project.scripts]
-jarvis = "jarvis_one.cli.doctor:main"
+jarvis = "jarvis_one.cli.main:main"
 jarvis-one = "jarvis_one.__main__:main"
-jarvis-gateway = "jarvis_one.gateway.app:app"
+jarvis-gateway = "jarvis_one.gateway.app:main"
 jarvis-shell = "jarvis_one.cli.shell:main"
 
 [project.urls]

@@ -63,6 +63,8 @@ logs/
 **/logs/
 screenshots/
 **/screenshots/
+backups/
+**/backups/
 *.log
 *.sqlite
 *.sqlite3

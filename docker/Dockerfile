@@ -1,0 +1,58 @@
+# syntax=docker/dockerfile:1
+#
+# JARVIS ONE container image.
+#
+#   docker build -t jarvis-one:core .
+#   docker build -t jarvis-one:voice --build-arg JARVIS_EXTRAS=requirements/voice.txt .
+#   docker build -t jarvis-one:vision --build-arg JARVIS_EXTRAS=requirements/vision.txt .
+#
+# The optional extras are installed on top of the core set. Feature plugins
+# stay disabled until they are enabled in configs/plugins.yaml, so an extra
+# dependency never changes runtime behaviour by itself.
+
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    JARVIS__GATEWAY__HOST=0.0.0.0 \
+    JARVIS__GATEWAY__PORT=8000
+
+ARG JARVIS_EXTRAS=""
+ARG DEBIAN_FRONTEND=noninteractive
+
+WORKDIR /app
+
+# curl is used by the health check; libgl/ffmpeg support vision and audio.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        curl \
+        ffmpeg \
+        libgl1 \
+        libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements ./requirements
+COPY pyproject.toml README.md ./
+COPY src ./src
+
+RUN python -m pip install --upgrade pip \
+    && python -m pip install -r requirements/core.txt \
+    && if [ -n "$JARVIS_EXTRAS" ]; then python -m pip install -r "$JARVIS_EXTRAS"; fi \
+    && python -m pip install --no-deps .
+
+COPY configs ./configs
+
+RUN useradd --create-home --shell /usr/sbin/nologin jarvis \
+    && mkdir -p /app/data /app/models /app/artifacts /app/backups \
+    && chown -R jarvis:jarvis /app
+
+USER jarvis
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8000/api/health || exit 1
+
+CMD ["jarvis", "up", "--host", "0.0.0.0", "--port", "8000"]
