@@ -35,6 +35,9 @@ plugins:
     safety: dangerous
     mcp_url: http://127.0.0.1:9876/sse
     scope_file: configs/security_scope.yaml
+    audit_log: data/logs/security_audit.jsonl
+    allow_active: false
+    require_approval: true
   automation_desktop:
     enabled: false
     category: automation

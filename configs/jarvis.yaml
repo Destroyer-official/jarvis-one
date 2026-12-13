@@ -74,6 +74,14 @@ research_papers:
   corpus: data/corpus/research_papers
   index: data/storage/research_papers_index.json
 
+security_burp:
+  enabled: false           # must be explicitly enabled to contact Burp
+  mcp_url: http://127.0.0.1:9876/sse
+  scope_file: configs/security_scope.yaml
+  audit_log: data/logs/security_audit.jsonl
+  allow_active: false      # passive-only until explicitly turned on
+  require_approval: true   # active/write calls need approved=true
+
 plugins:
   config: configs/plugins.yaml
 

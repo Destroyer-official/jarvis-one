@@ -1,7 +1,7 @@
 # JARVIS ONE — Master Plan for Unifying All AI Projects
 
-**Status:** Draft v1.2
-**Progress:** **Phases 0–6 complete** (2026-12-13). Latest: Phase 6 — AVIS research plugin (`verify_claim`, `drift_check`, `halt_decision`, `avis_run`) and local paper index with gateway routes. Next: Phase 7 (Security / Burp MCP).
+**Status:** Draft v1.3
+**Progress:** **Phases 0–7 complete** (2026-12-13). Latest: Phase 7 — Burp security plugin with a real MCP SSE client, deny-by-default scope allowlist, active-tool approval gates, redaction and JSONL audit. Next: Phase 8 (Legacy apps + desktop automation).
 **Date:** 2026-12-12
 **Goal:** Turn the 8 independent projects in `D:\code\Side_projects\ai` into **one installable, one-command, one-UI product** that shares one brain, one memory, one model layer, and one plugin system.
 

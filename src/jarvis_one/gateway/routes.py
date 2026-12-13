@@ -158,6 +158,24 @@ class PapersSearchRequest(BaseModel):
     top_k: int = 5
 
 
+# ── Security models ──────────────────────────────────────────────────────────
+
+class SecurityScopeCheckRequest(BaseModel):
+    target: str
+    scheme: str = "https"
+
+
+class SecurityCallRequest(BaseModel):
+    tool: str
+    arguments: dict[str, Any] = {}
+    approved: bool = False
+    dry_run: bool = False
+
+
+class SecurityStatusRequest(BaseModel):
+    probe: bool = False
+
+
 # ── REST endpoints ───────────────────────────────────────────────────────────
 
 @router.get("/api/health")
@@ -544,6 +562,58 @@ async def research_avis_run(req: AVISRunRequest):
         alpha=req.alpha,
         shift_detected=req.shift_detected,
     )
+
+
+# ── Security (Burp MCP) ──────────────────────────────────────────────────────
+
+@router.post("/api/security/status")
+async def security_status(req: SecurityStatusRequest = SecurityStatusRequest()):
+    """Report Burp MCP configuration and connection state."""
+    tool = await _get_plugin_tool("security.status")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Security plugin not available")
+    return await tool.handler(probe=req.probe)
+
+
+@router.post("/api/security/scope_check")
+async def security_scope_check(req: SecurityScopeCheckRequest):
+    """Check whether a target is inside the authorized scope."""
+    tool = await _get_plugin_tool("security.scope_check")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Security plugin not available")
+    return await tool.handler(target=req.target, scheme=req.scheme)
+
+
+@router.get("/api/security/tools")
+async def security_tools():
+    """List Burp MCP tools with read/write/active classification."""
+    tool = await _get_plugin_tool("security.tools")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Security plugin not available")
+    return await tool.handler()
+
+
+@router.post("/api/security/call")
+async def security_call(req: SecurityCallRequest):
+    """Call a Burp MCP tool through the scope and approval gates."""
+    tool = await _get_plugin_tool("security.call")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Security plugin not available")
+    return await tool.handler(
+        tool=req.tool,
+        arguments=req.arguments,
+        approved=req.approved,
+        dry_run=req.dry_run,
+    )
+
+
+@router.get("/api/security/audit")
+async def security_audit(limit: int = Query(50, ge=1, le=1000)):
+    """Return recent security audit records."""
+    tool = await _get_plugin_tool("security.audit_tail")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Security plugin not available")
+    return await tool.handler(limit=limit)
 
 
 # ── WebSocket ────────────────────────────────────────────────────────────────

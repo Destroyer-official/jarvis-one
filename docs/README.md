@@ -7,6 +7,7 @@
 | [`reports/phase-0.md`](reports/phase-0.md) | Phase 0 — freeze, backup, baseline |
 | [`reports/phase-5.md`](reports/phase-5.md) | Phase 5 — vision (YOLO plugin, gateway routes, events) |
 | [`reports/phase-6.md`](reports/phase-6.md) | Phase 6 — research (AVIS verification, local paper index) |
+| [`reports/phase-7.md`](reports/phase-7.md) | Phase 7 — security (Burp MCP, scope policy, audit, redaction) |
 | [`BASELINE.md`](BASELINE.md) | Generated code/dependency audit (re-runnable) |
 | [`baseline.json`](baseline.json) | Machine-readable audit snapshot |
 

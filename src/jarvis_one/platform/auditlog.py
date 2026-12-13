@@ -1,0 +1,100 @@
+"""
+Append-only JSONL audit log for security actions.
+
+Every Burp MCP call writes one line with: timestamp, tool, decision, scope
+result, redacted arguments, outcome and duration. The file is rotated once it
+exceeds a size limit so a long scanning session cannot fill the disk.
+
+The logger is synchronous by design: writes are tiny and ordered, and audit
+records must land even if the event loop is shutting down.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from .redaction import redact
+
+logger = logging.getLogger("jarvis_one.platform.auditlog")
+
+
+class SecurityAuditLog:
+    def __init__(self, path: str | Path, *, max_bytes: int = 5_000_000) -> None:
+        self.path = Path(path)
+        self.max_bytes = int(max_bytes)
+        self._lock = threading.Lock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(
+        self,
+        *,
+        tool: str,
+        decision: str,
+        source: str = "unknown",
+        arguments: Any = None,
+        outcome: str = "ok",
+        detail: Optional[str] = None,
+        scope: Any = None,
+        duration_ms: Optional[int] = None,
+        extra: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "source": source,
+            "tool": tool,
+            "decision": decision,
+            "outcome": outcome,
+            "detail": detail,
+            "scope": redact(scope),
+            "arguments": redact(arguments),
+        }
+        if duration_ms is not None:
+            record["duration_ms"] = int(duration_ms)
+        if extra:
+            record.update(redact(extra))
+
+        line = json.dumps(record, ensure_ascii=False, sort_keys=True)
+        with self._lock:
+            try:
+                self._rotate_if_needed()
+                with self.path.open("a", encoding="utf-8") as handle:
+                    handle.write(line + "\n")
+            except OSError as exc:  # noqa: BLE001
+                logger.warning("Could not write security audit log %s: %s", self.path, exc)
+        return record
+
+    def _rotate_if_needed(self) -> None:
+        try:
+            if self.path.exists() and self.path.stat().st_size >= self.max_bytes:
+                archive = self.path.with_name(f"{self.path.stem}.{int(time.time())}{self.path.suffix}")
+                os.replace(self.path, archive)
+        except OSError as exc:  # noqa: BLE001
+            logger.warning("Could not rotate audit log %s: %s", self.path, exc)
+
+    def tail(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return the last `limit` audit records (best effort)."""
+        limit = max(1, min(int(limit), 1000))
+        if not self.path.exists():
+            return []
+        try:
+            with self.path.open("r", encoding="utf-8") as handle:
+                lines = handle.readlines()[-limit:]
+        except OSError:
+            return []
+        records: list[dict[str, Any]] = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return records

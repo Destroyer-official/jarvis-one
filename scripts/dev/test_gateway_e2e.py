@@ -162,6 +162,24 @@ def main() -> int:
     print("=== Research Papers Stats ===")
     check("research.papers_stats", req("GET", "/api/research/papers/stats"))
 
+    print("=== Security Status ===")
+    check("security.status", req("POST", "/api/security/status", {"probe": False}))
+
+    print("=== Security Scope Check (localhost) ===")
+    check(
+        "security.scope_check",
+        req("POST", "/api/security/scope_check", {"target": "http://127.0.0.1:8080/"}),
+    )
+
+    print("=== Security Scope Check (out of scope) ===")
+    check(
+        "security.scope_check_denied",
+        req("POST", "/api/security/scope_check", {"target": "https://example.org/"}),
+    )
+
+    print("=== Security Tools (Burp offline, graceful) ===")
+    check("security.tools", req("GET", "/api/security/tools"))
+
     print("=== VAD is_speech (silence) ===")
     import numpy as np
     silence = np.zeros(16000, dtype=np.float32)

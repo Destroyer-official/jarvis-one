@@ -1,0 +1,29 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Authorized testing scope for the security plugin.
+#
+# DENY BY DEFAULT: only hosts listed here may be targeted. Keep this list as
+# small as possible. Wildcards match subdomains only ("*.lab.example" matches
+# "app.lab.example", not "lab.example").
+#
+# Only test systems you are explicitly authorised to test.
+# ─────────────────────────────────────────────────────────────────────────────
+
+version: 1
+
+allowed_schemes: [http, https]
+
+# Allow localhost/private addresses (typical for a local lab). Set to false when
+# testing public staging environments only.
+allow_private_networks: true
+
+# Active request tools stay disabled until this is true.
+allow_active: false
+
+# Active/write tool calls must pass approved=true per call.
+require_approval: true
+
+allowed_hosts:
+  - localhost
+  - 127.0.0.1
+  # - "*.lab.example.test"
+  # - staging.example.com
