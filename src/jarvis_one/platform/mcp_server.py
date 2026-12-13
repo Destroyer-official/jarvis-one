@@ -105,6 +105,12 @@ def build_server(registry: Any, *, allow_dangerous: bool = False) -> Any:
     from mcp.server.lowlevel import Server
 
     async def on_list_tools(ctx: Any, params: Any) -> Any:
+        refresh = getattr(registry, "refresh_discovery", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("MCP rediscovery failed: %s", exc)
         definitions = build_tool_definitions(registry)
         return types.ListToolsResult(
             tools=[

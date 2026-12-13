@@ -22,8 +22,8 @@ The project follows a phase-based delivery plan; versions are dated.
   requires `JARVIS_BURP_MCP_URL` and skips otherwise.
 - **Coverage measurement** (`scripts/dev/coverage_report.py`): runs the branch
   coverage suite, prints a grouped summary, and enforces a 55% floor on
-  `platform` + `plugins` + `gateway`. Current: **64.5%** modern layers,
-  **23.5%** overall (legacy modules included, reported honestly).
+  `platform` + `plugins` + `gateway`. Current: **65.9%** modern layers,
+  **23.9%** overall (legacy modules included, reported honestly).
 - **System / OS level** (`platform/system_ops.py`, `plugins/system_os`):
   read-only views (system info, processes, disks, network, user, installed
   and running apps, home-confined file listing, autostart status) work while
@@ -110,6 +110,28 @@ The project follows a phase-based delivery plan; versions are dated.
   forged plugin → LLM-drafted plugin validated on attempt 1 by the local
   GGUF model → cleanup verified. A stdio MCP round-trip also runs in the
   integration suite.
+- **Live rediscovery**: `PluginRegistry.refresh_discovery()` re-scans plugin
+  packages on a tool-name miss (and the MCP server refreshes before listing
+  tools), so forge-created plugins become callable in a running gateway /
+  MCP server without a restart.
+- **`forge.create_tests`**: generates a conservative smoke test for an
+  existing plugin (contract + zero-arg safe probe tools), runs it with
+  pytest in a subprocess, and rolls it back on failure. Used to forge a
+  kept smoke test for `system_monitor`.
+- **STT alignment**: Whisper now loads lazily on first transcription and
+  local-only by default (`JARVIS_ALLOW_MODEL_DOWNLOAD=1` opts in), matching
+  the hearing agent; `_tool_transcribe` returns honest `available`/`reason`
+  and finally forwards its `language` argument.
+- **MCP transports proven**: streamable-HTTP round-trip against
+  `jarvis mcp --transport http`, plus the Burp plugin's own SSE client
+  driven against a real SDK 2.x SSE fixture server serving the JARVIS
+  registry (probe/list/scope/dry-run all pass; active-class tools blocked
+  by policy). Real Burp Suite itself remains the gated acceptance.
+- **Media acceptance** (`scripts/acceptance/test_media_real.py`,
+  `JARVIS_ACCEPT_MEDIA=1`): real YOLO weights detected an object in a
+  generated image; locally-cached Whisper transcribed silence to empty
+  text. Gateway WebSocket ping/chat and the interactive `jarvis chat`
+  shell are regression-tested too.
 - **Local embedding compatibility** (`memory/embedding_compat.py`): the bundled
   `models/jarvis/memory_embedder` uses custom modelling code written for an
   older Transformers. Encoding used to fail with
@@ -161,19 +183,21 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **334** unit/integration tests (30 new since the 304-test snapshot),
+- **342** unit/integration tests (8 new since the 334-test snapshot),
   gateway e2e **50/50**,
   `jarvis smoke` green with 13/13 modules (legacy ambient audio deliberately
-  skipped), 17 plugins and 113 API routes.
+  skipped), 17 plugins and 114 API routes.
 - Real desktop acceptance **PASS** on Windows (typed and read back a marker in
   its own Notepad window). Real Burp acceptance **SKIP** because no Burp MCP
-  endpoint is available here; the gated script is ready. Real system
+  endpoint is available here; the gated script is ready (the Burp client is
+  proven against a real local SSE MCP server instead). Real system
   acceptance **PASS** including round-2 inventory and a real GGUF generation
   (`gguf.generate`); Wi-Fi (no WLAN interface reported) and Windows
   volume-read (no activatable CoreAudio endpoint in this session) honestly
   reported unavailable. Real forge+MCP acceptance **PASS** (template and
   LLM-drafted plugins created, validated, called over MCP, removed).
-- Coverage: **64.5%** modern layers, **23.5%** overall.
+  Real media acceptance **PASS** (YOLO weights + local Whisper).
+- Coverage: **65.9%** modern layers, **23.9%** overall.
 - Container assets: static validation **PASS**; images remain unbuilt because
   Docker Desktop is not installed.
 

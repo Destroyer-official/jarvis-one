@@ -165,3 +165,41 @@ def test_sync_config_tool(tmp_path):
     assert result["added"] == ["sync_probe"]
     again = asyncio.run(plugin._tool_sync_config(approved=True))
     assert again["added"] == []
+
+
+def test_create_tests_writes_and_validates(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    # scaffold without tests so create_tests has something to write
+    forge_ops.scaffold_plugin(
+        "smoke_probe", "d", "probe",
+        plugins_dir=tmp_path / "plugins", tests_dir=None,
+    )
+    seen: list = []
+
+    def fake_runner(path):
+        seen.append(path)
+        return 0, "1 passed"
+
+    plugin.pytest_runner = fake_runner
+    result = asyncio.run(plugin._tool_create_tests(name="smoke_probe", approved=True))
+    assert result["ok"] is True
+    assert seen and str(seen[0]).endswith("test_smoke_probe_plugin.py")
+    content = (tmp_path / "tests" / "test_smoke_probe_plugin.py").read_text(encoding="utf-8")
+    assert "smoke_probe" in content
+    assert "test_tools_declared" in content
+
+    again = asyncio.run(plugin._tool_create_tests(name="smoke_probe", approved=True))
+    assert again["ok"] is False  # never overwrites an existing test file
+
+
+def test_create_tests_rolls_back_on_failure(tmp_path):
+    plugin = _plugin(tmp_path)
+    forge_ops.scaffold_plugin(
+        "smoke_probe", "d", "probe",
+        plugins_dir=tmp_path / "plugins", tests_dir=None,
+    )
+    plugin.pytest_runner = lambda path: (1, "1 failed")
+    result = asyncio.run(plugin._tool_create_tests(name="smoke_probe", approved=True))
+    assert result["ok"] is False
+    assert result["rolled_back"] is True
+    assert not (tmp_path / "tests" / "test_smoke_probe_plugin.py").exists()

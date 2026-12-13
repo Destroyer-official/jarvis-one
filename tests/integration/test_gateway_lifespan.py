@@ -237,3 +237,16 @@ def test_forge_audit_and_gates(client):
     )
     assert created.status_code == 200
     assert created.json()["decision"] == "disabled"  # forge off by default
+
+
+def test_websocket_ping_and_chat(client):
+    with client.websocket_connect("/api/ws/ws-session") as ws:
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong"
+
+        ws.send_json({"type": "chat", "message": "hello over websocket"})
+        reply = ws.receive_json()
+        # The WS handler answers immediately from memory context (no model
+        # generation on this path); assert the framed reply shape.
+        assert reply["type"] == "chat_response"
+        assert "WebSocket response received" in reply["response"]

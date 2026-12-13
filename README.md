@@ -130,7 +130,7 @@ streaming routes. The integration tests also run the real app lifespan through
 stack.
 
 Coverage is measured with branch coverage and gated at 55% for
-`platform` + `plugins` + `gateway` (currently 64.5%); the overall 23.5% is
+`platform` + `plugins` + `gateway` (currently 65.9%); the overall 23.9% is
 reported honestly because legacy modules still have thin tests.
 
 Real desktop and Burp acceptance tests are opt-in; see

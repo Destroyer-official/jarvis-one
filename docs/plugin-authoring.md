@@ -168,3 +168,9 @@ registered `enabled: false`; review it, then `POST /api/forge/enable`.
 `GET /api/forge/audit` reports drift between plugin dirs, config and tests;
 `POST /api/forge/sync-config` registers missing entries (disabled).
 Built-in plugins can never be forged over or removed.
+`POST /api/forge/create-tests` goes one step further: it generates a
+conservative smoke test for an *existing* plugin, runs it with pytest,
+and rolls it back if it fails — the self-improving test loop. New
+plugins are also picked up live: the registry re-scans packages on a
+tool-name miss, so a forged plugin is callable without restarting the
+gateway (or the MCP server, which refreshes before listing tools).

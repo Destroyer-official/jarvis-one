@@ -317,4 +317,14 @@ artifacts\venv\Scripts\python.exe scripts\acceptance\test_forge_mcp_real.py
 
 That acceptance run creates a real plugin, runs its generated tests,
 calls it over MCP stdio, drafts another with the local GGUF model, and
-removes everything afterwards.
+removes everything afterwards. `forge.create_tests` can also generate a
+smoke test for any existing plugin (rolled back if it fails) —
+`tests/unit/test_system_monitor_plugin.py` in this repo was forged that
+way and kept.
+
+Real media check (on-disk YOLO weights + locally cached Whisper):
+
+```powershell
+$env:JARVIS_ACCEPT_MEDIA = "1"
+artifacts\venv\Scripts\python.exe scripts\acceptance\test_media_real.py
+```

@@ -1493,6 +1493,12 @@ async def forge_sync_config(req: ApprovalRequest):
     return await (await _forge_tool("forge.sync_config")).handler(approved=req.approved)
 
 
+@router.post("/api/forge/create-tests")
+async def forge_create_tests(req: ForgeNameRequest):
+    """Generate + run a smoke test for an existing plugin (approval; rolled back on failure)."""
+    return await (await _forge_tool("forge.create_tests")).handler(name=req.name, approved=req.approved)
+
+
 # ── WebSocket ────────────────────────────────────────────────────────────────
 
 @router.websocket("/api/ws/{session_id}")

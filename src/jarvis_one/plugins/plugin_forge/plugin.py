@@ -18,8 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import yaml
 
@@ -106,6 +109,29 @@ class PluginForgePlugin(JarvisPlugin):
         self.tests_dir: Path = REPO_ROOT / "tests" / "unit"
         self.llm_max_tokens = 1200
         self.llm_attempts = 2
+        # Injectable seam for tests: run a pytest file, return (rc, tail).
+        self.pytest_runner: Callable[[Path], tuple[int, str]] = self._default_pytest_runner
+
+    @staticmethod
+    def _default_pytest_runner(test_path: Path) -> tuple[int, str]:
+        env = {**os.environ}
+        src = str(REPO_ROOT / "src")
+        existing = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = src + (os.pathsep + existing if existing else "")
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-m", "pytest", str(test_path), "-q"],
+                cwd=str(REPO_ROOT),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            tail = ((completed.stdout or "") + (completed.stderr or ""))[-1200:]
+            return completed.returncode, tail
+        except Exception as exc:  # noqa: BLE001
+            return 1, f"{type(exc).__name__}: {exc}"
 
     # ── lifecycle ───────────────────────────────────────────────────────
 
@@ -137,6 +163,7 @@ class PluginForgePlugin(JarvisPlugin):
             ToolSpec("forge.disable", "Set enabled: false for a plugin in configs/plugins.yaml.", self._tool_disable, safety="dangerous", category="forge"),
             ToolSpec("forge.remove", "Remove a self-created plugin package, its test and config entry.", self._tool_remove, safety="dangerous", category="forge"),
             ToolSpec("forge.sync_config", "Add missing disabled config entries for discovered plugins.", self._tool_sync_config, safety="caution", category="forge"),
+            ToolSpec("forge.create_tests", "Generate + run a smoke test for an existing plugin (rolled back on failure).", self._tool_create_tests, safety="caution", category="forge"),
         ]
 
     # ── helpers ─────────────────────────────────────────────────────────
@@ -403,3 +430,33 @@ class PluginForgePlugin(JarvisPlugin):
         self._audit(action=action, decision="allowed", params={}, outcome="ok", detail=f"added={result.get('added')}")
         await self._publish("forge.sync_config", {"added": result.get("added")})
         return {"allowed": True, **result}
+
+    async def _tool_create_tests(self, name: str = "", approved: bool = False) -> dict[str, Any]:
+        action = "create_tests"
+        params = {"name": name}
+        blocked = self._guard(action, approved)
+        if blocked is not None:
+            return self._block(action, blocked, params)
+        import re as _re
+
+        if not _re.match(r"^[a-z][a-z0-9_]{2,40}$", str(name or "")):
+            reason = "name must be a valid plugin package name"
+            self._audit(action=action, decision="invalid", params=params, outcome="blocked", detail=reason)
+            return {"allowed": False, "decision": "invalid", "reason": reason, "action": action}
+        if not (self.plugins_dir / str(name) / "plugin.py").exists():
+            reason = f"no plugin package found: {self.plugins_dir / str(name)}"
+            self._audit(action=action, decision="not_found", params=params, outcome="blocked", detail=reason)
+            return {"allowed": False, "decision": "not_found", "reason": reason, "action": action}
+        written = forge_ops.write_smoke_test(str(name), self.tests_dir)
+        if not written.get("ok"):
+            self._audit(action=action, decision="exists", params=params, outcome="blocked", detail=str(written.get("path")))
+            return {"allowed": True, "ok": False, "name": name, "path": written.get("path"), "reason": "smoke test already exists; not overwritten"}
+        test_path = Path(written["path"])
+        returncode, tail = await asyncio.to_thread(self.pytest_runner, test_path)
+        if returncode != 0:
+            test_path.unlink(missing_ok=True)
+            self._audit(action=action, decision="validation_failed", params=params, outcome="blocked", detail=tail[:300])
+            return {"allowed": True, "ok": False, "name": name, "path": str(test_path), "rolled_back": True, "pytest_tail": tail}
+        self._audit(action=action, decision="allowed", params=params, outcome="ok")
+        await self._publish("forge.tests_created", {"name": name, "path": str(test_path)})
+        return {"allowed": True, "ok": True, "name": name, "path": str(test_path), "pytest_tail": tail}

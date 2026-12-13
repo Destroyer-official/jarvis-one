@@ -41,12 +41,15 @@ def test_voice_tools_are_declared():
         assert tools <= declared, f"{plugin_name} missing {tools - declared}"
 
 
-def test_whisper_transcribe_without_model_returns_empty():
+def test_whisper_transcribe_silence_without_setup():
+    # transcribe() lazy-loads the configured model (local cache only by
+    # default); silence must come back as empty text, never fake speech.
+    # On a machine without the cached model it returns empty + unavailable
+    # via _tool_transcribe instead — either way text stays empty here.
     plugin = WhisperSTTPlugin()
     audio = AudioChunk(samples=np.zeros(SAMPLE_RATE, dtype=np.float32))
     result = asyncio.run(plugin.transcribe(audio))
     assert result.text == ""
-    assert result.confidence == 0.0
     assert result.is_final is True
 
 

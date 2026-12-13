@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 class PluginRegistry:
     def __init__(self, context: PluginContext) -> None:
         self.context = context
+        self._discover_package = "jarvis_one.plugins"
         if getattr(context, "tool_resolver", None) is None:
             context.tool_resolver = self.ensure_tool
         if getattr(context, "tool_runner", None) is None:
@@ -61,6 +62,7 @@ class PluginRegistry:
 
     def discover(self, package: str = "jarvis_one.plugins") -> list[str]:
         """Import all plugin modules and register concrete plugin classes."""
+        self._discover_package = package
         discovered: list[str] = []
         package_module = importlib.import_module(package)
         package_path = Path(package_module.__file__).resolve().parent
@@ -122,6 +124,17 @@ class PluginRegistry:
     async def setup_all(self) -> None:
         await self.ensure_setup()
 
+    def refresh_discovery(self) -> list[str]:
+        """Re-scan plugin packages; return newly registered plugin names.
+
+        Called automatically on a tool-name miss so plugins created at
+        runtime by the forge become visible without a gateway restart.
+        """
+        importlib.invalidate_caches()
+        before = set(self._plugins)
+        discovered = self.discover(package=getattr(self, "_discover_package", "jarvis_one.plugins"))
+        return [name for name in discovered if name not in before]
+
     async def ensure_tool(self, tool_name: str) -> ToolSpec | None:
         """Set up only the plugin that owns `tool_name`, then return the tool.
 
@@ -129,6 +142,18 @@ class PluginRegistry:
         not trigger a Whisper model download just because every plugin is
         registered in the same process.
         """
+        if tool_name in self._tools:
+            return self._tools[tool_name]
+
+        spec = await self._ensure_tool_once(tool_name)
+        if spec is not None:
+            return spec
+        # Miss: a plugin may have been created since startup (forge).
+        if self.refresh_discovery():
+            return await self._ensure_tool_once(tool_name)
+        return None
+
+    async def _ensure_tool_once(self, tool_name: str) -> ToolSpec | None:
         if tool_name in self._tools:
             return self._tools[tool_name]
 

@@ -111,3 +111,43 @@ def test_teardown_calls_plugins_in_reverse_order():
     asyncio.run(reg.teardown_all())
 
     assert order == ["b", "a"]
+
+
+_PLUGIN_SOURCE = '''
+from jarvis_one.platform.plugin import JarvisPlugin, ToolSpec
+
+class {cls}(JarvisPlugin):
+    name = "{plug}"
+    version = "1.0.0"
+    capabilities = ("fake",)
+    async def setup(self, context):
+        self._ctx = context
+    def tools(self):
+        return [ToolSpec("{plug}.ping", "ping", self._ping, safety="safe", category="fake")]
+    async def _ping(self):
+        return {{"pong": True, "plugin": "{plug}"}}
+'''
+
+
+def test_refresh_discovery_picks_up_new_plugin(tmp_path, monkeypatch):
+    """A plugin package created after startup becomes visible without restart."""
+    package = tmp_path / "fakepkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "alpha.py").write_text(
+        _PLUGIN_SOURCE.format(cls="AlphaPlugin", plug="alpha"), encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    registry = PluginRegistry(PluginContext(settings={}, events=EventBus()))
+    assert registry.discover(package="fakepkg") == ["alpha"]
+
+    # The forge writes a brand-new package at runtime:
+    (package / "beta.py").write_text(
+        _PLUGIN_SOURCE.format(cls="BetaPlugin", plug="beta"), encoding="utf-8"
+    )
+
+    spec = asyncio.run(registry.ensure_tool("beta.ping"))
+    assert spec is not None
+    assert spec.name == "beta.ping"
+    assert "beta" in registry.plugins

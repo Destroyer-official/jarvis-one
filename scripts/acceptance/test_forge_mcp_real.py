@@ -199,6 +199,25 @@ async def run() -> int:
             sync.get("allowed") is True and sync_again.get("added") == [],
             f"first={sync.get('added')} second={sync_again.get('added')}",
         )
+
+        # 8) self-improving tests: forge a smoke test for system_monitor.
+        # The generated file is kept if it passes (it joins the suite).
+        tests_result = await forge._tool_create_tests(name="system_monitor", approved=True)
+        if tests_result.get("ok"):
+            check("forge.create_tests(system_monitor)", True)
+            print(f"       generated smoke test kept at {tests_result.get('path')}")
+        elif "already exists" in str(tests_result.get("reason", "")):
+            proc = subprocess.run(
+                [sys.executable, "-m", "pytest", "tests/unit/test_system_monitor_plugin.py", "-q"],
+                cwd=str(ROOT),
+                env={**os.environ, "PYTHONPATH": "src"},
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            check("forge.create_tests(existing passes)", proc.returncode == 0, (proc.stdout + proc.stderr)[-300:])
+        else:
+            check("forge.create_tests(system_monitor)", False, str(tests_result.get("pytest_tail") or tests_result.get("reason") or "")[:300])
     finally:
         # cleanup: remove everything the acceptance created
         for leftover in (TEMPLATE_NAME, LLM_NAME):

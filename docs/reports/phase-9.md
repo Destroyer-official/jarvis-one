@@ -550,3 +550,66 @@ mesh, repair config drift, and create+validate new plugins through
 approval gates. It does not modify kernel source, auto-enable generated
 code, or run unattended dangerous actions — those remain human decisions
 by design.
+
+## 15. Post-1.0 follow-up 7 — correctness sweep: rediscovery, transports, STT, media
+
+### 15.1 Live rediscovery
+
+`PluginRegistry.refresh_discovery()` re-scans the package the registry was
+discovered from (fixed during testing: it initially always re-scanned the
+default package). `ensure_tool` now retries once after a refresh on a
+miss, and the MCP server refreshes before listing tools — a forge-created
+plugin is callable in a running gateway/MCP server without a restart.
+
+### 15.2 MCP transports proven both ways
+
+Streamable HTTP round-trip (`jarvis mcp --transport http`) passes in the
+integration suite. For the Burp direction, `scripts/dev/mcp_sse_fixture_server.py`
+serves the real JARVIS registry over legacy SSE (SDK 2.x
+`SseServerTransport`), and the security_burp plugin's own `MCPSSEClient`
+drives it: probe connected, 100+ tools listed, scope check in-scope,
+read-class dry-run passes policy, active-class call blocked. Real Burp
+Suite remains the gated acceptance (no Burp here), but the client path is
+no longer synthetic-only.
+
+### 15.3 STT alignment + real-cause test change
+
+`stt_whisper` loaded its model eagerly at setup and downloaded from the
+Hub by default — inconsistent with the local-only rule applied to the
+hearing agent. It now loads lazily on first transcription,
+`local_files_only` unless download is opted in, forwards `language`, and
+returns honest `available`/`reason`. The old "without model" unit test
+now documents the lazy-load contract (the cached model transcribes
+silence to empty text, language detected).
+
+### 15.4 Real media + shell
+
+Media acceptance (`JARVIS_ACCEPT_MEDIA=1`): the on-disk YOLO weights
+detected an object in a generated image; cached Whisper transcribed
+silence via the local-only path. Gateway WebSocket ping/chat is covered
+in the lifespan suite; the interactive `jarvis chat` shell was driven
+with piped `status`/`exit` and shut down cleanly (13/13 modules, all
+memory tiers healthy).
+
+### 15.5 Self-improving tests
+
+`forge.create_tests` generates a conservative smoke test for an existing
+plugin (contract + zero-arg safe probes), runs it via pytest in a
+subprocess, rolls back on failure, and never overwrites. The acceptance
+run forged `tests/unit/test_system_monitor_plugin.py`, which passed and
+was kept — it now runs as part of the suite.
+
+### 15.6 Verification
+
+| Check | Result |
+|---|---|
+| Unit + integration suite | **342 passed** |
+| Gateway e2e | **50/50 passed** |
+| Smoke | 13/13 modules; 17 plugins; **114 routes** |
+| MCP HTTP + Burp-over-SSE integration | **PASS** |
+| Real media acceptance | **PASS** (YOLO + Whisper) |
+| Coverage (fresh) | **65.9% modern / 23.9% overall** |
+
+Docker: a real Engine build was started in WSL2 (Docker 29.1.3 +
+Compose 2.40.3 installed there); its outcome is recorded in §16/the
+docker README once the core image finishes building.
