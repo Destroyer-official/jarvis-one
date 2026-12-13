@@ -43,6 +43,8 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 | Security | Burp MCP client, scope allowlist, approval, audit | off |
 | Models | Selectable Ollama / kernel / legacy HF backends | off |
 | Automation | Arm/disarm, step budget, screenshots, window control | off |
+| System | OS info, processes, disks, network, user files, clipboard, notifications, app inventory; shell/launch/terminate/power/autostart gated | read on; actions off |
+| Scheduler | Interval/daily/one-shot jobs that run safe tools unattended | off |
 
 Every optional capability reports `available: false` with a concrete reason
 when its dependency, model or service is missing. Nothing is downloaded
@@ -123,7 +125,7 @@ streaming routes. The integration tests also run the real app lifespan through
 stack.
 
 Coverage is measured with branch coverage and gated at 55% for
-`platform` + `plugins` + `gateway` (currently 60.2%); the overall 17.5% is
+`platform` + `plugins` + `gateway` (currently 62.2%); the overall 20.0% is
 reported honestly because legacy modules still have thin tests.
 
 Real desktop and Burp acceptance tests are opt-in; see

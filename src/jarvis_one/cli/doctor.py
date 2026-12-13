@@ -82,6 +82,28 @@ def _check_ollama(host: str = "http://127.0.0.1:11434") -> tuple[str, bool, str]
         return "Ollama service", False, f"{host}: not reachable ({type(exc).__name__})"
 
 
+def _check_platform() -> tuple[str, bool, str]:
+    import platform
+
+    name = platform.system()
+    ok = name in {"Windows", "Linux", "Darwin"}
+    return "OS platform", ok, f"{name} {platform.release()} ({platform.machine()})"
+
+
+def _check_clipboard() -> tuple[str, bool, str]:
+    import shutil
+    import sys
+
+    if sys.platform == "win32":
+        ok = importlib.util.find_spec("win32clipboard") is not None
+        return "clipboard", ok, f"win32clipboard: {'available' if ok else 'missing'}"
+    if sys.platform == "darwin":
+        ok = shutil.which("pbpaste") is not None
+        return "clipboard", ok, f"pbpaste: {'available' if ok else 'missing'}"
+    tool = next((t for t in ("wl-paste", "xclip", "xsel") if shutil.which(t)), None)
+    return "clipboard", tool is not None, f"{tool or 'wl-paste/xclip/xsel'}: {'available' if tool else 'missing'}"
+
+
 def run_checks() -> list[tuple[str, bool, str, bool]]:
     """Returns (label, ok, msg, is_optional)."""
     checks: list[tuple[str, bool, str, bool]] = []
@@ -115,11 +137,18 @@ def run_checks() -> list[tuple[str, bool, str, bool]]:
         ("research", ["pypdf", "chromadb"]),
         ("security", ["mcp"]),
         ("automation", ["pyautogui", "mss", "PIL"]),
+        ("system", ["psutil", "win32clipboard" if sys.platform == "win32" else "yaml"]),
     ]
     for profile, packages in profiles:
         for package in packages:
             label, ok, msg = _check_package(package, optional=True, label=f"{profile}: {package}")
             checks.append((label, ok, msg, True))
+
+    label, ok, msg = _check_platform()
+    checks.append((label, ok, msg, True))
+
+    label, ok, msg = _check_clipboard()
+    checks.append((label, ok, msg, True))
 
     label, ok, msg = _check_ollama()
     checks.append((label, ok, msg, True))

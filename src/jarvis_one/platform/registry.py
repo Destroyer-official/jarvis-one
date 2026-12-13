@@ -23,10 +23,34 @@ logger = logging.getLogger(__name__)
 class PluginRegistry:
     def __init__(self, context: PluginContext) -> None:
         self.context = context
+        if getattr(context, "tool_resolver", None) is None:
+            context.tool_resolver = self.ensure_tool
+        if getattr(context, "tool_runner", None) is None:
+            context.tool_runner = self.run_tool
         self._plugins: dict[str, JarvisPlugin] = {}
         self._tools: dict[str, ToolSpec] = {}
         self._failures: dict[str, str] = {}
         self._setup_done: set[str] = set()
+
+    async def run_tool(self, tool_name: str, **kwargs: Any) -> Any:
+        """Resolve `tool_name` (setting up its plugin) and call its handler.
+
+        Only keyword arguments the handler accepts are forwarded, so callers
+        such as the scheduler can pass `approved=True` uniformly; handlers
+        that do not accept it simply ignore it.
+        """
+        spec = await self.ensure_tool(tool_name)
+        if spec is None:
+            raise KeyError(tool_name)
+        params = inspect.signature(spec.handler).parameters
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            call_kwargs = kwargs
+        else:
+            call_kwargs = {k: v for k, v in kwargs.items() if k in params}
+        result = spec.handler(**call_kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
 
     # ── registration ────────────────────────────────────────────────────────
     def register(self, plugin: JarvisPlugin) -> None:

@@ -226,6 +226,27 @@ def main() -> int:
     print("=== Automation Windows (disabled) ===")
     check("automation.windows", req("GET", "/api/automation/windows"))
 
+    print("=== System Info ===")
+    check("system.info", req("GET", "/api/system/info"))
+
+    print("=== System Processes ===")
+    check("system.processes", req("GET", "/api/system/processes?limit=3"))
+
+    print("=== System Disks ===")
+    check("system.disks", req("GET", "/api/system/disks"))
+
+    print("=== System Apps Installed (graceful) ===")
+    check("system.apps_installed", req("GET", "/api/system/apps/installed?limit=5"))
+
+    print("=== System Clipboard (gated) ===")
+    check("system.clipboard_read", req("POST", "/api/system/clipboard/read", {"approved": True}))
+
+    print("=== System Power Dry Run ===")
+    check("system.power_dry_run", req("POST", "/api/system/power", {"action": "sleep", "dry_run": True}))
+
+    print("=== Schedules (disabled, graceful) ===")
+    check("schedules.list", req("GET", "/api/schedules"))
+
     print("=== VAD is_speech (silence) ===")
     import numpy as np
     silence = np.zeros(16000, dtype=np.float32)

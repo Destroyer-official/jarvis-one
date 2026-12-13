@@ -54,3 +54,19 @@ plugins:
     category: models
     safety: safe
     default: ollama
+  system_os:
+    enabled: false          # read-only system tools still answer; actions need enabled + approval
+    category: system
+    safety: dangerous
+    require_approval: true
+    audit_log: data/logs/system_audit.jsonl
+    max_shell_timeout: 120
+  system_scheduler:
+    enabled: false
+    category: scheduler
+    safety: caution
+    require_approval: true
+    file: data/schedules.json
+    audit_log: data/logs/scheduler_audit.jsonl
+    poll_seconds: 5
+    max_jobs: 50

@@ -1,0 +1,263 @@
+"""Unit tests for the system_os plugin (fakes only, no host mutation)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from jarvis_one.platform.events import EventBus
+from jarvis_one.platform.plugin import PluginContext
+from jarvis_one.plugins.system_os import plugin as plugin_module
+from jarvis_one.plugins.system_os.plugin import SystemOSPlugin
+
+
+def _plugin(tmp_path, enabled=True):
+    plugin = SystemOSPlugin()
+    ctx = PluginContext(
+        settings={
+            "system_os": {
+                "enabled": enabled,
+                "require_approval": True,
+                "audit_log": str(tmp_path / "logs" / "system_audit.jsonl"),
+            }
+        },
+        events=EventBus(),
+    )
+    asyncio.run(plugin.setup(ctx))
+    return plugin
+
+
+def test_status_reports_config(tmp_path):
+    plugin = _plugin(tmp_path)
+    status = asyncio.run(plugin._tool_status())
+    assert status["enabled"] is True
+    assert status["require_approval"] is True
+
+
+def test_info_tool_returns_os_fields(tmp_path):
+    plugin = _plugin(tmp_path)
+    info = asyncio.run(plugin._tool_info())
+    assert info["os"]
+    assert "cpu" in info
+
+
+def test_processes_tool_passes_filter(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_list_processes(limit=50, name=None, sort="memory"):
+        captured.update({"limit": limit, "name": name, "sort": sort})
+        return {"available": True, "processes": []}
+
+    monkeypatch.setattr(plugin_module, "list_processes", fake_list_processes)
+    plugin = _plugin(tmp_path)
+    asyncio.run(plugin._tool_processes(limit=5, name="python", sort="cpu"))
+    assert captured == {"limit": 5, "name": "python", "sort": "cpu"}
+
+
+def test_shell_requires_approval(tmp_path):
+    plugin = _plugin(tmp_path)
+    result = asyncio.run(plugin._tool_shell(argv=[sys.executable, "-c", "pass"], approved=False))
+    assert result["allowed"] is False
+    assert result["decision"] == "approval_required"
+
+
+def test_shell_blocked_when_disabled(tmp_path):
+    plugin = _plugin(tmp_path, enabled=False)
+    result = asyncio.run(plugin._tool_shell(argv=["echo", "hi"], approved=True))
+    assert result["allowed"] is False
+    assert result["decision"] == "disabled"
+
+
+def test_shell_runs_argv_without_shell_and_audits_safely(tmp_path):
+    plugin = _plugin(tmp_path)
+    calls = {}
+
+    def fake_run(argv, **kwargs):
+        calls["argv"] = argv
+        calls["kwargs"] = kwargs
+        return SimpleNamespace(returncode=0, stdout="SECRET-STDOUT-xyz", stderr="")
+
+    plugin.run_factory = fake_run
+    result = asyncio.run(
+        plugin._tool_shell(argv=[sys.executable, "-c", "print(1)"], approved=True, timeout=10)
+    )
+    assert result["allowed"] is True
+    assert result["ok"] is True
+    assert result["stdout"] == "SECRET-STDOUT-xyz"
+    assert calls["argv"][0] == sys.executable
+    assert calls["kwargs"]["shell"] is False
+    assert Path(calls["kwargs"]["cwd"]).is_dir()
+
+    audit_text = (tmp_path / "logs" / "system_audit.jsonl").read_text(encoding="utf-8")
+    assert '"tool": "shell"' in audit_text
+    assert "SECRET-STDOUT-xyz" not in audit_text
+
+
+def test_shell_rejects_cwd_outside_roots(tmp_path):
+    outside = Path(sys.executable).anchor or "C:\\"
+    assert Path(outside).is_dir()
+    plugin = _plugin(tmp_path)
+    result = asyncio.run(
+        plugin._tool_shell(argv=["echo", "hi"], approved=True, cwd=str(Path(outside) / "Windows" if (Path(outside) / "Windows").is_dir() else outside))
+    )
+    if (Path(outside) / "Windows").is_dir():
+        assert result["allowed"] is False
+        assert result["decision"] == "invalid_cwd"
+
+
+def test_launch_with_fake_popen(tmp_path):
+    plugin = _plugin(tmp_path)
+    seen = {}
+
+    def fake_popen(argv, **kwargs):
+        seen["argv"] = argv
+        seen["kwargs"] = kwargs
+        return SimpleNamespace(pid=4242)
+
+    plugin.popen_factory = fake_popen
+    result = asyncio.run(
+        plugin._tool_launch(argv=[sys.executable, "-c", "pass"], approved=True)
+    )
+    assert result["allowed"] is True
+    assert result["pid"] == 4242
+    assert seen["kwargs"]["shell"] is False
+
+
+def test_launch_not_found(tmp_path):
+    plugin = _plugin(tmp_path)
+    result = asyncio.run(
+        plugin._tool_launch(argv=["definitely-not-a-real-executable-xyz"], approved=True)
+    )
+    assert result["allowed"] is False
+    assert result["decision"] == "not_found"
+
+
+def test_terminate_refuses_critical_and_own_pids(tmp_path):
+    plugin = _plugin(tmp_path)
+    for pid in (4, 0, os.getpid()):
+        result = asyncio.run(plugin._tool_terminate(pid=pid, approved=True))
+        assert result["allowed"] is False
+        assert result["decision"] == "blocked_policy"
+
+
+def test_terminate_with_fake_process(tmp_path):
+    plugin = _plugin(tmp_path)
+
+    class Fake:
+        def __init__(self, pid):
+            self._running = True
+
+        def name(self):
+            return "victim.exe"
+
+        def terminate(self):
+            self._running = False
+
+        def is_running(self):
+            return self._running
+
+        def kill(self):
+            self._running = False
+
+    plugin.process_factory = Fake
+    result = asyncio.run(plugin._tool_terminate(pid=9999, approved=True))
+    assert result["allowed"] is True
+    assert result["terminated"] is True
+    assert result["name"] == "victim.exe"
+
+
+def test_power_dry_run_returns_plan(tmp_path):
+    plugin = _plugin(tmp_path, enabled=False)
+    result = asyncio.run(plugin._tool_power(action="sleep", dry_run=True))
+    assert result["decision"] == "dry_run"
+    assert result["argv"]
+
+
+def test_power_execute_needs_confirm(tmp_path):
+    plugin = _plugin(tmp_path)
+    result = asyncio.run(plugin._tool_power(action="sleep", approved=True, confirm="", dry_run=False))
+    assert result["allowed"] is False
+    assert result["decision"] == "confirm_mismatch"
+
+
+def test_power_execute_with_fake_runner(tmp_path):
+    plugin = _plugin(tmp_path)
+    plugin.run_factory = lambda argv, **kw: SimpleNamespace(returncode=0, stdout="", stderr="")
+    result = asyncio.run(
+        plugin._tool_power(action="sleep", approved=True, confirm="sleep", dry_run=False)
+    )
+    assert result["allowed"] is True
+    assert result["ok"] is True
+
+
+def test_clipboard_read_gated_and_audited(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        plugin_module, "clipboard_read", lambda: {"available": True, "text": "hello", "chars": 5}
+    )
+    plugin = _plugin(tmp_path)
+    denied = asyncio.run(plugin._tool_clipboard_read(approved=False))
+    assert denied["allowed"] is False
+    assert denied["decision"] == "approval_required"
+
+    allowed = asyncio.run(plugin._tool_clipboard_read(approved=True))
+    assert allowed["text"] == "hello"
+    audit_text = (tmp_path / "logs" / "system_audit.jsonl").read_text(encoding="utf-8")
+    assert "clipboard_read" in audit_text
+
+
+def test_notify_gated(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        plugin_module.system_ops,
+        "notify",
+        lambda title, message: {"available": True, "mechanism": "fake"},
+    )
+    plugin = _plugin(tmp_path)
+    denied = asyncio.run(plugin._tool_notify(title="t", message="m", approved=False))
+    assert denied["allowed"] is False
+    allowed = asyncio.run(plugin._tool_notify(title="t", message="m", approved=True))
+    assert allowed["available"] is True
+
+
+def test_open_gated_and_delegates(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        plugin_module,
+        "open_target",
+        lambda target: {"available": True, "kind": "url", "host": "example.com", "mechanism": "fake"},
+    )
+    plugin = _plugin(tmp_path)
+    denied = asyncio.run(plugin._tool_open(target="https://example.com", approved=False))
+    assert denied["allowed"] is False
+    allowed = asyncio.run(plugin._tool_open(target="https://example.com", approved=True))
+    assert allowed["host"] == "example.com"
+
+
+def test_autostart_tools_gated(tmp_path, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        plugin_module.system_ops,
+        "autostart_set",
+        lambda: calls.append("set") or {"available": True, "installed": True},
+    )
+    plugin = _plugin(tmp_path)
+    denied = asyncio.run(plugin._tool_autostart_set(approved=False))
+    assert denied["allowed"] is False
+    assert calls == []
+    allowed = asyncio.run(plugin._tool_autostart_set(approved=True))
+    assert allowed["installed"] is True
+    assert calls == ["set"]
+
+
+def test_audit_lines_are_json(tmp_path):
+    plugin = _plugin(tmp_path)
+    asyncio.run(plugin._tool_shell(argv=["echo", "hi"], approved=False))
+    lines = (tmp_path / "logs" / "system_audit.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert lines
+    record = json.loads(lines[-1])
+    assert record["tool"] == "shell"
+    assert record["decision"] == "approval_required"

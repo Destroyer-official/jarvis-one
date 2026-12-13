@@ -143,3 +143,5 @@ gateway with no build step.
 | [`model_backends`](../src/jarvis_one/plugins/model_backends/plugin.py) | Lazy optional backends with per-backend status |
 | [`research_deep`](../src/jarvis_one/plugins/research_deep/plugin.py) | Approval-gated network research, worker-thread model calls, timeout |
 | [`vision_yolo`](../src/jarvis_one/plugins/vision_yolo/plugin.py) | Weight discovery, honest `available`, image handling |
+| [`system_os`](../src/jarvis_one/plugins/system_os/plugin.py) | OS-level tools: read-only views plus approval-gated shell/launch/terminate/power/clipboard/autostart with redacted audit |
+| [`system_scheduler`](../src/jarvis_one/plugins/system_scheduler/plugin.py) | Persisted interval/daily/one-shot jobs; refuses dangerous targets; runs tools through the registry runner |

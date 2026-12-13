@@ -45,6 +45,10 @@ class PluginContext:
     models: Any = None
     safety: Any = None
     logger: Any = None
+    # Set by PluginRegistry: resolve/execute another plugin's tool by name.
+    # The scheduler plugin uses these to run stored jobs safely.
+    tool_resolver: Any = None
+    tool_runner: Any = None
 
 
 class JarvisPlugin(ABC):

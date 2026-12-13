@@ -37,3 +37,5 @@ def test_console_uses_the_model_and_chat_endpoints():
     assert "degraded_reason" in script
     assert "/api/security/status" in script
     assert 'method: "POST"' in script
+    assert "/api/system/info" in script
+    assert "/api/schedules" in script

@@ -155,6 +155,8 @@ async function loadRuntime() {
     api("/api/plugins"),
     api("/api/automation/status"),
     api("/api/security/status", { method: "POST", body: "{}" }),
+    api("/api/system/info"),
+    api("/api/schedules"),
   ]);
 
   const health = results[0].status === "fulfilled" ? results[0].value : null;
@@ -162,6 +164,8 @@ async function loadRuntime() {
   const plugins = results[2].status === "fulfilled" ? results[2].value : [];
   const automation = results[3].status === "fulfilled" ? results[3].value : null;
   const security = results[4].status === "fulfilled" ? results[4].value : null;
+  const sysInfo = results[5].status === "fulfilled" ? results[5].value : null;
+  const schedules = results[6].status === "fulfilled" ? results[6].value : null;
 
   if (health) {
     setChip(`gateway ok · ${health.modules} modules`, "ok");
@@ -216,6 +220,45 @@ async function loadRuntime() {
     );
   } else {
     setRuntime("rt-security", "unavailable", "warn");
+  }
+
+  if (sysInfo && typeof sysInfo === "object") {
+    setRuntime(
+      "rt-os",
+      `${sysInfo.os || "?"} ${sysInfo.os_release || ""}`.trim(),
+      "",
+    );
+    const cpu = sysInfo.cpu || {};
+    setRuntime(
+      "rt-cpu",
+      cpu.percent === undefined || cpu.percent === null
+        ? `${cpu.logical || "?"} cores`
+        : `${cpu.percent}% · ${cpu.logical || "?"} cores`,
+      cpu.percent > 90 ? "warn" : "",
+    );
+    const mem = sysInfo.memory || {};
+    setRuntime(
+      "rt-ram",
+      mem.percent === undefined || mem.percent === null
+        ? "unknown"
+        : `${mem.percent}% used`,
+      mem.percent > 90 ? "warn" : "",
+    );
+  } else {
+    setRuntime("rt-os", "unavailable", "warn");
+    setRuntime("rt-cpu", "unavailable", "warn");
+    setRuntime("rt-ram", "unavailable", "warn");
+  }
+
+  if (schedules && typeof schedules === "object") {
+    const count = schedules.count || 0;
+    setRuntime(
+      "rt-schedules",
+      `${schedules.enabled ? "enabled" : "disabled"} · ${count} job${count === 1 ? "" : "s"}${schedules.loop_running ? " · loop on" : ""}`,
+      schedules.enabled ? "ok" : "",
+    );
+  } else {
+    setRuntime("rt-schedules", "unavailable", "warn");
   }
 }
 

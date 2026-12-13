@@ -202,3 +202,59 @@ and refuses to type unless its own newly created window is foreground. Run it
 on an interactive desktop, not over a disconnected session. Docker images are
 still unbuilt until `docker compose build` runs on a machine with Docker
 Desktop; the static validator checks structure only and says so.
+
+## 10. System / OS level
+
+Read-only system views work with the plugins disabled; mutating actions need
+`enabled: true` **and** `approved: true`, and are audited (payloads and typed
+text are never logged — only lengths, hosts and `argv[0]`).
+
+```powershell
+# CLI (read-only, no kernel boot)
+jarvis system info --json
+jarvis system processes --limit 10
+jarvis system apps                 # installed inventory
+jarvis system apps --running       # open windows
+jarvis system disks
+jarvis system user
+
+# Background gateway at logon (dry-run by default)
+jarvis service status
+jarvis service install             # prints the plan
+jarvis service install --execute
+jarvis service uninstall --execute
+```
+
+Per-user mechanisms, no elevation required: systemd `--user` unit on Linux,
+launchd LaunchAgent on macOS, and on Windows a Scheduled Task with an HKCU
+Run-key fallback when Task Scheduler denies creation to a non-elevated token
+(which is what happens on this machine — verified live). A true Windows
+Service still needs an elevated shell and is not claimed.
+
+API surface: `GET /api/system/{status,info,processes,process/{pid},disks,
+network,user,apps/installed,apps/running,files,autostart}` and
+`POST /api/system/{clipboard/read,clipboard/write,notify,open,launch,
+terminate,shell,power,autostart/set,autostart/remove}`. Power actions are
+dry-run unless `dry_run: false` **and** `confirm` equals the action name.
+Clipboard and file views are confined to the user profile / home directory.
+
+The scheduler (`system_scheduler`, off by default) persists jobs to
+`data/schedules.json` and runs them through the plugin registry:
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8000/api/schedules `
+  -H "Content-Type: application/json" `
+  -d '{"name":"hourly-info","tool":"system.info","schedule":{"kind":"interval","seconds":3600},"approved":true}'
+```
+
+Only `safe`/`caution` tools can be scheduled — `dangerous` targets (shell,
+power, launch, terminate) are refused at creation, so a stored approval can
+never become an unattended licence. Intervals are capped at 60s–24h; daily
+jobs use `HH:MM`; one-shot jobs take an ISO-8601 `at` and disable themselves
+after firing. Real-host acceptance (info/processes/apps/clipboard round-trip
+with restore/autostart round-trip/shell echo/scheduler run/notify):
+
+```powershell
+$env:JARVIS_ACCEPT_SYSTEM = "1"
+artifacts\venv\Scripts\python.exe scripts\acceptance\test_system_real.py
+```

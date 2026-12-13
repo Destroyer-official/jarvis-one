@@ -22,8 +22,33 @@ The project follows a phase-based delivery plan; versions are dated.
   requires `JARVIS_BURP_MCP_URL` and skips otherwise.
 - **Coverage measurement** (`scripts/dev/coverage_report.py`): runs the branch
   coverage suite, prints a grouped summary, and enforces a 55% floor on
-  `platform` + `plugins` + `gateway`. Current: **60.2%** modern layers,
-  **17.5%** overall (legacy modules included, reported honestly).
+  `platform` + `plugins` + `gateway`. Current: **62.2%** modern layers,
+  **20.0%** overall (legacy modules included, reported honestly).
+- **System / OS level** (`platform/system_ops.py`, `plugins/system_os`):
+  read-only views (system info, processes, disks, network, user, installed
+  and running apps, home-confined file listing, autostart status) work while
+  disabled; clipboard read/write (length-only audit), notifications, open
+  URL/path, launch, terminate, argv shell (no shell string, cwd confined to
+  repo/home, capped output), power actions (dry-run default, execution needs
+  approval + `confirm`), and per-user autostart set/remove all require
+  `enabled: true` + `approved: true` and write a redacted JSONL audit.
+  Critical pids and the gateway's own pid cannot be terminated.
+- **Scheduler** (`plugins/system_scheduler`): persisted interval (60s–24h),
+  daily (`HH:MM`) and one-shot (ISO-8601) jobs executed in-process through
+  the registry `tool_runner` (`PluginContext.tool_runner`/`tool_resolver` are
+  now wired by `PluginRegistry`). Dangerous tools are refused as job targets.
+- **OS CLI**: `jarvis system info|processes|apps|disks|network|user` (read-only,
+  `--json`) and `jarvis service status|install|uninstall` (dry-run by
+  default, `--execute` applies per-user mechanisms: systemd `--user`, launchd
+  LaunchAgent, Windows Scheduled Task with HKCU Run fallback). `jarvis doctor`
+  gained OS platform, `psutil` and clipboard checks (all optional).
+- **Real system acceptance** (`scripts/acceptance/test_system_real.py`,
+  `JARVIS_ACCEPT_SYSTEM=1`): verified live on Windows — info/processes/disks/
+  network/user/apps, clipboard round-trip with original restored, autostart
+  set/remove round-trip, real argv shell echo, scheduler-created job running
+  `system.info` through the registry, power dry-run, and a desktop toast.
+  Service install/uninstall also verified live (schtasks denied for the
+  non-elevated token, HKCU fallback engaged, status flipped yes/no).
 - **Local embedding compatibility** (`memory/embedding_compat.py`): the bundled
   `models/jarvis/memory_embedder` uses custom modelling code written for an
   older Transformers. Encoding used to fail with
@@ -75,14 +100,14 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **181** unit/integration tests (29 new since the 152-test post-1.0 snapshot),
-  gateway e2e **30/30** (UI route/assets added), `jarvis smoke` green with
-  13/13 modules (legacy ambient audio deliberately skipped) and 12 plugins /
-  44 API routes.
+- **244** unit/integration tests (63 new since the 181-test snapshot),
+  gateway e2e **37/37** (system + scheduler checks added), `jarvis smoke`
+  green with 13/13 modules (legacy ambient audio deliberately skipped),
+  14 plugins and 69 API routes.
 - Real desktop acceptance **PASS** on Windows (typed and read back a marker in
   its own Notepad window). Real Burp acceptance **SKIP** because no Burp MCP
   endpoint is available here; the gated script is ready.
-- Coverage: **60.2%** modern layers, **17.5%** overall.
+- Coverage: **62.2%** modern layers, **20.0%** overall.
 - Container assets: static validation **PASS**; images remain unbuilt because
   Docker Desktop is not installed.
 

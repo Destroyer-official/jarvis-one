@@ -303,3 +303,79 @@ Verification: `jarvis smoke` boots 13/13 modules with no Hugging Face access;
 direct encode returns a 768-dimension vector; `MemoryAPI.remember`/`recall`
 stores and retrieves semantic entries and `forget` succeeds. New tests cover
 the integration gate and the attention-mask shim.
+
+## 11. Post-1.0 follow-up 3 — system / OS / application / user level
+
+Adds the operating-system layer the platform was missing, at the same safety
+bar as the existing plugins (§10 numbers above are the prior snapshot).
+
+### 11.1 `platform/system_ops.py`
+
+Shared by the plugin and the CLI. Read-only: system info (OS/CPU/RAM/disk/
+uptime/battery via psutil with stdlib fallbacks), bounded/filterable process
+list and per-pid detail, disks, network interfaces (local only, no external
+probe), user profile (env var **names** only), installed-app inventory
+(Windows registry uninstall keys, macOS `/Applications`, Linux `.desktop`
+files), running windows (Win32 enumeration; psutil processes elsewhere), and
+home-confined listing of well-known user folders. Mutating helpers:
+clipboard read/write (100k char cap), notifications (WinRT toast via
+PowerShell, `osascript`, `notify-send`), URL/path opener with scheme checks,
+power plans per OS, and per-user autostart/service mechanisms (systemd
+`--user`, launchd, HKCU Run / Scheduled Task) with pure renderers kept
+separate from file/command execution for testing.
+
+### 11.2 `plugins/system_os` (disabled by default)
+
+Twenty-one tools. Read views answer while disabled (same pattern as
+`model_backends`); clipboard read/write, notify, open, launch, terminate,
+shell, power, autostart set/remove require `enabled: true` and
+`approved: true`. Shell and launch take argv lists only (never a shell
+string), confine `cwd` to the repo or user home, cap output at 8k chars per
+stream and enforce a configurable timeout ceiling. Terminate refuses
+critical pids (0/1/4) and the gateway's own pid. Power is dry-run unless
+`dry_run: false` plus `confirm` equals the action. Every gated call writes
+a redacted JSONL audit (`data/logs/system_audit.jsonl`): lengths, hosts and
+`argv[0]` only — never clipboard text, typed text or stdout.
+
+### 11.3 `plugins/system_scheduler` (disabled by default)
+
+Persisted jobs (`data/schedules.json`) of three kinds — interval
+(60s–24h), daily `HH:MM`, one-shot ISO-8601 — executed by an asyncio loop
+through the registry. `PluginRegistry` now wires
+`PluginContext.tool_resolver`/`tool_runner` (`run_tool` filters kwargs to
+the target handler's signature), so scheduled execution goes through the
+same lazy per-tool setup as everything else. Jobs may only target
+safe/caution tools; dangerous targets are refused at creation. One-shots
+disable themselves after firing; every run records status, duration and a
+redacted summary and is audited.
+
+### 11.4 CLI and doctor
+
+- `jarvis system info|processes|apps|disks|network|user` — read-only, `--json`.
+- `jarvis service status|install|uninstall` — dry-run plan by default;
+  `--execute` applies the per-user mechanism. On Windows the plan tries a
+  Scheduled Task (ONLOGON) running a generated `.cmd` launcher and falls
+  back to the HKCU Run key when Task Scheduler denies creation; the result
+  reports which mechanism took effect.
+- `jarvis doctor` gained optional OS-platform, `system: psutil` /
+  `win32clipboard` and clipboard-backend checks.
+- Gateway: 25 new routes (`/api/system/*`, `/api/schedules/*`); the console
+  runtime panel now shows OS, CPU, RAM and schedule state.
+- The autostart Run value now points at the generated launcher script
+  instead of an inline `cmd /c ... && ...` string.
+
+### 11.5 Verification (this machine, Windows 11)
+
+| Check | Result |
+|---|---|
+| Unit + integration suite | **244 passed** (63 new) |
+| Gateway e2e | **37/37 passed** (7 system/scheduler checks) |
+| `jarvis smoke` | 13/13 modules; **14 plugins**; **69 routes** |
+| Real system acceptance (`JARVIS_ACCEPT_SYSTEM=1`) | **PASS** — info/processes/disks/network/user/apps, clipboard round-trip (original restored), autostart round-trip, argv shell echo, scheduler job executing `system.info` via the registry, power dry-run, desktop toast |
+| `jarvis service install/uninstall --execute` | **PASS** — schtasks denied (non-elevated token) → HKCU Run fallback installed → status yes → uninstall → status no |
+| Coverage (fresh run) | platform 64.7%, plugins 60.9%, gateway 58.9% → **62.2% modern / 20.0% overall** |
+
+Still environmental, unchanged: real Burp run, `docker compose build`, and a
+true elevated Windows Service (per-user logon startup is the documented
+substitute). Local GGUF inference remains excluded from core (needs a C++
+toolchain) and legacy weights remain unbundled — both report honestly.

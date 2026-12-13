@@ -869,6 +869,257 @@ async def automation_windows():
     return await tool.handler()
 
 
+# ── System / OS level ────────────────────────────────────────────────────────
+
+class ClipboardReadRequest(BaseModel):
+    approved: bool = False
+
+
+class ClipboardWriteRequest(BaseModel):
+    text: str = ""
+    approved: bool = False
+
+
+class NotifyRequest(BaseModel):
+    title: str = "JARVIS ONE"
+    message: str = ""
+    approved: bool = False
+
+
+class SystemOpenRequest(BaseModel):
+    target: str
+    approved: bool = False
+
+
+class SystemLaunchRequest(BaseModel):
+    argv: list[str]
+    cwd: Optional[str] = None
+    approved: bool = False
+
+
+class SystemTerminateRequest(BaseModel):
+    pid: int
+    force: bool = False
+    approved: bool = False
+
+
+class SystemShellRequest(BaseModel):
+    argv: list[str]
+    cwd: Optional[str] = None
+    timeout: float = 30
+    approved: bool = False
+
+
+class SystemPowerRequest(BaseModel):
+    action: str
+    approved: bool = False
+    confirm: str = ""
+    dry_run: bool = True
+
+
+class ApprovalRequest(BaseModel):
+    approved: bool = False
+
+
+async def _system_tool(name: str):
+    tool = await _get_plugin_tool(name)
+    if tool is None:
+        raise HTTPException(status_code=503, detail="System plugin not available")
+    return tool
+
+
+@router.get("/api/system/status")
+async def system_status():
+    """Report system plugin configuration."""
+    return await (await _system_tool("system.status")).handler()
+
+
+@router.get("/api/system/info")
+async def system_info():
+    """OS/CPU/memory/disk summary."""
+    return await (await _system_tool("system.info")).handler()
+
+
+@router.get("/api/system/processes")
+async def system_processes(limit: int = Query(50, ge=1, le=200), name: Optional[str] = None, sort: str = "memory"):
+    """List processes (bounded)."""
+    return await (await _system_tool("system.processes")).handler(limit=limit, name=name, sort=sort)
+
+
+@router.get("/api/system/process/{pid}")
+async def system_process(pid: int):
+    """Detail for one pid."""
+    return await (await _system_tool("system.process")).handler(pid=pid)
+
+
+@router.get("/api/system/disks")
+async def system_disks():
+    """Disk partitions and usage."""
+    return await (await _system_tool("system.disks")).handler()
+
+
+@router.get("/api/system/network")
+async def system_network():
+    """Hostname and local interfaces (no external probe)."""
+    return await (await _system_tool("system.network")).handler()
+
+
+@router.get("/api/system/user")
+async def system_user():
+    """Current user profile (env names only)."""
+    return await (await _system_tool("system.user")).handler()
+
+
+@router.get("/api/system/apps/installed")
+async def system_apps_installed(limit: int = Query(200, ge=1, le=1000)):
+    """Installed applications inventory."""
+    return await (await _system_tool("system.apps_installed")).handler(limit=limit)
+
+
+@router.get("/api/system/apps/running")
+async def system_apps_running(limit: int = Query(100, ge=1, le=500)):
+    """Running windows/processes."""
+    return await (await _system_tool("system.apps_running")).handler(limit=limit)
+
+
+@router.get("/api/system/files")
+async def system_files(folder: str = "home", query: str = "", limit: int = Query(50, ge=1, le=200)):
+    """List a well-known user folder (bounded, home-confined)."""
+    return await (await _system_tool("system.files")).handler(folder=folder, query=query, limit=limit)
+
+
+@router.get("/api/system/autostart")
+async def system_autostart_get():
+    """Report the per-user login autostart entry."""
+    return await (await _system_tool("system.autostart_get")).handler()
+
+
+@router.post("/api/system/autostart/set")
+async def system_autostart_set(req: ApprovalRequest):
+    """Install the per-user login autostart entry (enabled + approval)."""
+    return await (await _system_tool("system.autostart_set")).handler(approved=req.approved)
+
+
+@router.post("/api/system/autostart/remove")
+async def system_autostart_remove(req: ApprovalRequest):
+    """Remove the per-user login autostart entry (enabled + approval)."""
+    return await (await _system_tool("system.autostart_remove")).handler(approved=req.approved)
+
+
+@router.post("/api/system/clipboard/read")
+async def system_clipboard_read(req: ClipboardReadRequest):
+    """Read clipboard text (sensitive; enabled + approval)."""
+    return await (await _system_tool("system.clipboard_read")).handler(approved=req.approved)
+
+
+@router.post("/api/system/clipboard/write")
+async def system_clipboard_write(req: ClipboardWriteRequest):
+    """Replace clipboard text (enabled + approval)."""
+    return await (await _system_tool("system.clipboard_write")).handler(text=req.text, approved=req.approved)
+
+
+@router.post("/api/system/notify")
+async def system_notify(req: NotifyRequest):
+    """Show a desktop notification (enabled + approval)."""
+    return await (await _system_tool("system.notify")).handler(title=req.title, message=req.message, approved=req.approved)
+
+
+@router.post("/api/system/open")
+async def system_open(req: SystemOpenRequest):
+    """Open an http(s) URL or local path (enabled + approval)."""
+    return await (await _system_tool("system.open")).handler(target=req.target, approved=req.approved)
+
+
+@router.post("/api/system/launch")
+async def system_launch(req: SystemLaunchRequest):
+    """Launch an executable argv list, no shell (enabled + approval)."""
+    return await (await _system_tool("system.launch")).handler(argv=req.argv, cwd=req.cwd, approved=req.approved)
+
+
+@router.post("/api/system/terminate")
+async def system_terminate(req: SystemTerminateRequest):
+    """Terminate a process by pid (enabled + approval)."""
+    return await (await _system_tool("system.terminate")).handler(pid=req.pid, approved=req.approved, force=req.force)
+
+
+@router.post("/api/system/shell")
+async def system_shell(req: SystemShellRequest):
+    """Run an argv command without a shell (enabled + approval)."""
+    return await (await _system_tool("system.shell")).handler(
+        argv=req.argv, approved=req.approved, timeout=req.timeout, cwd=req.cwd
+    )
+
+
+@router.post("/api/system/power")
+async def system_power(req: SystemPowerRequest):
+    """Power actions; dry-run by default, execution needs approval + confirm."""
+    return await (await _system_tool("system.power")).handler(
+        action=req.action, approved=req.approved, confirm=req.confirm, dry_run=req.dry_run
+    )
+
+
+# ── Scheduler ────────────────────────────────────────────────────────────────
+
+class ScheduleCreateRequest(BaseModel):
+    name: str
+    tool: str
+    schedule: dict[str, Any]
+    arguments: dict[str, Any] = {}
+    approved: bool = False
+
+
+class ScheduleEnabledRequest(BaseModel):
+    enabled: bool = True
+    approved: bool = False
+
+
+async def _scheduler_tool(name: str):
+    tool = await _get_plugin_tool(name)
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Scheduler plugin not available")
+    return tool
+
+
+@router.get("/api/schedules")
+async def schedules_list():
+    """List scheduled jobs."""
+    return await (await _scheduler_tool("schedules.list")).handler()
+
+
+@router.post("/api/schedules")
+async def schedules_create(req: ScheduleCreateRequest):
+    """Create a job targeting a safe/caution tool (enabled + approval)."""
+    return await (await _scheduler_tool("schedules.create")).handler(
+        name=req.name, tool=req.tool, schedule=req.schedule, arguments=req.arguments, approved=req.approved
+    )
+
+
+@router.get("/api/schedules/{job_id}")
+async def schedules_get(job_id: str):
+    """Get one scheduled job."""
+    return await (await _scheduler_tool("schedules.get")).handler(job_id=job_id)
+
+
+@router.delete("/api/schedules/{job_id}")
+async def schedules_delete(job_id: str, approved: bool = Query(False)):
+    """Delete a job (enabled + approval)."""
+    return await (await _scheduler_tool("schedules.delete")).handler(job_id=job_id, approved=approved)
+
+
+@router.post("/api/schedules/{job_id}/run")
+async def schedules_run(job_id: str, req: ApprovalRequest):
+    """Run a job immediately (enabled + approval)."""
+    return await (await _scheduler_tool("schedules.run_now")).handler(job_id=job_id, approved=req.approved)
+
+
+@router.post("/api/schedules/{job_id}/enabled")
+async def schedules_set_enabled(job_id: str, req: ScheduleEnabledRequest):
+    """Enable/disable a job (enabled + approval)."""
+    return await (await _scheduler_tool("schedules.set_enabled")).handler(
+        job_id=job_id, enabled=req.enabled, approved=req.approved
+    )
+
+
 # ── WebSocket ────────────────────────────────────────────────────────────────
 
 @router.websocket("/api/ws/{session_id}")

@@ -174,6 +174,144 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_system(args: argparse.Namespace) -> int:
+    from jarvis_one.platform import system_ops
+
+    topic = args.topic
+    try:
+        if topic == "info":
+            payload = system_ops.get_system_info()
+        elif topic == "processes":
+            payload = system_ops.list_processes(limit=args.limit, name=args.name or None)
+        elif topic == "apps":
+            payload = (
+                system_ops.running_windows(limit=args.limit)
+                if args.running
+                else system_ops.installed_apps(limit=args.limit)
+            )
+        elif topic == "disks":
+            payload = system_ops.list_disks()
+        elif topic == "network":
+            payload = system_ops.network_info()
+        elif topic == "user":
+            payload = system_ops.user_info()
+        else:  # pragma: no cover - argparse restricts choices
+            payload = {"available": False, "reason": f"unknown topic {topic!r}"}
+    except Exception as exc:  # noqa: BLE001
+        print(f"system {topic} failed: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2, default=str))
+    elif topic == "info":
+        print(f"JARVIS ONE {__version__} — system info")
+        print(f"  OS       : {payload.get('os')} {payload.get('os_release')} ({payload.get('arch')})")
+        print(f"  Python   : {payload.get('python')}  executable: {payload.get('executable')}")
+        print(f"  Host     : {payload.get('hostname')}  user: {payload.get('username')}")
+        cpu = payload.get("cpu") or {}
+        print(f"  CPU      : {cpu.get('logical')} logical cores, {cpu.get('percent')}% busy")
+        mem = payload.get("memory") or {}
+        if mem:
+            print(f"  Memory   : {mem.get('percent')}% used of {mem.get('total', 0) // (1024 ** 3)} GiB")
+        disk = payload.get("disk") or {}
+        if disk:
+            print(f"  Disk {disk.get('path')}: {disk.get('percent')}% used, {disk.get('free', 0) // (1024 ** 3)} GiB free")
+        if payload.get("uptime_seconds") is not None:
+            print(f"  Uptime   : {payload['uptime_seconds'] // 3600}h {(payload['uptime_seconds'] % 3600) // 60}m")
+        battery = payload.get("battery")
+        if battery:
+            print(f"  Battery  : {battery['percent']}% ({'plugged' if battery['plugged'] else 'on battery'})")
+    elif topic == "processes":
+        for proc in payload.get("processes", []):
+            print(
+                f"  {proc['pid']:>7}  {proc['memory_percent']:.1f}% mem  "
+                f"{str(proc['name'])[:40]:40} {proc.get('username') or ''}"
+            )
+        if not payload.get("available"):
+            print(f"  unavailable: {payload.get('reason')}")
+    elif topic == "apps":
+        key = "windows" if args.running else "apps"
+        for item in payload.get(key, []):
+            label = item.get("title") or item.get("name") or ""
+            print(f"  {label}  {item.get('publisher') or item.get('pid') or ''}")
+        if not payload.get("available"):
+            print(f"  unavailable: {payload.get('reason')}")
+    elif topic == "disks":
+        for disk in payload.get("disks", []):
+            print(
+                f"  {disk['mountpoint']:24} {disk.get('fstype') or '':10} "
+                f"{disk.get('percent')}% used, {disk.get('free', 0) // (1024 ** 3)} GiB free"
+            )
+        if not payload.get("available"):
+            print(f"  unavailable: {payload.get('reason')}")
+    elif topic == "network":
+        print(f"  host: {payload.get('hostname')} ({payload.get('host_address')})")
+        for iface, addrs in (payload.get("interfaces") or {}).items():
+            ips = ", ".join(a["address"] for a in addrs)
+            print(f"  {iface}: {ips}")
+    elif topic == "user":
+        print(f"  user: {payload.get('username')} uid={payload.get('uid')} gid={payload.get('gid')}")
+        print(f"  home: {payload.get('home')} shell: {payload.get('shell')}")
+        print(f"  cwd : {payload.get('cwd')} locale: {payload.get('locale')} tz: {payload.get('timezone')}")
+    return 0 if payload.get("available", True) else 1
+
+
+def _cmd_service(args: argparse.Namespace) -> int:
+    from jarvis_one.platform import system_ops
+
+    if args.action == "status":
+        status = system_ops.service_status()
+        if args.json:
+            print(json.dumps(status, indent=2, default=str))
+        else:
+            print(f"JARVIS ONE {__version__} — background service")
+            print(f"  mechanism: {status.get('mechanism')}")
+            print(f"  installed: {'yes' if status.get('installed') else 'no'}")
+            if status.get("path"):
+                print(f"  path     : {status['path']}")
+            if status.get("task_name"):
+                print(f"  task     : {status['task_name']}")
+            if status.get("reason"):
+                print(f"  note     : {status['reason']}")
+        return 0 if status.get("available") else 1
+
+    plan = system_ops.service_plan(action="install" if args.action == "install" else "uninstall")
+    if not plan.get("available"):
+        print(f"service {args.action} unavailable: {plan.get('reason')}", file=sys.stderr)
+        return 1
+    if not args.execute:
+        print(f"dry run — service {args.action} plan ({plan['mechanism']}):")
+        print(f"  command: {' '.join(plan['command'])}")
+        for spec in plan.get("files", []):
+            verb = "remove" if spec.get("remove") else "write"
+            print(f"  {verb} file: {spec['path']}")
+            if spec.get("content"):
+                for line in spec["content"].splitlines()[:12]:
+                    print(f"    | {line}")
+        for argv in plan.get("commands", []):
+            print(f"  run: {' '.join(argv)}")
+        print("Re-run with --execute to apply.")
+        return 0
+
+    result = system_ops.service_apply(plan)
+    if args.json:
+        print(json.dumps(result, indent=2, default=str))
+    else:
+        print(f"service {args.action}: {'ok' if result['ok'] else 'FAILED'} ({plan['mechanism']})")
+        for entry in result.get("results", []):
+            if "fallback" in entry:
+                fb = entry.get("result") or {}
+                print(f"  fallback autostart: installed={fb.get('installed')} {fb.get('reason') or ''}")
+            elif "argv" in entry:
+                line = f"  {' '.join(entry['argv'])} -> rc={entry.get('returncode', entry.get('error'))}"
+                if entry.get("stderr"):
+                    line += f" ({entry['stderr'].strip()[:120]})"
+                print(line)
+            else:
+                print(f"  {entry}")
+    return 0 if result.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="jarvis",
@@ -214,6 +352,24 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--dry-run", action="store_true")
     restore.add_argument("--yes", action="store_true", help="skip confirmation")
     restore.set_defaults(func=_cmd_restore)
+
+    system = subparsers.add_parser("system", help="OS-level information (read-only)")
+    system.add_argument(
+        "topic",
+        choices=["info", "processes", "apps", "disks", "network", "user"],
+        help="which system view to print",
+    )
+    system.add_argument("--limit", type=int, default=50, help="max rows (processes/apps)")
+    system.add_argument("--name", help="filter processes by name substring")
+    system.add_argument("--running", action="store_true", help="for apps: running windows instead of installed")
+    system.add_argument("--json", action="store_true", help="machine-readable output")
+    system.set_defaults(func=_cmd_system)
+
+    service = subparsers.add_parser("service", help="install/uninstall the per-user background gateway service")
+    service.add_argument("action", choices=["status", "install", "uninstall"])
+    service.add_argument("--execute", action="store_true", help="apply the plan (default is a dry run)")
+    service.add_argument("--json", action="store_true", help="machine-readable output for status/apply")
+    service.set_defaults(func=_cmd_service)
 
     return parser
 

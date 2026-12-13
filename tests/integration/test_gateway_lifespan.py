@@ -91,3 +91,66 @@ def test_deep_research_is_disabled_by_default(client):
     )
     assert run.status_code == 200
     assert run.json()["decision"] == "disabled"
+
+
+def test_system_info_and_processes(client):
+    info = client.get("/api/system/info")
+    assert info.status_code == 200
+    payload = info.json()
+    assert payload["available"] is True
+    assert payload["os"]
+
+    processes = client.get("/api/system/processes?limit=3")
+    assert processes.status_code == 200
+    body = processes.json()
+    assert body["available"] is True
+    assert len(body["processes"]) <= 3
+
+    user = client.get("/api/system/user")
+    assert user.status_code == 200
+    assert user.json()["username"]
+
+
+def test_system_actions_are_gated_by_default(client):
+    clipboard = client.post("/api/system/clipboard/read", json={"approved": True})
+    assert clipboard.status_code == 200
+    assert clipboard.json()["allowed"] is False
+    assert clipboard.json()["decision"] == "disabled"
+
+    shell = client.post(
+        "/api/system/shell",
+        json={"argv": ["echo", "hi"], "approved": True},
+    )
+    assert shell.status_code == 200
+    assert shell.json()["decision"] == "disabled"
+
+
+def test_power_dry_run_returns_a_plan(client):
+    response = client.post(
+        "/api/system/power",
+        json={"action": "sleep", "dry_run": True},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["decision"] == "dry_run"
+    assert payload["argv"]
+
+
+def test_schedules_list_and_create_gate(client):
+    listing = client.get("/api/schedules")
+    assert listing.status_code == 200
+    payload = listing.json()
+    assert payload["enabled"] is False
+    assert isinstance(payload["jobs"], list)
+
+    created = client.post(
+        "/api/schedules",
+        json={
+            "name": "probe",
+            "tool": "system.info",
+            "schedule": {"kind": "interval", "seconds": 3600},
+            "approved": True,
+        },
+    )
+    assert created.status_code == 200
+    assert created.json()["decision"] == "disabled"
