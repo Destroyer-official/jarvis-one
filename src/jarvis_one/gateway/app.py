@@ -69,6 +69,10 @@ async def lifespan(app: FastAPI):
         await manager.broadcast("__system__", {"type": "shutdown"})
     except Exception:  # noqa: BLE001
         pass
+    try:
+        await plugin_registry.teardown_all()
+    except Exception:  # noqa: BLE001
+        logger.exception("Plugin teardown failed during shutdown")
     logger.info("Gateway stopped.")
 
 

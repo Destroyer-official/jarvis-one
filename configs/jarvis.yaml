@@ -50,14 +50,22 @@ gateway:
 voice:
   enabled: false
   wake_word: jarvis
+  wake_words: [jarvis, computer]
+  wake_sensitivity: 0.8
+  wake_word_auto_download: false   # opt-in download of OpenWakeWord models
   tts_provider: kokoro    # kokoro | spark
   stt_provider: whisper
   microphone_enabled: false
 
 vision:
   enabled: false
-  camera_index: 0
   model: yolov8n
+  device: cpu             # cpu | cuda | auto
+  camera_index: 0
+  confidence_threshold: 0.25
+  iou_threshold: 0.45
+  auto_download: false    # keep offline-first; place weights in models/vision
+  max_detections: 300
 
 plugins:
   config: configs/plugins.yaml

@@ -1,7 +1,7 @@
 # JARVIS ONE — Master Plan for Unifying All AI Projects
 
-**Status:** Draft v1.0
-**Progress:** **Phase 0 complete** (2026-12-12) → see [`docs/PHASE0_REPORT.md`](docs/PHASE0_REPORT.md). Next: Phase 1.
+**Status:** Draft v1.1
+**Progress:** **Phases 0–4 complete** (2026-12-13). **Phase 5 (Vision) complete** — `vision_yolo` plugin with `vision.detect` / `vision.describe` / `vision.capture` / `vision.status` / `vision.classes`, gateway routes, event emission and 18 new unit tests. Next: Phase 6 (Research + AVIS).
 **Date:** 2026-12-12
 **Goal:** Turn the 8 independent projects in `D:\code\Side_projects\ai` into **one installable, one-command, one-UI product** that shares one brain, one memory, one model layer, and one plugin system.
 

@@ -26,6 +26,7 @@ class PluginRegistry:
         self._plugins: dict[str, JarvisPlugin] = {}
         self._tools: dict[str, ToolSpec] = {}
         self._failures: dict[str, str] = {}
+        self._setup_done: set[str] = set()
 
     # ── registration ────────────────────────────────────────────────────────
     def register(self, plugin: JarvisPlugin) -> None:
@@ -65,23 +66,70 @@ class PluginRegistry:
         return discovered
 
     # ── lifecycle ───────────────────────────────────────────────────────────
-    async def setup_all(self) -> None:
-        for plugin in list(self._plugins.values()):
+    async def ensure_setup(self) -> None:
+        """Set up any plugins that have not been initialised yet.
+
+        Calling this repeatedly is cheap: successful plugins are bookmarked and
+        failures are not retried until the registry is rebuilt. Heavy model
+        downloads in `setup()` therefore stay on the first-use path instead of
+        blocking gateway startup.
+        """
+        for name, plugin in list(self._plugins.items()):
+            if name in self._setup_done or name in self._failures:
+                continue
             try:
                 await plugin.setup(self.context)
             except Exception as exc:  # noqa: BLE001 - one plugin must not kill the kernel
-                self._failures[plugin.name] = f"setup: {exc}"
-                logger.exception("Plugin setup failed: %s", plugin.name)
-
-        for plugin in list(self._plugins.values()):
-            if plugin.name in self._failures:
+                self._failures[name] = f"setup: {exc}"
+                logger.exception("Plugin setup failed: %s", name)
                 continue
+
+            registered = True
             for spec in plugin.tools():
                 if spec.name in self._tools:
-                    self._failures[plugin.name] = f"duplicate tool: {spec.name}"
-                    logger.error("Duplicate tool %s from %s", spec.name, plugin.name)
+                    self._failures[name] = f"duplicate tool: {spec.name}"
+                    logger.error("Duplicate tool %s from %s", spec.name, name)
+                    registered = False
                     break
                 self._tools[spec.name] = spec
+            if registered:
+                self._setup_done.add(name)
+
+    async def setup_all(self) -> None:
+        await self.ensure_setup()
+
+    async def ensure_tool(self, tool_name: str) -> ToolSpec | None:
+        """Set up only the plugin that owns `tool_name`, then return the tool.
+
+        This keeps first-use latency scoped: asking for `vision.detect` must
+        not trigger a Whisper model download just because every plugin is
+        registered in the same process.
+        """
+        if tool_name in self._tools:
+            return self._tools[tool_name]
+
+        for name, plugin in list(self._plugins.items()):
+            if name in self._failures:
+                continue
+            try:
+                specs = list(plugin.tools())
+            except Exception:  # noqa: BLE001
+                continue
+            if not any(spec.name == tool_name for spec in specs):
+                continue
+            if name not in self._setup_done:
+                try:
+                    await plugin.setup(self.context)
+                except Exception as exc:  # noqa: BLE001
+                    self._failures[name] = f"setup: {exc}"
+                    logger.exception("Plugin setup failed: %s", name)
+                    return None
+                self._setup_done.add(name)
+            for spec in specs:
+                if spec.name not in self._tools:
+                    self._tools[spec.name] = spec
+            return self._tools.get(tool_name)
+        return None
 
     async def teardown_all(self) -> None:
         for plugin in reversed(list(self._plugins.values())):
@@ -89,6 +137,7 @@ class PluginRegistry:
                 await plugin.teardown()
             except Exception:  # noqa: BLE001
                 logger.exception("Plugin teardown failed: %s", plugin.name)
+        self._setup_done.clear()
 
     # ── introspection ───────────────────────────────────────────────────────
     @property
@@ -110,6 +159,7 @@ class PluginRegistry:
                 "version": plugin.version,
                 "capabilities": list(plugin.capabilities),
                 "tools": len(list(plugin.tools())),
+                "setup": plugin.name in self._setup_done,
                 "ok": plugin.name not in self._failures,
                 "error": self._failures.get(plugin.name),
             }

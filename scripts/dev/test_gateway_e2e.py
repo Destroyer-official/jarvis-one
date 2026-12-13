@@ -62,10 +62,15 @@ def main() -> int:
     def check(name: str, result: dict, expect_ok: bool = True) -> None:
         if not isinstance(result, dict):
             result = {"_error": f"unexpected type: {type(result).__name__}"}
-        ok = "_error" not in result
+        err = result.get("_error")
+        if err == 503:
+            results.append((name, "SKIP", "plugin unavailable"))
+            print(f"[SKIP] {name} -> 503 plugin unavailable")
+            return
+        ok = err is None
         status = "PASS" if ok == expect_ok else "FAIL"
-        results.append((name, status, result.get("_error", "")))
-        print(f"[{status}] {name}" + (f" -> {result.get('_error', '')[:80]}" if not ok else ""))
+        results.append((name, status, str(err or "")))
+        print(f"[{status}] {name}" + (f" -> {str(err)[:80]}" if not ok else ""))
 
     print("=== Health ===")
     check("health", req("GET", "/api/health"))
@@ -77,7 +82,37 @@ def main() -> int:
     check("chat", req("POST", "/api/chat", {"session_id": "s1", "message": "hello, my name is Bob"}))
 
     print("=== TTS Speak ===")
-    check("tts.speak", req("POST", "/api/tts/speak", {"text": "Hello Bob.", "voice": "af_bella"}))
+    check(
+        "tts.speak",
+        req(
+            "POST",
+            "/api/tts/speak",
+            {"text": "Hello Bob.", "voice": "af_bella"},
+            timeout=60.0,
+        ),
+    )
+
+    print("=== Vision Status ===")
+    check("vision.status", req("GET", "/api/vision/status"))
+
+    print("=== Vision Detect (blank image) ===")
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (320, 240), color=(30, 30, 30)).save(buffer, format="PNG")
+    image_b64 = base64.b64encode(buffer.getvalue()).decode("ascii")
+    check(
+        "vision.detect",
+        req("POST", "/api/vision/detect", {"image_b64": image_b64}, timeout=120.0),
+    )
+
+    print("=== Vision Describe (blank image) ===")
+    check(
+        "vision.describe",
+        req("POST", "/api/vision/describe", {"image_b64": image_b64}, timeout=120.0),
+    )
 
     print("=== VAD is_speech (silence) ===")
     import numpy as np

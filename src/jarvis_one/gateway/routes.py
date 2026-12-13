@@ -15,35 +15,25 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Qu
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from jarvis_one.gateway.state import get_memory, get_events, get_integration, manager
+from jarvis_one.gateway.state import (
+    get_memory,
+    get_events,
+    get_integration,
+    get_plugin_registry,
+    manager,
+)
 
 logger = logging.getLogger("jarvis_one.gateway.routes")
 
 router = APIRouter()
 
 
-def _get_plugin_tool(tool_name: str):
-    """Look up a plugin tool spec by name (sets up plugin lazily on first use)."""
+async def _get_plugin_tool(tool_name: str):
+    """Return a plugin tool, setting up only its owning plugin on first use."""
     reg = get_plugin_registry()
     if reg is None:
         return None
-    # Set up plugins that haven't been set up yet
-    for name, plugin in reg.plugins.items():
-        if name not in reg.failures and not hasattr(plugin, "_setup_done"):
-            try:
-                import asyncio
-
-                loop = asyncio.get_event_loop()
-                loop.run_until_complete(plugin.setup(reg.context))
-                plugin._setup_done = True
-                # Register tools after setup
-                for spec in plugin.tools():
-                    if spec.name not in reg._tools:
-                        reg._tools[spec.name] = spec
-            except Exception as exc:  # noqa: BLE001
-                reg.failures[name] = f"setup: {exc}"
-                logger.warning("Plugin setup failed: %s: %s", name, exc)
-    return reg.tools.get(tool_name)
+    return await reg.ensure_tool(tool_name)
 
 
 # ── models defined locally to avoid circular imports ─────────────────────────
@@ -87,6 +77,8 @@ class PluginStatus(BaseModel):
     version: str
     capabilities: list[str]
     tools: int
+    setup: bool | None = None
+    kind: str = "module"
     ok: bool
     error: str | None = None
 
@@ -110,6 +102,20 @@ class WakeWordStartRequest(BaseModel):
 
 class VADIsSpeechRequest(BaseModel):
     audio_b64: str
+
+
+# ── Vision models ────────────────────────────────────────────────────────────
+
+class VisionDetectRequest(BaseModel):
+    image_b64: str
+    confidence: Optional[float] = None
+    iou: Optional[float] = None
+
+
+class VisionCaptureRequest(BaseModel):
+    camera_index: Optional[int] = None
+    confidence: Optional[float] = None
+    iou: Optional[float] = None
 
 
 # ── REST endpoints ───────────────────────────────────────────────────────────
@@ -152,9 +158,14 @@ async def plugins():
             version="0.1.0",
             capabilities=[],
             tools=0,
+            kind="module",
             ok=mod is not None,
             error=None if mod is not None else "archived",
         ))
+    reg = get_plugin_registry()
+    if reg is not None:
+        for entry in reg.status():
+            out.append(PluginStatus(kind="plugin", **entry))
     return out
 
 
@@ -284,7 +295,7 @@ async def memory_profile(session_id: str = Query("default_user")):
 @router.post("/api/tts/speak")
 async def tts_speak(req: TTSSpeakRequest):
     """Synthesize text to speech using the Kokoro TTS plugin."""
-    tool = _get_plugin_tool("tts.speak")
+    tool = await _get_plugin_tool("tts.speak")
     if tool is None:
         raise HTTPException(status_code=503, detail="TTS plugin not available")
     result = await tool.handler(text=req.text, voice=req.voice)
@@ -294,7 +305,7 @@ async def tts_speak(req: TTSSpeakRequest):
 @router.post("/api/tts/stop")
 async def tts_stop():
     """Stop any ongoing TTS playback."""
-    tool = _get_plugin_tool("tts.stop")
+    tool = await _get_plugin_tool("tts.stop")
     if tool is None:
         raise HTTPException(status_code=503, detail="TTS plugin not available")
     return await tool.handler()
@@ -303,7 +314,7 @@ async def tts_stop():
 @router.post("/api/stt/transcribe")
 async def stt_transcribe(req: STTTranscribeRequest):
     """Transcribe base64-encoded audio to text using Whisper."""
-    tool = _get_plugin_tool("stt.transcribe")
+    tool = await _get_plugin_tool("stt.transcribe")
     if tool is None:
         raise HTTPException(status_code=503, detail="STT plugin not available")
     return await tool.handler(audio_b64=req.audio_b64, language=req.language)
@@ -312,7 +323,7 @@ async def stt_transcribe(req: STTTranscribeRequest):
 @router.post("/api/wake_word/start")
 async def wake_word_start(req: WakeWordStartRequest):
     """Start wake word detection."""
-    tool = _get_plugin_tool("wake_word.start")
+    tool = await _get_plugin_tool("wake_word.start")
     if tool is None:
         raise HTTPException(status_code=503, detail="Wake word plugin not available")
     kwargs = {}
@@ -326,7 +337,7 @@ async def wake_word_start(req: WakeWordStartRequest):
 @router.post("/api/wake_word/stop")
 async def wake_word_stop():
     """Stop wake word detection."""
-    tool = _get_plugin_tool("wake_word.stop")
+    tool = await _get_plugin_tool("wake_word.stop")
     if tool is None:
         raise HTTPException(status_code=503, detail="Wake word plugin not available")
     return await tool.handler()
@@ -335,7 +346,7 @@ async def wake_word_stop():
 @router.get("/api/wake_word/status")
 async def wake_word_status():
     """Get wake word detection status."""
-    tool = _get_plugin_tool("wake_word.status")
+    tool = await _get_plugin_tool("wake_word.status")
     if tool is None:
         raise HTTPException(status_code=503, detail="Wake word plugin not available")
     return await tool.handler()
@@ -344,10 +355,71 @@ async def wake_word_status():
 @router.post("/api/vad/is_speech")
 async def vad_is_speech(req: VADIsSpeechRequest):
     """Check if audio contains speech using Silero VAD."""
-    tool = _get_plugin_tool("vad.is_speech")
+    tool = await _get_plugin_tool("vad.is_speech")
     if tool is None:
         raise HTTPException(status_code=503, detail="VAD plugin not available")
     return await tool.handler(audio_b64=req.audio_b64)
+
+
+# ── Vision REST endpoints ────────────────────────────────────────────────────
+
+@router.post("/api/vision/detect")
+async def vision_detect(req: VisionDetectRequest):
+    """Detect objects in a base64-encoded image using YOLO."""
+    tool = await _get_plugin_tool("vision.detect")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Vision plugin not available")
+    return await tool.handler(
+        image_b64=req.image_b64,
+        confidence=req.confidence,
+        iou=req.iou,
+    )
+
+
+@router.post("/api/vision/capture")
+async def vision_capture(req: VisionCaptureRequest):
+    """Capture a camera frame and detect objects in it."""
+    tool = await _get_plugin_tool("vision.capture")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Vision plugin not available")
+    kwargs = {}
+    if req.camera_index is not None:
+        kwargs["camera_index"] = req.camera_index
+    if req.confidence is not None:
+        kwargs["confidence"] = req.confidence
+    if req.iou is not None:
+        kwargs["iou"] = req.iou
+    return await tool.handler(**kwargs)
+
+
+@router.post("/api/vision/describe")
+async def vision_describe(req: VisionDetectRequest):
+    """Describe what is visible in an image in plain language."""
+    tool = await _get_plugin_tool("vision.describe")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Vision plugin not available")
+    kwargs = {"image_b64": req.image_b64}
+    if req.confidence is not None:
+        kwargs["confidence"] = req.confidence
+    return await tool.handler(**kwargs)
+
+
+@router.get("/api/vision/status")
+async def vision_status():
+    """Report vision backend, model and device status."""
+    tool = await _get_plugin_tool("vision.status")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Vision plugin not available")
+    return await tool.handler()
+
+
+@router.get("/api/vision/classes")
+async def vision_classes():
+    """List the object classes the detector can recognise."""
+    tool = await _get_plugin_tool("vision.classes")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Vision plugin not available")
+    return await tool.handler()
 
 
 # ── WebSocket ────────────────────────────────────────────────────────────────
