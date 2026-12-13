@@ -176,6 +176,45 @@ class SecurityStatusRequest(BaseModel):
     probe: bool = False
 
 
+# ── Model backend models ─────────────────────────────────────────────────────
+
+class ModelGenerateRequest(BaseModel):
+    prompt: str
+    backend: Optional[str] = None
+    system: Optional[str] = None
+    temperature: float = 0.7
+    max_tokens: int = 512
+
+
+# ── Automation models ────────────────────────────────────────────────────────
+
+class AutomationArmRequest(BaseModel):
+    approved: bool = False
+    max_steps: Optional[int] = None
+
+
+class AutomationScreenshotRequest(BaseModel):
+    region: Optional[list[int]] = None
+    approved: bool = False
+
+
+class AutomationActRequest(BaseModel):
+    action: str
+    parameters: dict[str, Any] = {}
+    approved: bool = False
+
+
+class AutomationPlanStep(BaseModel):
+    action: str
+    parameters: dict[str, Any] = {}
+
+
+class AutomationPlanRequest(BaseModel):
+    steps: list[AutomationPlanStep]
+    approved: bool = False
+    screenshot_each_step: Optional[bool] = None
+
+
 # ── REST endpoints ───────────────────────────────────────────────────────────
 
 @router.get("/api/health")
@@ -614,6 +653,114 @@ async def security_audit(limit: int = Query(50, ge=1, le=1000)):
     if tool is None:
         raise HTTPException(status_code=503, detail="Security plugin not available")
     return await tool.handler(limit=limit)
+
+
+# ── Model backends ───────────────────────────────────────────────────────────
+
+@router.get("/api/models/backends")
+async def models_backends():
+    """List selectable local chat backends and their availability."""
+    tool = await _get_plugin_tool("models.backends")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Model backends plugin not available")
+    return await tool.handler()
+
+
+@router.get("/api/models/status")
+async def models_status():
+    """Report model backends plugin status."""
+    tool = await _get_plugin_tool("models.status")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Model backends plugin not available")
+    return await tool.handler()
+
+
+@router.post("/api/models/generate")
+async def models_generate(req: ModelGenerateRequest):
+    """Generate text with a selected local backend."""
+    tool = await _get_plugin_tool("models.generate")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Model backends plugin not available")
+    return await tool.handler(
+        prompt=req.prompt,
+        backend=req.backend,
+        system=req.system,
+        temperature=req.temperature,
+        max_tokens=req.max_tokens,
+    )
+
+
+# ── Desktop automation ───────────────────────────────────────────────────────
+
+@router.get("/api/automation/status")
+async def automation_status():
+    """Report arm state, step budget and controller availability."""
+    tool = await _get_plugin_tool("automation.status")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Automation plugin not available")
+    return await tool.handler()
+
+
+@router.post("/api/automation/arm")
+async def automation_arm(req: AutomationArmRequest):
+    """Arm desktop control for a bounded session."""
+    tool = await _get_plugin_tool("automation.arm")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Automation plugin not available")
+    return await tool.handler(approved=req.approved, max_steps=req.max_steps)
+
+
+@router.post("/api/automation/disarm")
+async def automation_disarm():
+    """Kill switch for desktop control."""
+    tool = await _get_plugin_tool("automation.disarm")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Automation plugin not available")
+    return await tool.handler()
+
+
+@router.post("/api/automation/screenshot")
+async def automation_screenshot(req: AutomationScreenshotRequest):
+    """Capture the screen or a region."""
+    tool = await _get_plugin_tool("automation.screenshot")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Automation plugin not available")
+    return await tool.handler(region=req.region, approved=req.approved)
+
+
+@router.post("/api/automation/act")
+async def automation_act(req: AutomationActRequest):
+    """Execute one bounded desktop action."""
+    tool = await _get_plugin_tool("automation.act")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Automation plugin not available")
+    return await tool.handler(
+        action=req.action,
+        parameters=req.parameters,
+        approved=req.approved,
+    )
+
+
+@router.post("/api/automation/run_plan")
+async def automation_run_plan(req: AutomationPlanRequest):
+    """Execute a bounded list of desktop actions."""
+    tool = await _get_plugin_tool("automation.run_plan")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Automation plugin not available")
+    return await tool.handler(
+        steps=[step.model_dump() for step in req.steps],
+        approved=req.approved,
+        screenshot_each_step=req.screenshot_each_step,
+    )
+
+
+@router.get("/api/automation/windows")
+async def automation_windows():
+    """List open windows."""
+    tool = await _get_plugin_tool("automation.list_windows")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Automation plugin not available")
+    return await tool.handler()
 
 
 # ── WebSocket ────────────────────────────────────────────────────────────────

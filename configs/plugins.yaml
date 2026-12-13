@@ -47,3 +47,4 @@ plugins:
     enabled: false
     category: models
     safety: safe
+    default: ollama

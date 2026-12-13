@@ -1,7 +1,7 @@
 # JARVIS ONE — Master Plan for Unifying All AI Projects
 
-**Status:** Draft v1.3
-**Progress:** **Phases 0–7 complete** (2026-12-13). Latest: Phase 7 — Burp security plugin with a real MCP SSE client, deny-by-default scope allowlist, active-tool approval gates, redaction and JSONL audit. Next: Phase 8 (Legacy apps + desktop automation).
+**Status:** Draft v1.4
+**Progress:** **Phases 0–8 complete** (2026-12-13). Latest: Phase 8 — selectable chat backends (`models.*`) and bounded desktop automation (`automation.*`) with arm/disarm, hard step limits, screenshots and audit. Next: Phase 9 (hardening, packaging, release).
 **Date:** 2026-12-12
 **Goal:** Turn the 8 independent projects in `D:\code\Side_projects\ai` into **one installable, one-command, one-UI product** that shares one brain, one memory, one model layer, and one plugin system.
 

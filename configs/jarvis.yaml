@@ -82,6 +82,34 @@ security_burp:
   allow_active: false      # passive-only until explicitly turned on
   require_approval: true   # active/write calls need approved=true
 
+model_backends:
+  enabled: false           # enable to expose models.generate
+  default: ollama
+  ollama:
+    host: http://localhost:11434
+    model: qwen2.5:3b
+    timeout: 120
+  legacy:
+    # Offline-only: point path at a local Hugging Face model directory.
+    - name: dialogpt
+      model: microsoft/DialoGPT-small
+      path: models/legacy/dialogpt
+      device: -1
+    - name: phi-1_5
+      model: microsoft/phi-1_5
+      path: models/legacy/phi-1_5
+      device: -1
+
+automation_desktop:
+  enabled: false
+  safe_mode: true          # simulate actions until explicitly disabled
+  require_approval: true   # arm + every action need approved=true
+  max_steps: 20
+  max_plan_steps: 20
+  screenshot_dir: data/screenshots
+  audit_log: data/logs/automation_audit.jsonl
+  screenshot_each_step: true
+
 plugins:
   config: configs/plugins.yaml
 

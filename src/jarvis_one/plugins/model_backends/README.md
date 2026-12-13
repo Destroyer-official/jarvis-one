@@ -1,9 +1,14 @@
 # model_backends
 
-**Purpose:** additional chat/model backends from the legacy apps (DialoGPT,
-Mistral variants, Phi-1.5, FastChat, enhanced assistant).
-**Status:** legacy scripts at `legacy/apps/`; adapters are Phase 8.
-**Interface:** register each backend with the provider registry as a
-`ChatBackend`; lazy-load so a missing model never blocks the kernel.
+**Purpose:** selectable chat/model backends, including the legacy apps
+(DialoGPT, Mistral variants, Phi-1.5, FastChat, enhanced assistant).
+**Status:** implemented in Phase 8. Legacy scripts stay at `legacy/apps/` and
+are never imported; each model is configured as an offline backend.
+**Dependencies:** `httpx` (Ollama); optional `transformers` + `torch` for
+legacy Hugging Face models.
+**Interface:** `models.backends`, `models.generate`, `models.status`.
 
-Local GGUF and Ollama remain the default providers.
+Backends are lazy. Legacy models load from a local directory only
+(`local_files_only=True`); a missing directory is reported as unavailable and
+nothing is downloaded. Ollama is probed with a short timeout and reported
+honestly when offline.

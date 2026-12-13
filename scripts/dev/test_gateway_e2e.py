@@ -180,6 +180,21 @@ def main() -> int:
     print("=== Security Tools (Burp offline, graceful) ===")
     check("security.tools", req("GET", "/api/security/tools"))
 
+    print("=== Model Backends ===")
+    check("models.backends", req("GET", "/api/models/backends"))
+
+    print("=== Automation Status (disabled, graceful) ===")
+    check("automation.status", req("GET", "/api/automation/status"))
+
+    print("=== Automation Arm (disabled) ===")
+    check(
+        "automation.arm_disabled",
+        req("POST", "/api/automation/arm", {"approved": True}),
+    )
+
+    print("=== Automation Windows (disabled) ===")
+    check("automation.windows", req("GET", "/api/automation/windows"))
+
     print("=== VAD is_speech (silence) ===")
     import numpy as np
     silence = np.zeros(16000, dtype=np.float32)
