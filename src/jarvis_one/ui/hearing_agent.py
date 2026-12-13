@@ -29,6 +29,19 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+WHISPER_MODEL_ENV = "JARVIS_WHISPER_MODEL"
+ALLOW_MODEL_DOWNLOAD_ENV = "JARVIS_ALLOW_MODEL_DOWNLOAD"
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _allow_model_download() -> bool:
+    """Model downloads are opt-in; local files are used otherwise."""
+    return os.environ.get(ALLOW_MODEL_DOWNLOAD_ENV, "").strip().lower() in _TRUE
+
+
+def _whisper_model() -> str:
+    return os.environ.get(WHISPER_MODEL_ENV, config.WHISPER_MODEL_SIZE)
+
 
 class HearingAgent:
     """
@@ -87,10 +100,11 @@ class HearingAgent:
             
             logger.info(f"Loading Whisper model on {device}...")
             self.model = WhisperModel(
-                config.WHISPER_MODEL_SIZE,
+                _whisper_model(),
                 device=device,
                 compute_type=compute_type,
-                num_workers=2  # Parallel processing
+                num_workers=2,  # Parallel processing
+                local_files_only=not _allow_model_download(),
             )
             print(f" Ready ({device.upper()}).")
             logger.info(f"Whisper model loaded successfully on {device}")
@@ -100,9 +114,10 @@ class HearingAgent:
             try:
                 print(f" GPU failed, trying CPU...")
                 self.model = WhisperModel(
-                    config.WHISPER_MODEL_SIZE,
+                    _whisper_model(),
                     device="cpu",
-                    compute_type="int8"
+                    compute_type="int8",
+                    local_files_only=not _allow_model_download(),
                 )
                 print(" Ready (CPU).")
                 logger.info("Whisper model loaded on CPU")

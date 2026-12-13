@@ -13,6 +13,7 @@ import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from jarvis_one.platform.memory_api import MemoryAPI
 from jarvis_one.platform.events import EventBus
@@ -39,7 +40,7 @@ async def lifespan(app: FastAPI):
     memory = MemoryAPI(settings)
     events = EventBus()
     models = ModelRouter(settings)
-    integration = FinalSystemIntegration()
+    integration = FinalSystemIntegration(settings)
     status = integration.integrate_all_components()
 
     # Plugin registry: plugins are set up lazily on first use (model downloads
@@ -111,4 +112,7 @@ def main() -> int:
 # ─────────────────────────────────────────────────────────────────────────────
 
 from jarvis_one.gateway import routes  # noqa: E402
+from jarvis_one.gateway.web import WEB_DIR  # noqa: E402
+
 app.include_router(routes.router)
+app.mount("/ui", StaticFiles(directory=WEB_DIR, html=True), name="ui")

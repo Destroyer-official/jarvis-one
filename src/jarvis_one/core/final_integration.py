@@ -14,6 +14,7 @@ import time
 import json
 import logging
 from typing import Dict, List, Any, Optional
+from typing import Mapping
 from dataclasses import dataclass, asdict
 from datetime import datetime
 
@@ -185,6 +186,7 @@ class IntegrationStatus:
     integrated_modules: int = 0
     failed_modules: List[str] = None
     import_failures: Dict[str, str] = None
+    disabled_modules: Dict[str, str] = None
     capabilities_verified: bool = False
     multi_system_ready: bool = False
     self_replication_ready: bool = False
@@ -196,6 +198,8 @@ class IntegrationStatus:
             self.failed_modules = []
         if self.import_failures is None:
             self.import_failures = {}
+        if self.disabled_modules is None:
+            self.disabled_modules = {}
         if not self.timestamp:
             self.timestamp = datetime.now().isoformat()
 
@@ -210,10 +214,25 @@ class FinalSystemIntegration:
     Requirements: All requirements (1-28)
     """
     
-    def __init__(self):
-        """Initialize the final integration manager"""
+    def __init__(self, settings: Optional[Mapping[str, Any]] = None):
+        """Initialize the final integration manager.
+
+        `settings` is optional for backwards compatibility; when omitted the
+        canonical `configs/jarvis.yaml` is loaded lazily. It is used only to
+        decide whether legacy, resource-heavy modules are enabled.
+        """
         self.logger = logging.getLogger(__name__)
         self.status = IntegrationStatus()
+
+        if settings is None:
+            try:
+                from jarvis_one.platform.settings import load_settings
+
+                settings = load_settings()
+            except Exception as exc:  # noqa: BLE001
+                self.logger.warning("Could not load settings for integration: %s", exc)
+                settings = {}
+        self.settings: Mapping[str, Any] = settings or {}
         
         # Core modules
         self.autonomous_core: Optional[AutonomousCore] = None
@@ -298,6 +317,24 @@ class FinalSystemIntegration:
         # predictive_execution, self_deployment, persistence_manager,
     ]
 
+    def _module_skip_reason(self, attr_name: str) -> Optional[str]:
+        """Return why a legacy module is deliberately disabled, if it is.
+
+        `ambient_audio` constructs a Whisper/faster-whisper model and may touch
+        the Hugging Face cache or network. It is legacy-only, superseded by the
+        `stt_whisper` plugin, so it stays off unless voice input is explicitly
+        enabled *and* a microphone is configured.
+        """
+        if attr_name == "ambient_audio":
+            voice = self.settings.get("voice") or {}
+            if not isinstance(voice, Mapping):
+                voice = {}
+            if not voice.get("enabled"):
+                return "voice.enabled is false"
+            if not voice.get("microphone_enabled"):
+                return "voice.microphone_enabled is false"
+        return None
+
     def integrate_all_components(self) -> IntegrationStatus:
         """
         Integrate all autonomous components into a cohesive system.
@@ -331,6 +368,11 @@ class FinalSystemIntegration:
 
             # Initialize available modules
             for attr_name, cls in available:
+                skip_reason = self._module_skip_reason(attr_name)
+                if skip_reason is not None:
+                    self.status.disabled_modules[attr_name] = skip_reason
+                    self.logger.info(f"  {attr_name} disabled: {skip_reason}")
+                    continue
                 self.status.total_modules += 1
                 try:
                     self.logger.info(f"  Initializing {attr_name}...")
@@ -361,6 +403,11 @@ class FinalSystemIntegration:
                 self.logger.warning(f"Failed modules: {', '.join(self.status.failed_modules)}")
             if archived:
                 self.logger.info(f"Archived modules: {', '.join(a[0] for a in archived)}")
+            if self.status.disabled_modules:
+                self.logger.info(
+                    "Disabled modules: "
+                    + ", ".join(f"{name} ({reason})" for name, reason in self.status.disabled_modules.items())
+                )
             self.logger.info("=" * 60)
 
             return self.status
@@ -445,7 +492,9 @@ class FinalSystemIntegration:
             "archived_modules": [
                 spec[0] for spec in self.MODULE_SPECS
                 if getattr(self, spec[0], None) is None
+                and spec[0] not in self.status.disabled_modules
             ],
+            "disabled_modules": dict(self.status.disabled_modules),
             "timestamp": datetime.now().isoformat(),
         }
 

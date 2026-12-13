@@ -113,6 +113,27 @@ context = PluginContext(settings={"echo": {}}, events=EventBus())
 Cover: discovery, declared tools, the disabled gate, missing-dependency
 behaviour, approval denial, input limits, and audit content when applicable.
 
+## Gateway routes
+
+A tool is reachable over REST only when a route calls it. Use the lazy resolver
+so the owning plugin is set up on first request, and return the tool payload
+unchanged so `available: false` and `decision` fields survive to the client:
+
+```python
+@router.post("/api/echo/say")
+async def echo_say(req: EchoRequest):
+    tool = await _get_plugin_tool("echo.say")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Echo plugin not available")
+    return await tool.handler(text=req.text)
+```
+
+Keep approval fields (`approved: bool = False`) in the request model and pass
+them through; never hard-code `approved=True` in a route. If you add a UI
+surface, read the same route rather than duplicating policy in JavaScript.
+`src/jarvis_one/gateway/web/` is the static console: plain files served by the
+gateway with no build step.
+
 ## Reference plugins
 
 | Plugin | Pattern |

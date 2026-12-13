@@ -449,13 +449,50 @@ class DesktopControlModule:
             if self.safe_mode:
                 self.logger.info(f"[SAFE MODE] Would focus window: {window.title}")
                 return True
-            
+
             # Restore if minimized
             if window.is_minimized:
                 win32gui.ShowWindow(window.hwnd, win32con.SW_RESTORE)
-            
-            # Bring to foreground
-            win32gui.SetForegroundWindow(window.hwnd)
+
+            # Windows blocks background processes from stealing focus. Attach to
+            # the foreground/target input queues for the duration of the call.
+            foreground = win32gui.GetForegroundWindow()
+            current_thread = win32api.GetCurrentThreadId()
+            attached: list[int] = []
+            for candidate in (window.hwnd, foreground):
+                if not candidate:
+                    continue
+                thread_id, _ = win32process.GetWindowThreadProcessId(candidate)
+                if thread_id and thread_id != current_thread and thread_id not in attached:
+                    try:
+                        win32process.AttachThreadInput(current_thread, thread_id, True)
+                        attached.append(thread_id)
+                    except Exception:  # noqa: BLE001
+                        pass
+            try:
+                win32gui.BringWindowToTop(window.hwnd)
+                win32gui.SetForegroundWindow(window.hwnd)
+            finally:
+                for thread_id in attached:
+                    try:
+                        win32process.AttachThreadInput(current_thread, thread_id, False)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            if win32gui.GetForegroundWindow() != window.hwnd:
+                # SetForegroundWindow is often denied to background processes.
+                # UI Automation's set_focus works in that case.
+                try:
+                    from pywinauto import Application  # noqa: PLC0415
+
+                    app = Application(backend="uia").connect(handle=window.hwnd)
+                    app.window(handle=window.hwnd).set_focus()
+                except Exception as exc:  # noqa: BLE001
+                    self.logger.debug(f"UI Automation focus failed: {exc}")
+
+            if win32gui.GetForegroundWindow() != window.hwnd:
+                self.logger.warning(f"Focus did not take effect for: {window.title}")
+                return False
             self.logger.info(f"Focused window: {window.title}")
             return True
         except Exception as e:

@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from jarvis_one.gateway.state import (
@@ -23,6 +23,7 @@ from jarvis_one.gateway.state import (
     get_plugin_registry,
     manager,
 )
+from jarvis_one.gateway.web import WEB_DIR
 from jarvis_one.platform.model_router import ModelRouterError
 
 logger = logging.getLogger("jarvis_one.gateway.routes")
@@ -231,6 +232,12 @@ class AutomationPlanRequest(BaseModel):
 
 
 # ── REST endpoints ───────────────────────────────────────────────────────────
+
+@router.get("/", include_in_schema=False)
+async def console():
+    """Serve the kernel web console (static files, no build step)."""
+    return FileResponse(WEB_DIR / "index.html")
+
 
 @router.get("/api/health")
 async def health():

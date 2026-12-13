@@ -1,0 +1,93 @@
+"""Gateway lifespan smoke: real state, lazy plugins, honest chat."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from jarvis_one.gateway.app import app
+
+pytestmark = [pytest.mark.integration, pytest.mark.slow]
+
+
+@pytest.fixture(scope="module")
+def client():
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def test_health_reports_kernel_and_memory(client):
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ok"] is True
+    assert "memory" in payload
+    assert "archival_vector" in payload["memory"]
+
+
+def test_status_reports_modules(client):
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["modules"]["total"] > 0
+    assert isinstance(payload["failed"], list)
+
+
+def test_plugins_include_the_new_deep_research_plugin(client):
+    response = client.get("/api/plugins")
+    assert response.status_code == 200
+    names = {entry["name"] for entry in response.json() if entry["kind"] == "plugin"}
+    assert "research_deep" in names
+    assert "model_backends" in names
+
+
+def test_models_backends_share_the_kernel_router(client):
+    response = client.get("/api/models/backends")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["routing"]["mode"] == "kernel-router"
+    assert payload["routing"]["preference"]
+    assert isinstance(payload["backends"], list)
+
+
+def test_chat_returns_a_body_and_availability(client):
+    response = client.post(
+        "/api/chat",
+        json={"session_id": "lifespan", "message": "say hello"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["session_id"] == "lifespan"
+    assert payload["response"]
+    assert isinstance(payload["available"], bool)
+    if not payload["available"]:
+        assert payload["degraded_reason"]
+
+
+def test_security_status_is_available_and_gated(client):
+    response = client.post("/api/security/status", json={"probe": False})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["require_approval"] is True
+    assert payload["allow_active"] is False
+
+
+def test_automation_status_is_safe_by_default(client):
+    response = client.get("/api/automation/status")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["enabled"] is False
+    assert payload["armed"] is False
+
+
+def test_deep_research_is_disabled_by_default(client):
+    status = client.get("/api/research/deep/status")
+    assert status.status_code == 200
+    assert status.json()["enabled"] is False
+
+    run = client.post(
+        "/api/research/deep",
+        json={"topic": "quantum computing", "approved": True},
+    )
+    assert run.status_code == 200
+    assert run.json()["decision"] == "disabled"

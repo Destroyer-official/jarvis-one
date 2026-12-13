@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JARVIS ONE Console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Ctext x='32' y='42' font-family='monospace' font-size='28' fill='%235eead4' text-anchor='middle'%3EJ1%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/ui/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">J1</span>
+        <div>
+          <h1>JARVIS ONE</h1>
+          <p>local-first control console</p>
+        </div>
+      </div>
+      <div class="chips" id="health-chips">
+        <span class="chip muted">connecting…</span>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="panel models" aria-labelledby="models-title">
+        <div class="panel-head">
+          <h2 id="models-title">Model routing</h2>
+          <button id="refresh-models" class="ghost" type="button">Refresh</button>
+        </div>
+        <label class="field">
+          <span>Backend</span>
+          <select id="backend-select">
+            <option value="">Auto (recommended)</option>
+          </select>
+        </label>
+        <p class="hint" id="routing-hint">Auto tries backends in order and fails over.</p>
+        <ul id="backend-list" class="backend-list">
+          <li class="muted">Loading backends…</li>
+        </ul>
+      </aside>
+
+      <section class="panel chat" aria-labelledby="chat-title">
+        <div class="panel-head">
+          <h2 id="chat-title">Chat</h2>
+          <span class="muted session" id="session-label"></span>
+        </div>
+        <div id="transcript" class="transcript" aria-live="polite">
+          <div class="empty" id="empty-state">
+            <strong>No messages yet.</strong>
+            <span>Ask a question to generate through the selected local backend.</span>
+          </div>
+        </div>
+        <form id="chat-form" class="composer">
+          <textarea id="message" rows="2" required
+            placeholder="Ask JARVIS… (Enter to send, Shift+Enter for a new line)"></textarea>
+          <button id="send" type="submit">Send</button>
+        </form>
+        <p class="hint">
+          With no backend online the kernel returns an explicit degraded answer,
+          and the turn is still stored in memory.
+        </p>
+      </section>
+
+      <aside class="panel runtime" aria-labelledby="runtime-title">
+        <div class="panel-head">
+          <h2 id="runtime-title">Runtime</h2>
+          <button id="refresh-runtime" class="ghost" type="button">Refresh</button>
+        </div>
+        <dl class="runtime">
+          <div><dt>Gateway</dt><dd id="rt-gateway">…</dd></div>
+          <div><dt>Kernel</dt><dd id="rt-kernel">…</dd></div>
+          <div><dt>Plugins</dt><dd id="rt-plugins">…</dd></div>
+          <div><dt>Memory</dt><dd id="rt-memory">…</dd></div>
+          <div><dt>Arming</dt><dd id="rt-automation">…</dd></div>
+          <div><dt>Security</dt><dd id="rt-security">…</dd></div>
+        </dl>
+        <p class="hint">
+          Desktop automation and Burp stay disabled until explicitly enabled and
+          approved in configs. This console never arms them.
+        </p>
+      </aside>
+    </main>
+
+    <footer>
+      <span>Local by default. Cloud is opt-in.</span>
+      <a href="/docs" target="_blank" rel="noreferrer">API docs</a>
+    </footer>
+  </div>
+  <script src="/ui/app.js" defer></script>
+</body>
+</html>

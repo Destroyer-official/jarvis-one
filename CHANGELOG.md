@@ -7,6 +7,34 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Added
 
+- **Built-in web console** at `GET /` (assets under `/ui/*`): plain HTML/CSS/JS
+  served by the gateway, no Node build. It provides a backend picker from
+  `/api/models/backends`, chat through `/api/chat` with backend/model/
+  `available`/`degraded_reason` per turn, and a runtime panel for gateway,
+  kernel, plugins, memory, automation and Burp. It never arms automation or
+  enables Burp. `apps/web` remains the separate AVIS research visualiser.
+- **Gated real acceptance tests.** `scripts/acceptance/test_desktop_real.py`
+  launches its own Notepad window, types a unique marker, reads it back via the
+  clipboard, and closes only that window; it requires
+  `JARVIS_ACCEPT_REAL_INPUT=1` and runs with `safe_mode: false` only in that
+  process. `scripts/acceptance/test_burp_real.py` probes a real Burp MCP SSE
+  endpoint, lists tools, checks scope allow/deny and the approval gate; it
+  requires `JARVIS_BURP_MCP_URL` and skips otherwise.
+- **Coverage measurement** (`scripts/dev/coverage_report.py`): runs the branch
+  coverage suite, prints a grouped summary, and enforces a 55% floor on
+  `platform` + `plugins` + `gateway`. Current: **60.2%** modern layers,
+  **17.5%** overall (legacy modules included, reported honestly).
+- **Local embedding compatibility** (`memory/embedding_compat.py`): the bundled
+  `models/jarvis/memory_embedder` uses custom modelling code written for an
+  older Transformers. Encoding used to fail with
+  `AttributeError: 'NomicBertModel' object has no attribute
+  'get_extended_attention_mask'`, silently disabling archival vectors. The shim
+  restores the standard helper before loading and is used by every
+  SentenceTransformer loader.
+- **Static container validation** (`scripts/dev/validate_containers.py`):
+  checks Dockerfile structure, Compose profiles/ports/volumes/healthchecks,
+  Linux-installable requirements, and runs `docker compose config` when the CLI
+  exists. It explicitly does not claim a built or running image.
 - **Kernel model router** (`platform/model_router.py`): ordered preference,
   automatic failover, per-attempt error reporting, and `chat_silent` for legacy
   synchronous pipelines. Attached to `PluginContext.models` by the gateway.
@@ -22,6 +50,20 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Changed
 
+- **Boot is quiet and local.** The legacy `ambient_audio` module used to
+  construct a Whisper model during kernel boot, which touched the Hugging Face
+  cache and logged an HTTP request even though `voice.enabled` was false. It is
+  now skipped unless `voice.enabled` **and** `voice.microphone_enabled` are
+  true. When it does run, faster-whisper is called with
+  `local_files_only=true` unless `JARVIS_ALLOW_MODEL_DOWNLOAD=1`; set
+  `JARVIS_WHISPER_MODEL` to a local model directory to use a specific one.
+- **Window focus is verified.** `DesktopControlModule.focus_window` now uses
+  `AttachThreadInput`/`BringWindowToTop`, falls back to UI Automation
+  `set_focus()`, and returns `False` if the target did not become foreground.
+  The desktop acceptance test relies on this to refuse typing into another
+  window.
+- The console reads `POST /api/security/status` (the route is a POST) and
+  surfaces offline/degraded state instead of hiding it.
 - `ChatBackendRegistry.from_settings` can omit the kernel adapter
   (`include_kernel=False`), which prevents router self-recursion.
 - `research_papers` and `model_backends` plugin discovery now includes the new
@@ -33,8 +75,16 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- 152 unit/integration tests (27 new), gateway e2e 27/27, smoke 12 plugins /
-  44 routes.
+- **181** unit/integration tests (29 new since the 152-test post-1.0 snapshot),
+  gateway e2e **30/30** (UI route/assets added), `jarvis smoke` green with
+  13/13 modules (legacy ambient audio deliberately skipped) and 12 plugins /
+  44 API routes.
+- Real desktop acceptance **PASS** on Windows (typed and read back a marker in
+  its own Notepad window). Real Burp acceptance **SKIP** because no Burp MCP
+  endpoint is available here; the gated script is ready.
+- Coverage: **60.2%** modern layers, **17.5%** overall.
+- Container assets: static validation **PASS**; images remain unbuilt because
+  Docker Desktop is not installed.
 
 ## [1.0.0] — 2026-12-13
 

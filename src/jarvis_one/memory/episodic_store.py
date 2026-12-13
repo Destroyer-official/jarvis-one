@@ -14,7 +14,7 @@ import time
 import json
 import sqlite3
 
-from sentence_transformers import SentenceTransformer
+from jarvis_one.memory.embedding_compat import load_sentence_transformer
 from typing import List, Dict, Any, Optional
 
 from jarvis_one.platform.paths import MEMORY_EMBEDDER_DIR, REPO_ROOT, local_model_dir
@@ -53,7 +53,7 @@ class EpisodicStore:
             self.embedder = None
         else:
             try:
-                self.embedder = SentenceTransformer(str(model_path))
+                self.embedder = load_sentence_transformer(model_path)
             except Exception as e:
                 print(f"Warning: Could not load local embedder from {model_path}. Error: {e}")
                 self.embedder = None

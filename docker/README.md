@@ -55,3 +55,15 @@ Docker Desktop is not installed on the development machine, so the image and
 Compose file were not built or run here. They are written against the same
 `requirements/*.txt` files that the native environment uses, but treat the
 first `docker compose build` as a validation step.
+
+A static checker is available for the parts that do not need an engine:
+
+```powershell
+artifacts\venv\Scripts\python.exe scripts\dev\validate_containers.py
+```
+
+It validates Dockerfile structure, Compose profiles/ports/volumes/healthchecks,
+non-root user, no baked model weights, no privileged services, and Linux-safe
+requirement markers. It runs `docker compose config` when Docker is present and
+explicitly notes when the CLI is missing. Passing it does **not** prove the
+images build or start.

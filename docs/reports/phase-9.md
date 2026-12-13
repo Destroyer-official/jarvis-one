@@ -6,6 +6,8 @@
   documentation, release validation
 - **Tests:** full suite **125 passed** (16 new), gateway e2e **24/24**,
   `jarvis smoke` green
+- **Post-1.0 follow-ups:** §9 (router + deep research) and §10 (console,
+  acceptance tests, coverage, container validation)
 
 ---
 
@@ -122,12 +124,22 @@ Added or rewrote:
    C++ toolchain and is intentionally excluded from core.
 8. **Docker images are unbuilt** (see section 4).
 
+Status after the post-1.0 follow-ups: item 1 is closed by §10.2 (real
+acceptance pass); item 2 has a gated script (§10.3) but no live Burp run;
+item 3 is closed by §10.1; item 5 is closed by §9; item 6 is closed by §10.4;
+item 8 is statically validated only (§10.5). Items 4 and 7 stand.
+
 ## 8. Post-1.0 backlog
 
 1. Add the UI backend picker and automation controls.
 2. Validate the Compose profiles on a machine with Docker Desktop.
 3. Add real Burp and real keypress acceptance tests behind explicit opt-in.
 4. Measure coverage and raise it where the release target requires.
+
+Status: 1 and 3 are delivered (§10.1, §10.2, §10.3); 4 is delivered and gated
+on the modern layers (§10.4); 2 is statically validated only and still needs a
+Docker host (§10.5). Automation controls remain API/console-status only; the
+console deliberately does not arm or drive automation.
 
 ## 9. Post-1.0 follow-up (unreleased)
 
@@ -151,3 +163,143 @@ Closed the two highest-value items from the backlog:
 Verification: 152 tests, e2e 27/27, smoke 12 plugins / 44 routes
 (including `/api/research/deep`). Remaining gaps are the UI selector, real
 Burp/desktop acceptance, coverage measurement and unbuilt Docker images.
+
+## 10. Post-1.0 follow-up 2 — console, acceptance, coverage, containers
+
+This closes the remaining feasible backlog. Two items stay environment-gated:
+a real Burp run and an actual Docker build.
+
+### 10.1 Kernel-served web console
+
+`GET /` serves `src/jarvis_one/gateway/web/static/index.html`; `/ui/*` is a
+`StaticFiles` mount. It is plain HTML/CSS/JS with no build step, because `npm`
+is broken on this machine and `apps/web` is the AVIS research visualiser, not a
+chat client.
+
+| Panel | Source |
+|---|---|
+| Backend picker + availability | `GET /api/models/backends` |
+| Chat + per-turn metadata | `POST /api/chat` (`backend`, `model`, `available`, `degraded_reason`) |
+| Gateway/kernel/plugins/memory | `/api/health`, `/api/status`, `/api/plugins` |
+| Automation/Burp status | `/api/automation/status`, `POST /api/security/status` |
+
+The console never calls `arm`, enable or approval routes. `/` sets
+`include_in_schema=False`, so the OpenAPI route count remains 44. The built
+wheel was inspected and contains `gateway/web/static/{index.html,app.js,styles.css}`,
+so the console ships with the package.
+
+Tests: 4 unit checks for `/`, assets, hidden Python source and endpoint usage;
+3 e2e checks for index, JS and CSS.
+
+### 10.2 Real desktop input acceptance
+
+`scripts/acceptance/test_desktop_real.py` is opt-in
+(`JARVIS_ACCEPT_REAL_INPUT=1`) and Windows-only. It:
+
+1. records existing Notepad windows and refuses to touch them;
+2. arms the plugin with an explicit approval and a 10-step cap;
+3. launches Notepad and identifies the **new** window;
+4. focuses it and refuses to type unless it is foreground;
+5. types a unique `JARVIS_ACCEPT_*` marker;
+6. selects all/copies and verifies the clipboard;
+7. undoes the marker, closes only its own window, disarms, and audits.
+
+Result on this machine: **PASS** — typed and read back 22 characters; the
+window was closed and a follow-up enumeration found 0 Notepad windows. No
+process was terminated and no pre-existing window was typed into.
+
+This required a real fix in `skills/desktop_control.py`: Windows denies
+`SetForegroundWindow` to background processes. `focus_window` now attaches the
+target/foreground input queues, calls `BringWindowToTop` + `SetForegroundWindow`,
+falls back to pywinauto UIA `set_focus()`, and returns `False` if the target is
+still not foreground. Previously it returned `True` without verifying.
+
+### 10.3 Real Burp acceptance (gated, skipped here)
+
+`scripts/acceptance/test_burp_real.py` requires `JARVIS_BURP_MCP_URL`. It
+probes the endpoint, lists tools, asserts a lab host is in scope and an
+unlisted host is denied, and asserts an unapproved active call stays blocked.
+No Burp endpoint exists on this machine, so the script printed
+`SKIP: set JARVIS_BURP_MCP_URL ...` and exited 0. This is a skip, not a pass;
+the real Burp integration remains unverified until someone runs it.
+
+### 10.4 Coverage
+
+`coverage[toml]` is installed and `scripts/dev/coverage_report.py` runs:
+`coverage erase` → `coverage run -m pytest -q` → grouped JSON summary. It fails
+if `platform` + `plugins` + `gateway` drop below 55%.
+
+| Group | Branch coverage |
+|---|---:|
+| platform | 67.1% |
+| plugins | 56.3% |
+| gateway | 54.3% |
+| **modern layers** | **60.2%** |
+| overall (`jarvis_one`) | **17.5%** |
+
+The overall number includes `core`, `agents`, `skills`, `ui`, `tools` and
+`safety`, which are largely pre-unification code with thin tests. The report
+does not claim the old ≥80% target; it states the measured numbers and gates
+only the layers this release owns.
+
+### 10.5 Containers
+
+`scripts/dev/validate_containers.py` **PASS** for Dockerfile and Compose. It
+checks the base image, non-root `USER jarvis`, `HEALTHCHECK`, `jarvis up` CMD,
+required `COPY` lines, no whole-context copy, no model baking, Windows-only
+requirements markers, Compose project/services/profiles/ports/volumes, the
+security `host.docker.internal` mapping, no privileged services and no port
+collisions. It runs `docker compose config` when Docker exists.
+
+Docker is still absent, so it printed the skip and the images remain
+**unbuilt/unrun**. Static validation is not a substitute for `compose build`.
+
+### 10.6 Verification
+
+| Check | Result |
+|---|---|
+| Unit + integration suite | **181 passed** (8 new helper tests) |
+| Gateway e2e | **30/30 passed** (3 console checks) |
+| `jarvis smoke` | doctor 0 required failures; 13/13 modules; 12 plugins; 44 API routes |
+| Real desktop acceptance | **PASS** (own Notepad window, marker verified, closed) |
+| Real Burp acceptance | **SKIP** (no endpoint); script ready |
+| Coverage | 60.2% modern / 17.5% overall |
+| Container static validation | **PASS**; images not built |
+| Wheel static assets | console files present in the wheel |
+
+Open items are environmental, not code: run the Burp script against a real
+instance and run `docker compose build` on a machine with Docker Desktop.
+
+### 10.7 Local-first bug found during console validation
+
+Validating the console against a real server exposed two issues that unit tests
+had missed:
+
+1. **Boot touched the network.** `FinalSystemIntegration` eagerly constructed
+   the legacy `ambient_audio` module. `HearingAgent` loaded
+   `Systran/faster-whisper-tiny`, producing an HTTPS request to
+   `huggingface.co` even though `voice.enabled` and
+   `voice.microphone_enabled` were both false. That contradicts the local-first
+   contract.
+2. **Local embeddings failed at runtime.** The bundled
+   `models/jarvis/memory_embedder` custom code called
+   `get_extended_attention_mask`, removed from newer Transformers. Every encode
+   raised `AttributeError`, so conversation archival logged `EmbeddingError`
+   and stored no vectors while health still reported the tier as enabled.
+
+Fixes:
+
+- `FinalSystemIntegration` now accepts settings, loads `configs/jarvis.yaml`
+  when omitted, and skips `ambient_audio` unless voice input is explicitly
+  enabled with a microphone. Skipped modules are reported in
+  `IntegrationStatus.disabled_modules`, not counted as loaded or archived.
+- `HearingAgent` honours `JARVIS_WHISPER_MODEL` and passes
+  `local_files_only=true` unless `JARVIS_ALLOW_MODEL_DOWNLOAD=1`.
+- `memory/embedding_compat.py` installs the standard BERT attention-mask helper
+  on `PreTrainedModel` before loading; `memory_module`, `episodic_store`,
+  `procedural_store` and `platform/rag` all use it.
+
+Verification: `jarvis smoke` boots 13/13 modules with no Hugging Face access;
+direct encode returns a 768-dimension vector; `MemoryAPI.remember`/`recall`
+stores and retrieves semantic entries and `forget` succeeds. New tests cover
+the integration gate and the attention-mask shim.

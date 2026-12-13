@@ -75,6 +75,22 @@ def main() -> int:
     print("=== Health ===")
     check("health", req("GET", "/api/health"))
 
+    print("=== Web Console ===")
+    for name, path, needle in (
+        ("ui.index", "/", "JARVIS ONE Console"),
+        ("ui.app_js", "/ui/app.js", "/api/models/backends"),
+        ("ui.styles", "/ui/styles.css", "--accent"),
+    ):
+        try:
+            with urllib.request.urlopen(f"{BASE}{path}", timeout=10) as response:
+                text = response.read().decode("utf-8")
+            ok = response.status == 200 and needle in text
+        except Exception as exc:  # noqa: BLE001
+            text = str(exc)
+            ok = False
+        results.append((name, "PASS" if ok else "FAIL", ""))
+        print(f"[{'PASS' if ok else 'FAIL'}] {name}" + ("" if ok else f" -> {text[:80]}"))
+
     print("=== Status ===")
     check("status", req("GET", "/api/status"))
 

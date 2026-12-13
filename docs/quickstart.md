@@ -54,7 +54,7 @@ artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main smoke
 ## 4. Run
 
 ```powershell
-# Gateway + API + web UI on http://127.0.0.1:8000
+# Gateway + API + web console on http://127.0.0.1:8000
 artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main up
 
 # Terminal shell (chat, memory commands)
@@ -63,6 +63,13 @@ artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main chat
 # Headless kernel boot / integration report
 artifacts\venv\Scripts\python.exe -m jarvis_one
 ```
+
+Open <http://127.0.0.1:8000/> for the built-in console. It is plain HTML, CSS
+and JavaScript served by the gateway (`/ui/*`), so it needs no Node build. The
+console exposes the backend picker, chat with per-turn availability and
+degraded reasons, and a runtime panel for kernel, plugins, memory, automation
+and Burp status. It never arms automation or enables Burp. `apps/web` is the
+separate AVIS research visualiser, not the JARVIS chat UI.
 
 With an editable install, the same commands are `jarvis doctor`, `jarvis up`,
 `jarvis chat`, `jarvis status`, `jarvis smoke`, `jarvis backup`,
@@ -109,6 +116,7 @@ model directory to get real answers.
 
 | Area | Routes |
 |---|---|
+| Console | `GET /`, `GET /ui/*` |
 | Kernel | `GET /api/health`, `GET /api/status`, `GET /api/plugins` |
 | Chat | `POST /api/chat`, `POST /api/chat/stream` |
 | Memory | `POST /api/memory/remember`, `POST /api/memory/recall`, `GET /api/memory/profile` |
@@ -116,13 +124,13 @@ model directory to get real answers.
 | Vision | `/api/vision/*` |
 | Research | `/api/research/*` |
 | Security | `/api/security/*` |
+| Models | `/api/models/*` |
+| Automation | `/api/automation/*` |
 
 Memory embeddings load only from `models/jarvis/memory_embedder`. If that
 directory is absent, the archival vector tier is disabled and reported as
 `archival_vector: false`; set `memory.allow_model_download: true` to opt in to
 downloading a model from Hugging Face.
-| Models | `/api/models/*` |
-| Automation | `/api/automation/*` |
 
 ## 7. Back up and restore
 
@@ -155,3 +163,42 @@ curl.exe -X POST http://127.0.0.1:8000/api/automation/act `
 `POST /api/automation/disarm` is the kill switch. Every action is audited to
 `data/logs/automation_audit.jsonl`; typed text is recorded as a length, never
 the content.
+
+## 9. Validate the build
+
+```powershell
+# Full unit + integration suite (real gateway lifespan, lazy plugins)
+artifacts\venv\Scripts\python.exe -m pytest -q
+
+# Branch coverage, grouped; fails if platform+plugins+gateway < 55%
+artifacts\venv\Scripts\python.exe scripts\dev\coverage_report.py
+
+# Real-server gateway e2e (starts and stops its own server on port 8099)
+artifacts\venv\Scripts\python.exe scripts\dev\test_gateway_e2e.py
+
+# CLI smoke: doctor, kernel boot, plugin discovery, route table
+artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main smoke
+
+# Static Docker/Compose validation (no engine needed; does not claim a build)
+artifacts\venv\Scripts\python.exe scripts\dev\validate_containers.py
+```
+
+Two acceptance tests need real services and are opt-in. They skip cleanly when
+the prerequisite is absent, and neither is part of the default suite:
+
+```powershell
+# Real Burp MCP: probe, list tools, scope allow/deny, approval gate
+$env:JARVIS_BURP_MCP_URL = "http://127.0.0.1:9876/sse"
+artifacts\venv\Scripts\python.exe scripts\acceptance\test_burp_real.py
+
+# Real desktop input: launches its own Notepad window, types a marker, reads it
+# back through the clipboard, then closes only that window
+$env:JARVIS_ACCEPT_REAL_INPUT = "1"
+artifacts\venv\Scripts\python.exe scripts\acceptance\test_desktop_real.py
+```
+
+The desktop acceptance test is Windows-only, requires `pywin32`/`pyautogui`,
+and refuses to type unless its own newly created window is foreground. Run it
+on an interactive desktop, not over a disconnected session. Docker images are
+still unbuilt until `docker compose build` runs on a machine with Docker
+Desktop; the static validator checks structure only and says so.

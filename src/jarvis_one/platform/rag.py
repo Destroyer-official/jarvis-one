@@ -1,4 +1,4 @@
-from sentence_transformers import SentenceTransformer
+from jarvis_one.memory.embedding_compat import load_sentence_transformer
 import faiss
 import numpy as np
 from jarvis_one.platform.storage import load_config
@@ -18,7 +18,7 @@ def build_embedding_index(conn, embedding_model_name, limit=100):
         texts.append(row[1])
 
     # Load the embedding model
-    model = SentenceTransformer(embedding_model_name)
+    model = load_sentence_transformer(embedding_model_name)
 
     # If there are no texts, create an empty index.
     if len(texts) == 0:

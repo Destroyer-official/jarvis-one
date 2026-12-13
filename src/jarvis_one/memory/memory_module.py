@@ -12,7 +12,7 @@ from dataclasses import dataclass, asdict
 import re
 
 import chromadb
-from sentence_transformers import SentenceTransformer
+from jarvis_one.memory.embedding_compat import load_sentence_transformer
 from jarvis_one.ui.ui_feedback import get_ui_feedback
 
 # Import error handling
@@ -114,9 +114,9 @@ class MemoryModule:
         
         # Load embedding model
         print(" Loading embeddings...", end="", flush=True)
-        self.embedding_model = SentenceTransformer(
+        self.embedding_model = load_sentence_transformer(
             embedding_model_path,
-            trust_remote_code=True
+            trust_remote_code=True,
         )
         
         # Short-term buffer (deque for efficient operations)

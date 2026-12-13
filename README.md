@@ -34,7 +34,7 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 | Area | What works | Default |
 |---|---|---|
 | Kernel | Plugin discovery, lazy per-tool setup, events, safety levels | on |
-| Gateway | FastAPI REST + WebSocket + SSE, OpenAPI docs | on |
+| Gateway | FastAPI REST + WebSocket + SSE, built-in console at `/`, OpenAPI docs | on |
 | Memory | Five-tier memory, 2,035 migrated turns, backup/restore | on |
 | Chat | Kernel router over local Ollama / legacy HF backends; streaming | on (needs a backend) |
 | Voice | Whisper STT, Kokoro TTS, Spark-TTS adapter, wake word, VAD | off |
@@ -64,7 +64,7 @@ uv pip install -r requirements\vision.txt --python artifacts\venv\Scripts\python
 
 ```powershell
 artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main doctor   # environment check
-artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main up       # http://127.0.0.1:8000
+artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main up       # http://127.0.0.1:8000 (API + console)
 artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main chat     # terminal shell
 artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main smoke    # fast acceptance test
 ```
@@ -111,13 +111,23 @@ archive/        frozen heavy assets (git-ignored)
 
 ```powershell
 artifacts\venv\Scripts\python.exe -m pytest tests -q
+artifacts\venv\Scripts\python.exe scripts\dev\coverage_report.py
 artifacts\venv\Scripts\python.exe scripts\dev\test_gateway_e2e.py
+artifacts\venv\Scripts\python.exe scripts\dev\validate_containers.py
 ```
 
 The e2e script starts a real gateway on port 8099 and exercises kernel,
-chat, voice, vision, research, security, models, automation and streaming
-routes. It is the reliable integration check (the in-process TestClient
-fixture does not run the app lifespan).
+chat, console, voice, vision, research, security, models, automation and
+streaming routes. The integration tests also run the real app lifespan through
+`TestClient`; the e2e script additionally proves the packaged server and HTTP
+stack.
+
+Coverage is measured with branch coverage and gated at 55% for
+`platform` + `plugins` + `gateway` (currently 60.2%); the overall 17.5% is
+reported honestly because legacy modules still have thin tests.
+
+Real desktop and Burp acceptance tests are opt-in; see
+[`docs/quickstart.md`](docs/quickstart.md#9-validate-the-build).
 
 ---
 
