@@ -70,3 +70,22 @@ plugins:
     audit_log: data/logs/scheduler_audit.jsonl
     poll_seconds: 5
     max_jobs: 50
+  system_monitor:
+    enabled: false
+    category: system
+    safety: safe
+    poll_seconds: 10
+    history_size: 120
+    notify_on_breach: false
+    thresholds:
+      cpu_percent: 90
+      memory_percent: 90
+      disk_percent: 95
+  system_watcher:
+    enabled: false
+    category: system
+    safety: caution
+    require_approval: true
+    paths: [Documents, Downloads]
+    recursive: false
+    notify_on_event: false

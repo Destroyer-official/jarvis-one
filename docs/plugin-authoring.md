@@ -145,3 +145,5 @@ gateway with no build step.
 | [`vision_yolo`](../src/jarvis_one/plugins/vision_yolo/plugin.py) | Weight discovery, honest `available`, image handling |
 | [`system_os`](../src/jarvis_one/plugins/system_os/plugin.py) | OS-level tools: read-only views plus approval-gated shell/launch/terminate/power/clipboard/autostart with redacted audit |
 | [`system_scheduler`](../src/jarvis_one/plugins/system_scheduler/plugin.py) | Persisted interval/daily/one-shot jobs; refuses dangerous targets; runs tools through the registry runner |
+| [`system_monitor`](../src/jarvis_one/plugins/system_monitor/plugin.py) | Metrics polling loop, bounded history, threshold breaches with cooldown-limited notifications |
+| [`system_watcher`](../src/jarvis_one/plugins/system_watcher/plugin.py) | watchdog folder events into a bounded buffer + event bus, optional debounced notifications |

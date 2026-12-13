@@ -154,3 +154,53 @@ def test_schedules_list_and_create_gate(client):
     )
     assert created.status_code == 200
     assert created.json()["decision"] == "disabled"
+
+
+def test_system_inventory_views(client):
+    search = client.get("/api/system/files/search?folder=documents&query=jarvis")
+    assert search.status_code == 200
+    assert "files" in search.json()
+
+    startup = client.get("/api/system/startup-items")
+    assert startup.status_code == 200
+    assert isinstance(startup.json()["items"], list)
+
+    logs = client.get("/api/system/logs")
+    assert logs.status_code == 200
+    assert logs.json()["available"] is False  # no file name supplied
+    assert isinstance(logs.json()["files"], list)
+
+    appearance = client.get("/api/system/appearance")
+    assert appearance.status_code == 200
+    assert appearance.json()["mode"] in {"dark", "light", "unknown"}
+
+
+def test_system_file_actions_are_gated_by_default(client):
+    trashed = client.post(
+        "/api/system/files/trash",
+        json={"path": "README.md", "approved": True},
+    )
+    assert trashed.status_code == 200
+    assert trashed.json()["decision"] == "disabled"
+
+
+def test_monitor_and_watcher_status(client):
+    monitor = client.get("/api/system/monitor/status")
+    assert monitor.status_code == 200
+    payload = monitor.json()
+    assert payload["enabled"] is False
+    assert payload["running"] is False
+
+    watcher = client.get("/api/system/watcher/status")
+    assert watcher.status_code == 200
+    body = watcher.json()
+    assert body["running"] is False
+    assert "watchdog_available" in body
+
+
+def test_gguf_backend_is_registered(client):
+    response = client.get("/api/models/backends")
+    assert response.status_code == 200
+    names = {b["name"]: b for b in response.json()["backends"]}
+    assert "gguf-local" in names
+    assert names["gguf-local"]["kind"] == "gguf"

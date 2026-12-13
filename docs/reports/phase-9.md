@@ -379,3 +379,70 @@ Still environmental, unchanged: real Burp run, `docker compose build`, and a
 true elevated Windows Service (per-user logon startup is the documented
 substitute). Local GGUF inference remains excluded from core (needs a C++
 toolchain) and legacy weights remain unbundled — both report honestly.
+
+## 12. Post-1.0 follow-up 4 — files, personalization, inventory, GGUF backend
+
+Extends the OS layer (§11) to day-to-day user-level work. §11 numbers above
+are the prior snapshot.
+
+### 12.1 File operations (`system_ops` + `system_os`)
+
+Copy/move/mkdir/archive-create/archive-list, recursive bounded search, and
+trash via `send2trash`. Everything is confined to the repo or user home;
+copy/move refuse to overwrite unless `overwrite=true`; the repo root and
+home directory itself cannot be trashed; there is deliberately **no**
+permanent-delete tool. Gated handlers audit basenames only.
+
+### 12.2 Personalization
+
+Wallpaper set (Win32 `SystemParametersInfoW` / Finder osascript / gsettings),
+dark/light appearance get/set (a missing `Personalize` key — this machine —
+now reports `mode: unknown, available: true` instead of an error), and
+volume up/down/mute/unmute/set. Windows absolute-set and volume-read are
+reported unavailable (media keys only; reading needs CoreAudio COM) rather
+than faked.
+
+### 12.3 Wider inventory
+
+Startup items across Run keys, XDG autostart and LaunchAgents; services via
+`sc query` / `systemctl` / `launchctl` parsers; local users via win32net /
+`pwd`; Wi-Fi via netsh/nmcli/networksetup; active power scheme via
+powercfg/pmset/sysfs; log tailing confined to `data/logs` by plain file
+name; gated registry reads that skip sensitive-named values; and Windows
+per-user env set/unset with the value never audited.
+
+### 12.4 Monitor and watcher plugins
+
+`system_monitor`: polling loop, bounded history, breach detection with
+per-metric notification cooldown. `system_watcher`: watchdog events into a
+bounded buffer plus `system.file_event` bus events, optional debounced
+notifications, start/stop behind approval. Both disabled by default.
+
+### 12.5 GGUF backend — attempted for real, honestly blocked here
+
+`GGUFChatBackend` (lazy `llama-cpp-python`, `kind: gguf` or `.gguf` suffix
+in `model_backends.legacy`, plus a ready `gguf-local` entry for the on-disk
+Qwen2.5-1.5B) is implemented and fake-loader tested. Installing the runtime
+was attempted three ways on this machine: source build with Strawberry GNU
+gcc fails (`THREAD_POWER_THROTTLING_STATE` is absent from its MinGW
+headers, defines don't help), the `_WIN32_WINNT=0x0A00` retry fails the
+same way, and upstream publishes no plain CPU `win_amd64` wheels (only
+CUDA/Vulkan/HIP/Metal variants). So `gguf-local` currently reports
+`available: false` — with the precise reason (`runtime_installed: false`,
+`model_present: true`) instead of a generic offline message. On a machine
+with MSVC it needs no code change.
+
+### 12.6 Verification
+
+| Check | Result |
+|---|---|
+| Unit + integration suite | **288 passed** (44 new) |
+| Gateway e2e | **44/44 passed** |
+| `jarvis smoke` | 13/13 modules; **16 plugins**; **96 routes** |
+| Real system acceptance | **PASS** — incl. sandbox file ops (mkdir/copy/archive/move/trash), startup/services/users/logs, registry read, env set/unset round-trips, monitor sample, live watcher file event; Wi-Fi and Windows volume-read reported unavailable on this machine |
+| Coverage (fresh) | **63.0% modern / 21.8% overall** |
+
+Remaining environmental items are unchanged: real Burp, Docker build,
+elevated Windows Service, GGUF runtime (toolchain), unbundled legacy
+weights. Everything else in the system/OS/application/user surface is
+implemented, gated, audited and tested.

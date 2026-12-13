@@ -137,7 +137,12 @@ def run_checks() -> list[tuple[str, bool, str, bool]]:
         ("research", ["pypdf", "chromadb"]),
         ("security", ["mcp"]),
         ("automation", ["pyautogui", "mss", "PIL"]),
-        ("system", ["psutil", "win32clipboard" if sys.platform == "win32" else "yaml"]),
+        (
+            "system",
+            ["psutil", "send2trash", "watchdog"]
+            + (["win32clipboard"] if sys.platform == "win32" else []),
+        ),
+        ("models", ["llama_cpp"]),
     ]
     for profile, packages in profiles:
         for package in packages:

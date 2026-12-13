@@ -247,6 +247,27 @@ def main() -> int:
     print("=== Schedules (disabled, graceful) ===")
     check("schedules.list", req("GET", "/api/schedules"))
 
+    print("=== System Files Search (graceful) ===")
+    check("system.files_search", req("GET", "/api/system/files/search?folder=documents&query=jarvis"))
+
+    print("=== System Startup Items ===")
+    check("system.startup_items", req("GET", "/api/system/startup-items"))
+
+    print("=== System Services ===")
+    check("system.services", req("GET", "/api/system/services?limit=3", timeout=30))
+
+    print("=== System Logs (graceful) ===")
+    check("system.logs", req("GET", "/api/system/logs"))
+
+    print("=== System WiFi (graceful) ===")
+    check("system.wifi", req("GET", "/api/system/wifi"))
+
+    print("=== Monitor Status ===")
+    check("monitor.status", req("GET", "/api/system/monitor/status"))
+
+    print("=== Watcher Status ===")
+    check("watcher.status", req("GET", "/api/system/watcher/status"))
+
     print("=== VAD is_speech (silence) ===")
     import numpy as np
     silence = np.zeros(16000, dtype=np.float32)

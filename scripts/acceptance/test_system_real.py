@@ -43,8 +43,10 @@ async def run() -> int:
     from jarvis_one.platform.events import EventBus
     from jarvis_one.platform.plugin import PluginContext
     from jarvis_one.platform.registry import PluginRegistry
+    from jarvis_one.plugins.system_monitor.plugin import SystemMonitorPlugin
     from jarvis_one.plugins.system_os.plugin import SystemOSPlugin
     from jarvis_one.plugins.system_scheduler.plugin import SystemSchedulerPlugin
+    from jarvis_one.plugins.system_watcher.plugin import SystemWatcherPlugin
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="jarvis-system-accept-"))
     settings = {
@@ -151,6 +153,139 @@ async def run() -> int:
             check("schedules.delete", deleted.get("allowed") is True)
         else:
             check("schedules.create", False, str(created.get("reason", "")))
+
+        # ── file operations in a sandbox under artifacts/ ───────────────
+        import shutil
+
+        sandbox = ROOT / "artifacts" / "tmp-system-accept"
+        shutil.rmtree(sandbox, ignore_errors=True)
+        sandbox.mkdir(parents=True)
+        try:
+            folder = sandbox / "bundle"
+            made = await system_plugin._tool_mkdir(path=str(folder), approved=True)
+            check("system.mkdir", made.get("ok") is True)
+            original_file = folder / "note.txt"
+            original_file.write_text("acceptance", encoding="utf-8")
+            copied = await system_plugin._tool_file_copy(
+                src=str(original_file), dst=str(folder / "note-copy.txt"), approved=True
+            )
+            check("system.file_copy", copied.get("ok") is True and (folder / "note-copy.txt").exists())
+            archived = await system_plugin._tool_archive_create(
+                src=str(folder), dst=str(sandbox / "bundle.zip"), approved=True
+            )
+            listed = await system_plugin._tool_archive_list(path=str(sandbox / "bundle.zip"))
+            check(
+                "system.archive_create+list",
+                archived.get("ok") is True and set(listed.get("entries") or []) == {"note.txt", "note-copy.txt"},
+                str(listed.get("reason", "")),
+            )
+            moved = await system_plugin._tool_file_move(
+                src=str(folder / "note-copy.txt"), dst=str(folder / "moved.txt"), approved=True
+            )
+            check("system.file_move", moved.get("ok") is True and (folder / "moved.txt").exists())
+            trashed = await system_plugin._tool_file_trash(path=str(folder / "moved.txt"), approved=True)
+            check("system.file_trash", trashed.get("ok") is True and not (folder / "moved.txt").exists())
+        finally:
+            shutil.rmtree(sandbox, ignore_errors=True)
+
+        # ── wider inventory (read-only) ─────────────────────────────────
+        startup = await system_plugin._tool_startup_items()
+        check("system.startup_items", startup.get("available") is True)
+        print(f"       {startup.get('count')} startup item(s)")
+
+        services = await system_plugin._tool_services(limit=5)
+        check("system.services", services.get("available") is True and services.get("count", 0) > 0,
+              str(services.get("reason", "")))
+
+        users = await system_plugin._tool_users(limit=5)
+        check("system.users", users.get("available") is True and users.get("count", 0) > 0)
+
+        wifi = await system_plugin._tool_wifi()
+        print(f"       wifi: available={wifi.get('available')} ssid={wifi.get('ssid')} ({wifi.get('reason') or wifi.get('source')})")
+
+        scheme = await system_plugin._tool_power_scheme()
+        print(f"       power scheme: available={scheme.get('available')} {scheme.get('name') or scheme.get('percent') or scheme.get('reason')}")
+        check("system.power_scheme", scheme.get("available") is True)
+
+        logs = await system_plugin._tool_logs(name="")
+        if logs.get("files"):
+            tailed = await system_plugin._tool_logs(name=logs["files"][0], lines=3)
+            check("system.logs", tailed.get("available") is True)
+        else:
+            print("NOTE: no log files to tail")
+
+        appearance = await system_plugin._tool_appearance_get()
+        check("system.appearance_get", appearance.get("available") is True)
+        print(f"       appearance mode: {appearance.get('mode')}")
+
+        volume = await system_plugin._tool_volume_get()
+        print(f"       volume: available={volume.get('available')} ({volume.get('percent')}%) {volume.get('reason') or ''}")
+
+        # ── registry read + user env round-trip (Windows) ───────────────
+        if sys.platform == "win32":
+            reg = await system_plugin._tool_registry_read(
+                key_path=r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", approved=True
+            )
+            check("system.registry_read", reg.get("available") is True, str(reg.get("reason", "")))
+            env_name = "JARVIS_ACCEPT_ENV"
+            await system_plugin._tool_env_set(name=env_name, value="accept-marker", approved=True)
+            env_key = await system_plugin._tool_registry_read(key_path=r"HKCU\Environment", approved=True)
+            env_names = {v["name"] for v in env_key.get("values", [])}
+            check("system.env_set", env_name in env_names)
+            await system_plugin._tool_env_set(name=env_name, value="", approved=True)
+            env_after = await system_plugin._tool_registry_read(key_path=r"HKCU\Environment", approved=True)
+            check("system.env_unset", env_name not in {v["name"] for v in env_after.get("values", [])})
+        else:
+            print("NOTE: registry/env sections are Windows-only")
+
+        # ── monitor sampling ────────────────────────────────────────────
+        monitor = SystemMonitorPlugin()
+        await monitor.setup(
+            PluginContext(
+                settings={"system_monitor": {"enabled": False, "poll_seconds": 60}},
+                events=EventBus(),
+            )
+        )
+        sampled = await monitor._tool_sample_now()
+        check("monitor.sample_now", sampled.get("available") is True and "cpu_percent" in (sampled.get("sample") or {}))
+        await monitor.teardown()
+
+        # ── folder watcher on a sandbox dir ─────────────────────────────
+        import shutil as _shutil
+
+        watch_dir = ROOT / "artifacts" / "tmp-watch-accept"
+        _shutil.rmtree(watch_dir, ignore_errors=True)
+        watch_dir.mkdir(parents=True)
+        watcher = SystemWatcherPlugin()
+        watcher_ctx = PluginContext(
+            settings={
+                "system_watcher": {
+                    "enabled": False,
+                    "require_approval": True,
+                    "paths": [str(watch_dir)],
+                    "notify_on_event": False,
+                }
+            },
+            events=EventBus(),
+        )
+        await watcher.setup(watcher_ctx)
+        try:
+            started = await watcher._tool_start(approved=True)
+            check("watcher.start", started.get("ok") is True, str(started.get("reason", "")))
+            (watch_dir / "probe.txt").write_text("x", encoding="utf-8")
+            seen = False
+            for _ in range(24):
+                await asyncio.sleep(0.35)
+                events_now = await watcher._tool_events(limit=10)
+                if any(e.get("name") == "probe.txt" for e in events_now.get("events", [])):
+                    seen = True
+                    break
+            check("watcher.file_event", seen)
+            stopped = await watcher._tool_stop(approved=True)
+            check("watcher.stop", stopped.get("ok") is True)
+        finally:
+            await watcher.teardown()
+            _shutil.rmtree(watch_dir, ignore_errors=True)
 
         # ── desktop notification ────────────────────────────────────────
         notified = await system_plugin._tool_notify(

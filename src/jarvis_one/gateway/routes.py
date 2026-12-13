@@ -1058,6 +1058,172 @@ async def system_power(req: SystemPowerRequest):
     )
 
 
+class SystemFileCopyRequest(BaseModel):
+    src: str
+    dst: str
+    overwrite: bool = False
+    approved: bool = False
+
+
+class SystemPathRequest(BaseModel):
+    path: str
+    approved: bool = False
+
+
+class SystemArchiveCreateRequest(BaseModel):
+    src: str
+    dst: str
+    approved: bool = False
+
+
+class SystemAppearanceRequest(BaseModel):
+    mode: str
+    approved: bool = False
+
+
+class SystemVolumeRequest(BaseModel):
+    action: str
+    level: Optional[int] = None
+    approved: bool = False
+
+
+class SystemRegistryReadRequest(BaseModel):
+    key_path: str
+    approved: bool = False
+
+
+class SystemEnvSetRequest(BaseModel):
+    name: str
+    value: str = ""
+    approved: bool = False
+
+
+@router.get("/api/system/files/search")
+async def system_files_search(folder: str = "home", query: str = "", limit: int = Query(50, ge=1, le=200)):
+    """Recursive bounded search in a user folder."""
+    return await (await _system_tool("system.files_search")).handler(folder=folder, query=query, limit=limit)
+
+
+@router.get("/api/system/startup-items")
+async def system_startup_items():
+    """Login/startup entries across mechanisms."""
+    return await (await _system_tool("system.startup_items")).handler()
+
+
+@router.get("/api/system/services")
+async def system_services(limit: int = Query(200, ge=1, le=1000)):
+    """OS services list (bounded)."""
+    return await (await _system_tool("system.services")).handler(limit=limit)
+
+
+@router.get("/api/system/wifi")
+async def system_wifi():
+    """Current Wi-Fi connection where the OS reports it."""
+    return await (await _system_tool("system.wifi")).handler()
+
+
+@router.get("/api/system/power-scheme")
+async def system_power_scheme():
+    """Active power plan / battery source."""
+    return await (await _system_tool("system.power_scheme")).handler()
+
+
+@router.get("/api/system/users")
+async def system_users(limit: int = Query(200, ge=1, le=1000)):
+    """Local user accounts."""
+    return await (await _system_tool("system.users")).handler(limit=limit)
+
+
+@router.get("/api/system/logs")
+async def system_logs(name: str = "", lines: int = Query(50, ge=1, le=500)):
+    """Tail a JARVIS log file by plain file name."""
+    return await (await _system_tool("system.logs")).handler(name=name, lines=lines)
+
+
+@router.get("/api/system/appearance")
+async def system_appearance_get():
+    """Dark/light appearance mode."""
+    return await (await _system_tool("system.appearance_get")).handler()
+
+
+@router.get("/api/system/volume")
+async def system_volume_get():
+    """Speaker volume/mute where the OS reports it."""
+    return await (await _system_tool("system.volume_get")).handler()
+
+
+@router.get("/api/system/archive")
+async def system_archive_list(path: str = ""):
+    """List entries of a .zip archive inside repo/home."""
+    return await (await _system_tool("system.archive_list")).handler(path=path)
+
+
+@router.post("/api/system/files/copy")
+async def system_file_copy(req: SystemFileCopyRequest):
+    """Copy a file/folder (enabled + approval)."""
+    return await (await _system_tool("system.file_copy")).handler(
+        src=req.src, dst=req.dst, overwrite=req.overwrite, approved=req.approved
+    )
+
+
+@router.post("/api/system/files/move")
+async def system_file_move(req: SystemFileCopyRequest):
+    """Move a file/folder (enabled + approval)."""
+    return await (await _system_tool("system.file_move")).handler(
+        src=req.src, dst=req.dst, overwrite=req.overwrite, approved=req.approved
+    )
+
+
+@router.post("/api/system/files/mkdir")
+async def system_mkdir(req: SystemPathRequest):
+    """Create a directory (enabled + approval)."""
+    return await (await _system_tool("system.mkdir")).handler(path=req.path, approved=req.approved)
+
+
+@router.post("/api/system/files/trash")
+async def system_file_trash(req: SystemPathRequest):
+    """Move a path to the OS trash (enabled + approval)."""
+    return await (await _system_tool("system.file_trash")).handler(path=req.path, approved=req.approved)
+
+
+@router.post("/api/system/archive/create")
+async def system_archive_create(req: SystemArchiveCreateRequest):
+    """Create a .zip from a file/folder (enabled + approval)."""
+    return await (await _system_tool("system.archive_create")).handler(src=req.src, dst=req.dst, approved=req.approved)
+
+
+@router.post("/api/system/wallpaper")
+async def system_wallpaper(req: SystemPathRequest):
+    """Set desktop wallpaper (enabled + approval)."""
+    return await (await _system_tool("system.wallpaper_set")).handler(path=req.path, approved=req.approved)
+
+
+@router.post("/api/system/appearance/set")
+async def system_appearance_set(req: SystemAppearanceRequest):
+    """Set dark/light appearance (enabled + approval)."""
+    return await (await _system_tool("system.appearance_set")).handler(mode=req.mode, approved=req.approved)
+
+
+@router.post("/api/system/volume/set")
+async def system_volume_set(req: SystemVolumeRequest):
+    """Volume up/down/mute/unmute/set (enabled + approval)."""
+    return await (await _system_tool("system.volume_set")).handler(
+        action=req.action, level=req.level, approved=req.approved
+    )
+
+
+@router.post("/api/system/registry/read")
+async def system_registry_read(req: SystemRegistryReadRequest):
+    """Read a Windows registry key (enabled + approval; sensitive names skipped)."""
+    return await (await _system_tool("system.registry_read")).handler(key_path=req.key_path, approved=req.approved)
+
+
+@router.post("/api/system/env/set")
+async def system_env_set(req: SystemEnvSetRequest):
+    """Set/unset a per-user env var on Windows (enabled + approval)."""
+    return await (await _system_tool("system.env_set")).handler(name=req.name, value=req.value, approved=req.approved)
+
+
 # ── Scheduler ────────────────────────────────────────────────────────────────
 
 class ScheduleCreateRequest(BaseModel):
@@ -1118,6 +1284,64 @@ async def schedules_set_enabled(job_id: str, req: ScheduleEnabledRequest):
     return await (await _scheduler_tool("schedules.set_enabled")).handler(
         job_id=job_id, enabled=req.enabled, approved=req.approved
     )
+
+
+# ── System monitor / watcher ─────────────────────────────────────────────────
+
+async def _monitor_tool(name: str):
+    tool = await _get_plugin_tool(name)
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Monitor plugin not available")
+    return tool
+
+
+async def _watcher_tool(name: str):
+    tool = await _get_plugin_tool(name)
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Watcher plugin not available")
+    return tool
+
+
+@router.get("/api/system/monitor/status")
+async def monitor_status():
+    """Monitor state, thresholds and last sample."""
+    return await (await _monitor_tool("monitor.status")).handler()
+
+
+@router.get("/api/system/monitor/history")
+async def monitor_history(limit: int = Query(50, ge=1, le=1000)):
+    """Recent metric samples."""
+    return await (await _monitor_tool("monitor.history")).handler(limit=limit)
+
+
+@router.post("/api/system/monitor/sample")
+async def monitor_sample_now():
+    """Take one metrics sample immediately."""
+    return await (await _monitor_tool("monitor.sample_now")).handler()
+
+
+@router.get("/api/system/watcher/status")
+async def watcher_status():
+    """Watcher state and configured paths."""
+    return await (await _watcher_tool("watcher.status")).handler()
+
+
+@router.get("/api/system/watcher/events")
+async def watcher_events(limit: int = Query(50, ge=1, le=50)):
+    """Recent file events from the watcher buffer."""
+    return await (await _watcher_tool("watcher.events")).handler(limit=limit)
+
+
+@router.post("/api/system/watcher/start")
+async def watcher_start(req: ApprovalRequest):
+    """Start watching configured folders (approval)."""
+    return await (await _watcher_tool("watcher.start")).handler(approved=req.approved)
+
+
+@router.post("/api/system/watcher/stop")
+async def watcher_stop(req: ApprovalRequest):
+    """Stop watching (approval)."""
+    return await (await _watcher_tool("watcher.stop")).handler(approved=req.approved)
 
 
 # ── WebSocket ────────────────────────────────────────────────────────────────

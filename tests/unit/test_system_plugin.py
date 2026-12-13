@@ -261,3 +261,70 @@ def test_audit_lines_are_json(tmp_path):
     record = json.loads(lines[-1])
     assert record["tool"] == "shell"
     assert record["decision"] == "approval_required"
+
+
+def test_file_copy_gated_then_delegates(tmp_path, monkeypatch):
+    captured = {}
+
+    def fake_copy(src, dst, overwrite=False):
+        captured.update({"src": src, "dst": dst, "overwrite": overwrite})
+        return {"available": True, "ok": True}
+
+    monkeypatch.setattr(plugin_module, "copy_path", fake_copy)
+    plugin = _plugin(tmp_path)
+    denied = asyncio.run(plugin._tool_file_copy(src="a.txt", dst="b.txt", approved=False))
+    assert denied["allowed"] is False
+    assert captured == {}
+    allowed = asyncio.run(plugin._tool_file_copy(src="a.txt", dst="b.txt", overwrite=True, approved=True))
+    assert allowed["ok"] is True
+    assert captured == {"src": "a.txt", "dst": "b.txt", "overwrite": True}
+
+
+def test_file_trash_audits_basename_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_module, "trash_path", lambda p: {"available": True, "ok": True})
+    plugin = _plugin(tmp_path)
+    result = asyncio.run(plugin._tool_file_trash(path="C:/Users/tester/Documents/secret-plan.txt", approved=True))
+    assert result["ok"] is True
+    audit_text = (tmp_path / "logs" / "system_audit.jsonl").read_text(encoding="utf-8")
+    assert "secret-plan.txt" in audit_text
+    assert "C:/Users/tester" not in audit_text
+
+
+def test_env_set_never_audits_value(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        plugin_module, "user_env_set", lambda name, value="": {"available": True, "ok": True, "name": name}
+    )
+    plugin = _plugin(tmp_path)
+    result = asyncio.run(plugin._tool_env_set(name="MY_KEY", value="s3cr3t-value", approved=True))
+    assert result["ok"] is True
+    audit_text = (tmp_path / "logs" / "system_audit.jsonl").read_text(encoding="utf-8")
+    assert "MY_KEY" in audit_text
+    assert "s3cr3t-value" not in audit_text
+
+
+def test_registry_read_requires_approval(tmp_path, monkeypatch):
+    called: list[str] = []
+    monkeypatch.setattr(plugin_module, "registry_read", lambda key: called.append(key) or {"available": True, "values": []})
+    plugin = _plugin(tmp_path)
+    denied = asyncio.run(plugin._tool_registry_read(key_path=r"HKCU\Software\Test", approved=False))
+    assert denied["allowed"] is False
+    assert called == []
+
+
+def test_volume_and_appearance_gated(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_module, "set_volume", lambda action, level=None: {"available": True, "ok": True})
+    monkeypatch.setattr(plugin_module, "set_appearance", lambda mode: {"available": True, "ok": True, "mode": mode})
+    plugin = _plugin(tmp_path)
+    assert asyncio.run(plugin._tool_volume_set(action="up", approved=False))["allowed"] is False
+    assert asyncio.run(plugin._tool_volume_set(action="up", approved=True))["ok"] is True
+    assert asyncio.run(plugin._tool_appearance_set(mode="dark", approved=True))["mode"] == "dark"
+
+
+def test_readonly_delegations(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_module, "startup_items", lambda: {"available": True, "items": [{"name": "x"}]})
+    monkeypatch.setattr(plugin_module, "tail_log", lambda name, lines=50: {"available": True, "file": name, "lines": []})
+    monkeypatch.setattr(plugin_module, "wifi_info", lambda: {"available": True, "ssid": "HomeNet"})
+    plugin = _plugin(tmp_path)
+    assert asyncio.run(plugin._tool_startup_items())["items"][0]["name"] == "x"
+    assert asyncio.run(plugin._tool_logs(name="app.log", lines=5))["file"] == "app.log"
+    assert asyncio.run(plugin._tool_wifi())["ssid"] == "HomeNet"

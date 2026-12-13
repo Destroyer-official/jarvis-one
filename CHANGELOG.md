@@ -22,8 +22,8 @@ The project follows a phase-based delivery plan; versions are dated.
   requires `JARVIS_BURP_MCP_URL` and skips otherwise.
 - **Coverage measurement** (`scripts/dev/coverage_report.py`): runs the branch
   coverage suite, prints a grouped summary, and enforces a 55% floor on
-  `platform` + `plugins` + `gateway`. Current: **62.2%** modern layers,
-  **20.0%** overall (legacy modules included, reported honestly).
+  `platform` + `plugins` + `gateway`. Current: **63.0%** modern layers,
+  **21.8%** overall (legacy modules included, reported honestly).
 - **System / OS level** (`platform/system_ops.py`, `plugins/system_os`):
   read-only views (system info, processes, disks, network, user, installed
   and running apps, home-confined file listing, autostart status) work while
@@ -49,6 +49,32 @@ The project follows a phase-based delivery plan; versions are dated.
   `system.info` through the registry, power dry-run, and a desktop toast.
   Service install/uninstall also verified live (schtasks denied for the
   non-elevated token, HKCU fallback engaged, status flipped yes/no).
+- **User-level file operations**: copy/move/mkdir/archive create+list,
+  recursive bounded search, and trash via `send2trash` (reversible — there is
+  deliberately no permanent-delete tool). All confined to the repo or user
+  home, approval-gated, audited by basename only.
+- **Personalization**: wallpaper set (Win32/macOS/gsettings), dark/light
+  appearance get/set (unset Windows key now reports `unknown` instead of an
+  error), and volume up/down/mute/unmute/set (Windows media keys; absolute
+  set and volume-read honestly unavailable there without CoreAudio COM).
+- **Wider OS inventory**: startup items (Run keys / XDG autostart /
+  LaunchAgents), services (`sc query` / `systemctl` / `launchctl` parsers),
+  local users (win32net / `pwd`), Wi-Fi status (netsh/nmcli/networksetup),
+  active power scheme (powercfg/pmset/sysfs), log tailing by plain file
+  name, gated Windows registry reads (sensitive-named values skipped), and
+  per-user environment set/unset via HKCU (value never audited).
+- **Monitor + watcher plugins** (both disabled by default): `system_monitor`
+  polls metrics with threshold-breach notifications (cooldown-limited);
+  `system_watcher` records watchdog file events into a bounded buffer and
+  publishes them on the event bus, with optional debounced notifications.
+- **Local GGUF backend** (`GGUFChatBackend`): lazy `llama-cpp-python` load,
+  wired through `model_backends.legacy` (`kind: gguf` or a `.gguf` path) and
+  a ready-made `gguf-local` entry for the on-disk Qwen2.5-1.5B GGUF. Status
+  distinguishes runtime-missing from model-missing. On this machine the
+  runtime could not be built (Strawberry MinGW headers lack
+  `THREAD_POWER_THROTTLING_STATE`; no CPU wheels are published), so GGUF
+  reports `available: false` with that exact reason — the code path is
+  verified with a fake loader, real inference remains unverified here.
 - **Local embedding compatibility** (`memory/embedding_compat.py`): the bundled
   `models/jarvis/memory_embedder` uses custom modelling code written for an
   older Transformers. Encoding used to fail with
@@ -100,14 +126,17 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **244** unit/integration tests (63 new since the 181-test snapshot),
-  gateway e2e **37/37** (system + scheduler checks added), `jarvis smoke`
-  green with 13/13 modules (legacy ambient audio deliberately skipped),
-  14 plugins and 69 API routes.
+- **288** unit/integration tests (44 new since the 244-test snapshot),
+  gateway e2e **44/44** (system inventory/monitor/watcher checks added),
+  `jarvis smoke` green with 13/13 modules (legacy ambient audio deliberately
+  skipped), 16 plugins and 96 API routes.
 - Real desktop acceptance **PASS** on Windows (typed and read back a marker in
   its own Notepad window). Real Burp acceptance **SKIP** because no Burp MCP
-  endpoint is available here; the gated script is ready.
-- Coverage: **62.2%** modern layers, **20.0%** overall.
+  endpoint is available here; the gated script is ready. Real system
+  acceptance **PASS** including file ops in a sandbox, watcher file events,
+  monitor sampling, registry read and env set/unset round-trips (Wi-Fi and
+  Windows volume-read honestly reported unavailable on this machine).
+- Coverage: **63.0%** modern layers, **21.8%** overall.
 - Container assets: static validation **PASS**; images remain unbuilt because
   Docker Desktop is not installed.
 

@@ -41,9 +41,10 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 | Vision | YOLO detection, screenshot capture, image description | off |
 | Research | AVIS verification, local paper index, deep web research | AVIS on; deep off |
 | Security | Burp MCP client, scope allowlist, approval, audit | off |
-| Models | Selectable Ollama / kernel / legacy HF backends | off |
+| Models | Selectable Ollama / kernel / legacy HF / local GGUF backends | off |
 | Automation | Arm/disarm, step budget, screenshots, window control | off |
-| System | OS info, processes, disks, network, user files, clipboard, notifications, app inventory; shell/launch/terminate/power/autostart gated | read on; actions off |
+| System | OS info, processes, disks, network, user files, file ops (copy/move/trash/archive), clipboard, notifications, wallpaper/appearance/volume, app inventory; shell/launch/terminate/power/autostart gated | read on; actions off |
+| Monitor / Watcher | Metrics polling with threshold alerts; folder file-event watching | off |
 | Scheduler | Interval/daily/one-shot jobs that run safe tools unattended | off |
 
 Every optional capability reports `available: false` with a concrete reason
@@ -125,7 +126,7 @@ streaming routes. The integration tests also run the real app lifespan through
 stack.
 
 Coverage is measured with branch coverage and gated at 55% for
-`platform` + `plugins` + `gateway` (currently 62.2%); the overall 20.0% is
+`platform` + `plugins` + `gateway` (currently 63.0%); the overall 21.8% is
 reported honestly because legacy modules still have thin tests.
 
 Real desktop and Burp acceptance tests are opt-in; see

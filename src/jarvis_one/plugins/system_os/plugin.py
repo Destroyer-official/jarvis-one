@@ -27,21 +27,41 @@ from jarvis_one.platform.paths import REPO_ROOT
 from jarvis_one.platform.plugin import JarvisPlugin, PluginContext, ToolSpec
 from jarvis_one.platform.system_ops import (
     MAX_OUTPUT_CHARS,
+    archive_create,
+    archive_list,
     clipboard_read,
     clipboard_write,
+    copy_path,
     execute_power,
+    get_appearance,
     get_system_info,
+    get_volume,
     installed_apps,
     list_disks,
     list_processes,
     list_user_files,
+    mkdir_path,
+    move_path,
     network_info,
     open_target,
     power_plan,
+    power_scheme_info,
     process_detail,
+    registry_read,
     running_windows,
+    search_files,
+    services_list,
+    set_appearance,
+    set_volume,
+    set_wallpaper,
+    startup_items,
+    tail_log,
     terminate_process,
+    trash_path,
+    user_env_set,
     user_info,
+    users_list,
+    wifi_info,
 )
 
 logger = logging.getLogger("jarvis_one.plugins.system_os")
@@ -134,6 +154,26 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.power", "Sleep/hibernate/shutdown/restart/logoff (dry-run by default).", self._tool_power, safety="dangerous", category="system"),
             ToolSpec("system.autostart_set", "Install the per-user login autostart entry.", self._tool_autostart_set, safety="dangerous", category="system"),
             ToolSpec("system.autostart_remove", "Remove the per-user login autostart entry.", self._tool_autostart_remove, safety="dangerous", category="system"),
+            ToolSpec("system.files_search", "Recursive bounded search in a user folder.", self._tool_files_search, safety="safe", category="system"),
+            ToolSpec("system.startup_items", "Login/startup entries (Run keys, autostart, LaunchAgents).", self._tool_startup_items, safety="safe", category="system"),
+            ToolSpec("system.services", "OS services list (bounded).", self._tool_services, safety="safe", category="system"),
+            ToolSpec("system.wifi", "Current Wi-Fi connection (SSID/signal where available).", self._tool_wifi, safety="safe", category="system"),
+            ToolSpec("system.power_scheme", "Active power plan / battery source.", self._tool_power_scheme, safety="safe", category="system"),
+            ToolSpec("system.users", "Local user accounts.", self._tool_users, safety="safe", category="system"),
+            ToolSpec("system.logs", "Tail a JARVIS log file by name.", self._tool_logs, safety="safe", category="system"),
+            ToolSpec("system.appearance_get", "Dark/light appearance mode.", self._tool_appearance_get, safety="safe", category="system"),
+            ToolSpec("system.volume_get", "Speaker volume/mute where readable.", self._tool_volume_get, safety="safe", category="system"),
+            ToolSpec("system.archive_list", "List entries of a .zip archive.", self._tool_archive_list, safety="safe", category="system"),
+            ToolSpec("system.file_copy", "Copy a file/folder inside repo or home.", self._tool_file_copy, safety="caution", category="system"),
+            ToolSpec("system.file_move", "Move a file/folder inside repo or home.", self._tool_file_move, safety="caution", category="system"),
+            ToolSpec("system.mkdir", "Create a directory inside repo or home.", self._tool_mkdir, safety="caution", category="system"),
+            ToolSpec("system.file_trash", "Move a path to the OS trash (no permanent delete tool exists).", self._tool_file_trash, safety="caution", category="system"),
+            ToolSpec("system.archive_create", "Create a .zip from a file/folder.", self._tool_archive_create, safety="caution", category="system"),
+            ToolSpec("system.wallpaper_set", "Set desktop wallpaper from an image in repo/home.", self._tool_wallpaper_set, safety="caution", category="system"),
+            ToolSpec("system.appearance_set", "Set dark/light appearance.", self._tool_appearance_set, safety="caution", category="system"),
+            ToolSpec("system.volume_set", "Volume up/down/mute/unmute/set.", self._tool_volume_set, safety="caution", category="system"),
+            ToolSpec("system.registry_read", "Read a Windows registry key (sensitive value names skipped).", self._tool_registry_read, safety="caution", category="system"),
+            ToolSpec("system.env_set", "Set/unset a per-user env var (Windows; empty value unsets).", self._tool_env_set, safety="caution", category="system"),
         ]
 
     # ── helpers ─────────────────────────────────────────────────────────
@@ -471,4 +511,120 @@ class SystemOSPlugin(JarvisPlugin):
         result = system_ops.autostart_remove()
         self._audit(action=action, decision="allowed", params={"path": result.get("path")}, outcome="ok" if result.get("available") else "error", detail=result.get("reason"))
         await self._publish("system.autostart_remove", {"removed": result.get("removed")})
+        return {"allowed": True, **result}
+
+    # ── inventory / search (read-only) ────────────────────────────────────
+
+    async def _tool_files_search(self, folder: str = "home", query: str = "", limit: int = 50) -> dict[str, Any]:
+        return search_files(folder=str(folder or "home"), query=str(query or ""), limit=int(limit or 50))
+
+    async def _tool_startup_items(self) -> dict[str, Any]:
+        return startup_items()
+
+    async def _tool_services(self, limit: int = 200) -> dict[str, Any]:
+        return services_list(limit=int(limit or 200))
+
+    async def _tool_wifi(self) -> dict[str, Any]:
+        return wifi_info()
+
+    async def _tool_power_scheme(self) -> dict[str, Any]:
+        return power_scheme_info()
+
+    async def _tool_users(self, limit: int = 200) -> dict[str, Any]:
+        return users_list(limit=int(limit or 200))
+
+    async def _tool_logs(self, name: str = "", lines: int = 50) -> dict[str, Any]:
+        return tail_log(str(name or ""), lines=int(lines or 50))
+
+    async def _tool_appearance_get(self) -> dict[str, Any]:
+        return get_appearance()
+
+    async def _tool_volume_get(self) -> dict[str, Any]:
+        return get_volume()
+
+    async def _tool_archive_list(self, path: str = "") -> dict[str, Any]:
+        return archive_list(str(path or ""))
+
+    # ── gated file / personalization tools ────────────────────────────────
+
+    @staticmethod
+    def _base_name(value: str) -> str:
+        return Path(str(value or "")).name
+
+    async def _tool_file_copy(self, src: str = "", dst: str = "", overwrite: bool = False, approved: bool = False) -> dict[str, Any]:
+        params = {"src": self._base_name(src), "dst": self._base_name(dst), "overwrite": bool(overwrite)}
+        blocked = self._guard("file_copy", approved)
+        if blocked is not None:
+            return self._block("file_copy", blocked, params)
+        return await self._finish("file_copy", params, copy_path(str(src or ""), str(dst or ""), overwrite=bool(overwrite)))
+
+    async def _tool_file_move(self, src: str = "", dst: str = "", overwrite: bool = False, approved: bool = False) -> dict[str, Any]:
+        params = {"src": self._base_name(src), "dst": self._base_name(dst), "overwrite": bool(overwrite)}
+        blocked = self._guard("file_move", approved)
+        if blocked is not None:
+            return self._block("file_move", blocked, params)
+        return await self._finish("file_move", params, move_path(str(src or ""), str(dst or ""), overwrite=bool(overwrite)))
+
+    async def _tool_mkdir(self, path: str = "", approved: bool = False) -> dict[str, Any]:
+        params = {"name": self._base_name(path)}
+        blocked = self._guard("mkdir", approved)
+        if blocked is not None:
+            return self._block("mkdir", blocked, params)
+        return await self._finish("mkdir", params, mkdir_path(str(path or "")))
+
+    async def _tool_file_trash(self, path: str = "", approved: bool = False) -> dict[str, Any]:
+        params = {"name": self._base_name(path)}
+        blocked = self._guard("file_trash", approved)
+        if blocked is not None:
+            return self._block("file_trash", blocked, params)
+        return await self._finish("file_trash", params, trash_path(str(path or "")))
+
+    async def _tool_archive_create(self, src: str = "", dst: str = "", approved: bool = False) -> dict[str, Any]:
+        params = {"src": self._base_name(src), "dst": self._base_name(dst)}
+        blocked = self._guard("archive_create", approved)
+        if blocked is not None:
+            return self._block("archive_create", blocked, params)
+        return await self._finish("archive_create", params, archive_create(str(src or ""), str(dst or "")))
+
+    async def _tool_wallpaper_set(self, path: str = "", approved: bool = False) -> dict[str, Any]:
+        params = {"name": self._base_name(path)}
+        blocked = self._guard("wallpaper_set", approved)
+        if blocked is not None:
+            return self._block("wallpaper_set", blocked, params)
+        return await self._finish("wallpaper_set", params, set_wallpaper(str(path or "")))
+
+    async def _tool_appearance_set(self, mode: str = "", approved: bool = False) -> dict[str, Any]:
+        params = {"mode": str(mode or "").lower()}
+        blocked = self._guard("appearance_set", approved)
+        if blocked is not None:
+            return self._block("appearance_set", blocked, params)
+        return await self._finish("appearance_set", params, set_appearance(str(mode or "")))
+
+    async def _tool_volume_set(self, action: str = "", level: Optional[int] = None, approved: bool = False) -> dict[str, Any]:
+        params = {"action": str(action or "").lower(), "level": level}
+        blocked = self._guard("volume_set", approved)
+        if blocked is not None:
+            return self._block("volume_set", blocked, params)
+        return await self._finish("volume_set", params, set_volume(str(action or ""), level=int(level) if level is not None else None))
+
+    async def _tool_registry_read(self, key_path: str = "", approved: bool = False) -> dict[str, Any]:
+        params = {"key": str(key_path or "")}
+        blocked = self._guard("registry_read", approved)
+        if blocked is not None:
+            return self._block("registry_read", blocked, params)
+        result = registry_read(str(key_path or ""))
+        params["count"] = result.get("count")
+        return await self._finish("registry_read", params, result)
+
+    async def _tool_env_set(self, name: str = "", value: str = "", approved: bool = False) -> dict[str, Any]:
+        params = {"name": str(name or "")}  # value is never audited
+        blocked = self._guard("env_set", approved)
+        if blocked is not None:
+            return self._block("env_set", blocked, params)
+        return await self._finish("env_set", params, user_env_set(str(name or ""), str(value or "")))
+
+    async def _finish(self, action: str, params: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+        ok = bool(result.get("ok", result.get("available")))
+        self._audit(action=action, decision="allowed", params=params, outcome="ok" if ok else "error", detail=result.get("reason"))
+        await self._publish(f"system.{action}", {"ok": ok})
         return {"allowed": True, **result}

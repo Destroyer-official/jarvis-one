@@ -108,6 +108,14 @@ model_backends:
       model: microsoft/phi-1_5
       path: models/legacy/phi-1_5
       device: -1
+    # Local GGUF via llama-cpp-python (requirements/models.txt; needs a C
+    # toolchain to build). Reports available:false with the exact reason
+    # when the runtime or file is missing — never downloads.
+    - name: gguf-local
+      kind: gguf
+      model: qwen2.5-1.5b-instruct-q4_k_m.gguf
+      path: models/jarvis/research/qwen2.5-1.5b-instruct-q4_k_m.gguf
+      n_ctx: 4096
 
 automation_desktop:
   enabled: false

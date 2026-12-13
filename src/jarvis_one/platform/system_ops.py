@@ -17,6 +17,7 @@ import locale
 import os
 import platform
 import plistlib
+import re
 import shlex
 import shutil
 import socket
@@ -1274,4 +1275,1043 @@ def service_apply(
         "files_written": written,
         "files_removed": removed,
         "results": results,
+    }
+
+
+# ── file operations (user level) ────────────────────────────────────────────
+
+_SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv"}
+
+
+def _roots(home: Path | None = None) -> list[Path]:
+    return [REPO_ROOT.resolve(), (home or Path.home()).resolve()]
+
+
+def _resolve_within(value: str, home: Path | None = None) -> Optional[Path]:
+    """Resolve a user-supplied path confined to the repo or the user home."""
+    if not value:
+        return None
+    path = Path(str(value)).expanduser()
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    resolved = path.resolve()
+    for root in _roots(home):
+        if resolved == root or root in resolved.parents:
+            return resolved
+    return None
+
+
+def _path_info(path: Path) -> dict[str, Any]:
+    try:
+        stat = path.stat()
+        return {
+            "name": path.name,
+            "path": str(path),
+            "is_dir": path.is_dir(),
+            "size": stat.st_size if path.is_file() else None,
+            "modified": _iso(stat.st_mtime),
+        }
+    except OSError as exc:
+        return {"name": path.name, "path": str(path), "error": str(exc)}
+
+
+def copy_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None = None) -> dict[str, Any]:
+    import shutil as _shutil
+
+    source = _resolve_within(src, home)
+    target = _resolve_within(dst, home)
+    if source is None or target is None:
+        return {"available": False, "ok": False, "reason": "source and destination must be inside the repo or user home"}
+    if not source.exists():
+        return {"available": False, "ok": False, "reason": f"source does not exist: {source}"}
+    if source == target:
+        return {"available": False, "ok": False, "reason": "source and destination are the same path"}
+    if target.exists():
+        if not overwrite:
+            return {"available": False, "ok": False, "reason": f"destination exists: {target} (set overwrite=true to replace)"}
+        if target.is_dir() and not target.is_symlink():
+            _shutil.rmtree(target)
+        else:
+            target.unlink()
+    try:
+        if source.is_dir():
+            _shutil.copytree(source, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _shutil.copy2(source, target)
+    except OSError as exc:
+        return {"available": False, "ok": False, "reason": str(exc)}
+    return {"available": True, "ok": True, "source": _path_info(source), "destination": _path_info(target)}
+
+
+def move_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None = None) -> dict[str, Any]:
+    import shutil as _shutil
+
+    source = _resolve_within(src, home)
+    target = _resolve_within(dst, home)
+    if source is None or target is None:
+        return {"available": False, "ok": False, "reason": "source and destination must be inside the repo or user home"}
+    if not source.exists():
+        return {"available": False, "ok": False, "reason": f"source does not exist: {source}"}
+    if source == target:
+        return {"available": False, "ok": False, "reason": "source and destination are the same path"}
+    if target.exists():
+        if not overwrite:
+            return {"available": False, "ok": False, "reason": f"destination exists: {target} (set overwrite=true to replace)"}
+        if target.is_dir() and not target.is_symlink():
+            _shutil.rmtree(target)
+        else:
+            target.unlink()
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _shutil.move(str(source), str(target))
+    except OSError as exc:
+        return {"available": False, "ok": False, "reason": str(exc)}
+    return {"available": True, "ok": True, "destination": _path_info(target)}
+
+
+def mkdir_path(path: str, *, parents: bool = True, exist_ok: bool = False, home: Path | None = None) -> dict[str, Any]:
+    target = _resolve_within(path, home)
+    if target is None:
+        return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}
+    try:
+        target.mkdir(parents=parents, exist_ok=exist_ok)
+    except OSError as exc:
+        return {"available": False, "ok": False, "reason": str(exc)}
+    return {"available": True, "ok": True, "directory": _path_info(target)}
+
+
+def trash_path(
+    path: str,
+    *,
+    home: Path | None = None,
+    trash_fn: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """Move a path to the OS trash/recycle bin. Permanent delete is deliberately absent."""
+    target = _resolve_within(path, home)
+    if target is None:
+        return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}
+    if not target.exists():
+        return {"available": False, "ok": False, "reason": f"path does not exist: {target}"}
+    if target in _roots(home):
+        return {"available": False, "ok": False, "reason": "refusing to trash the repo root or home directory itself"}
+    if trash_fn is None:
+        try:
+            import send2trash
+
+            trash_fn = send2trash.send2trash
+        except ImportError:
+            return {"available": False, "ok": False, "reason": "send2trash is not installed"}
+    try:
+        trash_fn(str(target))
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "ok": False, "reason": str(exc)}
+    return {"available": True, "ok": True, "trashed": str(target), "still_exists": target.exists()}
+
+
+def search_files(
+    folder: str = "home",
+    query: str = "",
+    *,
+    limit: int = 50,
+    home: Path | None = None,
+    max_depth: int = 4,
+    max_dirs: int = 2000,
+) -> dict[str, Any]:
+    folder = (folder or "home").lower()
+    if folder not in USER_FOLDERS:
+        return {"available": False, "reason": f"unknown folder {folder!r}; choices: {', '.join(sorted(USER_FOLDERS))}", "files": []}
+    home_path = (home or Path.home()).resolve()
+    base = (home_path / USER_FOLDERS[folder]).resolve()
+    if not (base == home_path or home_path in base.parents):
+        return {"available": False, "reason": "folder escapes the user home directory", "files": []}
+    if not base.is_dir():
+        return {"available": False, "reason": f"folder does not exist: {base}", "folder": folder, "files": []}
+    limit = max(1, min(int(limit or 50), 200))
+    needle = (query or "").lower()
+    rows: list[dict[str, Any]] = []
+    visited = 0
+    stack: list[tuple[Path, int]] = [(base, 0)]
+    while stack and visited < max_dirs and len(rows) < limit * 4:
+        current, depth = stack.pop()
+        visited += 1
+        try:
+            entries = list(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if depth > max_depth:
+                continue
+            is_dir = entry.is_dir()
+            if is_dir and entry.name not in _SKIP_DIRS:
+                stack.append((entry, depth + 1))
+            if needle and needle not in entry.name.lower():
+                continue
+            try:
+                stat = entry.stat()
+                rows.append(
+                    {
+                        "name": entry.name,
+                        "path": str(entry),
+                        "is_dir": is_dir,
+                        "size": stat.st_size if entry.is_file() else None,
+                        "modified": _iso(stat.st_mtime),
+                        "_mtime": stat.st_mtime,
+                    }
+                )
+            except OSError:
+                continue
+    rows.sort(key=lambda r: r["_mtime"], reverse=True)
+    for row in rows:
+        row.pop("_mtime", None)
+    return {
+        "available": True,
+        "folder": folder,
+        "path": str(base),
+        "dirs_visited": visited,
+        "files": rows[:limit],
+    }
+
+
+def archive_create(src: str, dst: str, *, home: Path | None = None, max_files: int = 10_000) -> dict[str, Any]:
+    import zipfile
+
+    source = _resolve_within(src, home)
+    target = _resolve_within(dst, home)
+    if source is None or target is None:
+        return {"available": False, "ok": False, "reason": "source and destination must be inside the repo or user home"}
+    if not source.exists():
+        return {"available": False, "ok": False, "reason": f"source does not exist: {source}"}
+    if target.suffix.lower() != ".zip":
+        target = target.with_suffix(target.suffix + ".zip")
+    if target.exists():
+        return {"available": False, "ok": False, "reason": f"destination exists: {target}"}
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        count = 0
+        with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as handle:
+            if source.is_file():
+                handle.write(source, arcname=source.name)
+                count = 1
+            else:
+                for path in sorted(source.rglob("*")):
+                    if path.is_file():
+                        handle.write(path, arcname=str(path.relative_to(source)))
+                        count += 1
+                        if count >= max_files:
+                            break
+    except (OSError, RuntimeError) as exc:
+        return {"available": False, "ok": False, "reason": str(exc)}
+    return {"available": True, "ok": True, "archive": _path_info(target), "entries": count}
+
+
+def archive_list(path: str, *, home: Path | None = None, limit: int = 500) -> dict[str, Any]:
+    import zipfile
+
+    target = _resolve_within(path, home)
+    if target is None:
+        return {"available": False, "reason": "path must be inside the repo or user home", "entries": []}
+    if not target.is_file():
+        return {"available": False, "reason": f"archive does not exist: {target}", "entries": []}
+    try:
+        with zipfile.ZipFile(target) as handle:
+            names = handle.namelist()
+    except (OSError, zipfile.BadZipFile) as exc:
+        return {"available": False, "reason": str(exc), "entries": []}
+    limit = max(1, min(int(limit or 500), 5000))
+    return {"available": True, "archive": str(target), "count": len(names), "entries": names[:limit]}
+
+
+# ── personalization: wallpaper, appearance, volume ──────────────────────────
+
+_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+
+def _win_set_wallpaper(path: Path) -> bool:
+    import ctypes
+
+    result = ctypes.windll.user32.SystemParametersInfoW(20, 0, str(path), 3)  # SPI_SETDESKWALLPAPER
+    return bool(result)
+
+
+def set_wallpaper(
+    path: str,
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    setter: Callable[[Path], bool] | None = None,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    target = _resolve_within(path, home)
+    if target is None:
+        return {"available": False, "ok": False, "reason": "image must be inside the repo or user home"}
+    if not target.is_file() or target.suffix.lower() not in _IMAGE_SUFFIXES:
+        return {"available": False, "ok": False, "reason": f"not an image file: {target}"}
+    try:
+        if system_name == "Windows":
+            ok = bool((setter or _win_set_wallpaper)(target))
+            return {"available": True, "ok": ok, "path": str(target), "mechanism": "SystemParametersInfoW"}
+        if system_name == "Darwin":
+            script = f'tell application "Finder" to set desktop picture to POSIX file "{target}"'
+            result = runner(["osascript", "-e", script], capture_output=True, text=True, timeout=20, check=False)
+            return {"available": True, "ok": result.returncode == 0, "path": str(target), "mechanism": "osascript Finder"}
+        if shutil.which("gsettings"):
+            uri = target.as_uri()
+            result = runner(
+                ["gsettings", "set", "org.gnome.desktop.background", "picture-uri", uri],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            return {"available": True, "ok": result.returncode == 0, "path": str(target), "mechanism": "gsettings"}
+        return {"available": False, "ok": False, "reason": "gsettings is not installed"}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "ok": False, "reason": str(exc)}
+
+
+def _parse_bool_text(text: str) -> Optional[bool]:
+    value = (text or "").strip().lower()
+    if value in {"true", "1", "yes"}:
+        return True
+    if value in {"false", "0", "no"}:
+        return False
+    return None
+
+
+def _win_read_personalize(reg_reader: Callable[[str], Any] | None) -> Any:
+    if reg_reader is not None:
+        return reg_reader("AppsUseLightTheme")
+    import winreg
+
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Personalize")
+    except FileNotFoundError:
+        return None
+    try:
+        try:
+            value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+        except FileNotFoundError:
+            return None
+        return value
+    finally:
+        winreg.CloseKey(key)
+
+
+def get_appearance(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    reg_reader: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            value = _win_read_personalize(reg_reader)
+            if value is None:
+                return {"available": True, "mode": "unknown", "source": "HKCU Personalize AppsUseLightTheme (unset; Windows default is light)"}
+            return {"available": True, "mode": "light" if int(value) == 1 else "dark", "source": "HKCU Personalize AppsUseLightTheme"}
+        if system_name == "Darwin":
+            result = runner(
+                ["osascript", "-e", 'tell application "System Events" to tell appearance preferences to get dark mode'],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            dark = _parse_bool_text(result.stdout or "")
+            mode = "unknown" if dark is None else ("dark" if dark else "light")
+            return {"available": result.returncode == 0, "mode": mode, "source": "osascript dark mode"}
+        if shutil.which("gsettings"):
+            result = runner(
+                ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            text = (result.stdout or "").lower()
+            mode = "dark" if "prefer-dark" in text else ("light" if "prefer-light" in text else "unknown")
+            return {"available": result.returncode == 0, "mode": mode, "source": "gsettings color-scheme"}
+        return {"available": False, "mode": "unknown", "reason": "gsettings is not installed"}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "mode": "unknown", "reason": str(exc)}
+
+
+def _win_write_personalize(value: int, reg_writer: Callable[[int], Any] | None) -> None:
+    if reg_writer is not None:
+        reg_writer(value)
+        return
+    import winreg
+
+    key = winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Personalize",
+        0,
+        winreg.KEY_SET_VALUE,
+    )
+    try:
+        winreg.SetValueEx(key, "AppsUseLightTheme", 0, winreg.REG_DWORD, int(value))
+    finally:
+        winreg.CloseKey(key)
+
+
+def set_appearance(
+    mode: str,
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    reg_writer: Callable[[int], Any] | None = None,
+) -> dict[str, Any]:
+    mode = (mode or "").lower()
+    if mode not in {"dark", "light"}:
+        return {"available": False, "ok": False, "reason": "mode must be 'dark' or 'light'"}
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            _win_write_personalize(0 if mode == "dark" else 1, reg_writer)
+            return {"available": True, "ok": True, "mode": mode, "mechanism": "HKCU Personalize AppsUseLightTheme"}
+        if system_name == "Darwin":
+            script = f'tell application "System Events" to tell appearance preferences to set dark mode {"true" if mode == "dark" else "false"}'
+            result = runner(["osascript", "-e", script], capture_output=True, text=True, timeout=20, check=False)
+            return {"available": True, "ok": result.returncode == 0, "mode": mode, "mechanism": "osascript dark mode"}
+        if shutil.which("gsettings"):
+            scheme = "prefer-dark" if mode == "dark" else "prefer-light"
+            result = runner(
+                ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", scheme],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            return {"available": True, "ok": result.returncode == 0, "mode": mode, "mechanism": "gsettings color-scheme"}
+        return {"available": False, "ok": False, "reason": "gsettings is not installed"}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "ok": False, "reason": str(exc)}
+
+
+def _parse_percent(text: str) -> Optional[int]:
+    import re
+
+    match = re.search(r"(\d+)\s*%", text or "")
+    return int(match.group(1)) if match else None
+
+
+def _parse_osx_volume_settings(text: str) -> dict[str, Any]:
+    import re
+
+    volume = re.search(r"output volume:(\d+)", text or "")
+    muted = re.search(r"output muted:(true|false)", text or "")
+    return {
+        "available": True,
+        "percent": int(volume.group(1)) if volume else None,
+        "muted": (muted.group(1) == "true") if muted else None,
+        "source": "osascript volume settings",
+    }
+
+
+def _win_key_press(keycode: int) -> None:
+    import win32api
+
+    win32api.keybd_event(keycode, 0, 0, 0)
+    win32api.keybd_event(keycode, 0, 2, 0)  # KEYEVENTF_KEYUP
+
+
+def get_volume(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            return {
+                "available": False,
+                "reason": "reading speaker volume on Windows needs the CoreAudio COM API; use set up/down/mute instead",
+            }
+        if system_name == "Darwin":
+            result = runner(
+                ["osascript", "-e", "get volume settings"],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            if result.returncode != 0:
+                return {"available": False, "reason": f"osascript exited {result.returncode}"}
+            return _parse_osx_volume_settings(result.stdout or "")
+        if shutil.which("pactl"):
+            result = runner(
+                ["pactl", "get-sink-volume", "@DEFAULT_SINK@"],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            percent = _parse_percent(result.stdout or "")
+            muted_result = runner(
+                ["pactl", "get-sink-mute", "@DEFAULT_SINK@"],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            muted = "yes" in (muted_result.stdout or "").lower()
+            return {"available": result.returncode == 0, "percent": percent, "muted": muted, "source": "pactl"}
+        return {"available": False, "reason": "pactl is not installed"}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc)}
+
+
+def set_volume(
+    action: str,
+    level: Optional[int] = None,
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    key_fn: Callable[[int], Any] | None = None,
+) -> dict[str, Any]:
+    action = (action or "").lower()
+    if action not in {"up", "down", "mute", "unmute", "set"}:
+        return {"available": False, "ok": False, "reason": "action must be up, down, mute, unmute or set"}
+    if action == "set" and (level is None or not (0 <= int(level) <= 100)):
+        return {"available": False, "ok": False, "reason": "set requires level 0..100"}
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            if action == "set":
+                return {
+                    "available": False,
+                    "ok": False,
+                    "reason": "absolute volume set is not supported via media keys on Windows; use up/down (each press is a step)",
+                }
+            codes = {"up": 0xAF, "down": 0xAE, "mute": 0xAD, "unmute": 0xAD}  # VK_VOLUME_*
+            press = key_fn or _win_key_press
+            press(codes[action])
+            return {
+                "available": True,
+                "ok": True,
+                "action": action,
+                "mechanism": "VK_VOLUME_* media key",
+                "note": "mute/unmute both toggle on Windows" if action in {"mute", "unmute"} else None,
+            }
+        if system_name == "Darwin":
+            if action == "set":
+                argv = ["osascript", "-e", f"set volume output volume {int(level)}"]
+            elif action == "mute":
+                argv = ["osascript", "-e", "set volume output muted true"]
+            elif action == "unmute":
+                argv = ["osascript", "-e", "set volume output muted false"]
+            elif action == "up":
+                argv = ["osascript", "-e", "set volume output volume (output volume of (get volume settings) + 6)"]
+            else:
+                argv = ["osascript", "-e", "set volume output volume (output volume of (get volume settings) - 6)"]
+            result = runner(argv, capture_output=True, text=True, timeout=15, check=False)
+            return {"available": True, "ok": result.returncode == 0, "action": action, "mechanism": "osascript"}
+        if shutil.which("pactl"):
+            if action == "set":
+                argv = ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{int(level)}%"]
+            elif action == "mute":
+                argv = ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1"]
+            elif action == "unmute":
+                argv = ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"]
+            elif action == "up":
+                argv = ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+5%"]
+            else:
+                argv = ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-5%"]
+            result = runner(argv, capture_output=True, text=True, timeout=15, check=False)
+            return {"available": True, "ok": result.returncode == 0, "action": action, "mechanism": "pactl"}
+        return {"available": False, "ok": False, "reason": "pactl is not installed"}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "ok": False, "reason": str(exc)}
+
+
+# ── inventory: wifi, power scheme, startup items, services, users ───────────
+
+def _parse_netsh_wlan(text: str) -> Optional[dict[str, Any]]:
+    fields: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        key = key.strip()
+        if key:
+            fields.setdefault(key, value.strip())
+    if "SSID" not in fields and "State" not in fields:
+        return None
+    signal = _parse_percent(fields.get("Signal", ""))
+    return {
+        "state": fields.get("State"),
+        "ssid": fields.get("SSID"),
+        "bssid": fields.get("BSSID"),
+        "channel": fields.get("Channel"),
+        "signal_percent": signal,
+        "radio_type": fields.get("Radio type"),
+        "interface": fields.get("Name"),
+    }
+
+
+def wifi_info(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            result = runner(["netsh", "wlan", "show", "interfaces"], capture_output=True, text=True, timeout=20, check=False)
+            if result.returncode != 0:
+                return {"available": False, "reason": f"netsh exited {result.returncode}: {(result.stderr or '').strip()[:200]}"}
+            parsed = _parse_netsh_wlan(result.stdout or "")
+            if parsed is None:
+                return {"available": False, "reason": "no wireless interface reported by netsh"}
+            return {"available": True, "source": "netsh wlan", **parsed}
+        if system_name == "Darwin":
+            result = runner(["networksetup", "-getairportnetwork", "en0"], capture_output=True, text=True, timeout=15, check=False)
+            text = (result.stdout or "").strip()
+            ssid = text.split(":", 1)[-1].strip() if ":" in text else None
+            if result.returncode != 0 or not ssid or ssid.lower().startswith("not associated"):
+                return {"available": False, "reason": text[:200] or f"networksetup exited {result.returncode}"}
+            return {"available": True, "source": "networksetup", "ssid": ssid, "state": "connected", "signal_percent": None}
+        if shutil.which("nmcli"):
+            result = runner(
+                ["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL,CHAN", "device", "wifi", "list"],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            for line in (result.stdout or "").splitlines():
+                if line.startswith("yes:"):
+                    parts = line.split(":")
+                    ssid = ":".join(parts[1:-2]) if len(parts) > 4 else (parts[1] if len(parts) > 1 else "")
+                    return {
+                        "available": True, "source": "nmcli", "state": "connected",
+                        "ssid": ssid, "signal_percent": int(parts[-2]) if parts[-2].isdigit() else None,
+                        "channel": parts[-1] if parts else None,
+                    }
+            return {"available": False, "reason": "no active Wi-Fi connection (nmcli)"}
+        return {"available": False, "reason": "nmcli is not installed"}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc)}
+
+
+def _parse_powercfg_scheme(text: str) -> Optional[dict[str, str]]:
+    import re
+
+    match = re.search(r"Power Scheme GUID:\s*([0-9a-fA-F-]{36})\s*\(([^)]+)\)", text or "")
+    if not match:
+        return None
+    return {"guid": match.group(1), "name": match.group(2).strip()}
+
+
+def _parse_pmset_battery(text: str) -> Optional[dict[str, Any]]:
+    import re
+
+    percent = _parse_percent(text or "")
+    if percent is None:
+        return None
+    return {
+        "percent": percent,
+        "source": "pmset -g batt",
+        "on_ac": "AC Power" in (text or ""),
+        "charging": "charging" in (text or "").lower(),
+    }
+
+
+def power_scheme_info(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    sysfs_root: Path | None = None,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    try:
+        if system_name == "Windows":
+            result = runner(["powercfg", "/getactivescheme"], capture_output=True, text=True, timeout=15, check=False)
+            parsed = _parse_powercfg_scheme(result.stdout or "")
+            if parsed is None:
+                return {"available": False, "reason": f"powercfg exited {result.returncode} without a scheme"}
+            return {"available": True, "source": "powercfg", **parsed}
+        if system_name == "Darwin":
+            result = runner(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=15, check=False)
+            parsed = _parse_pmset_battery(result.stdout or "")
+            if parsed is None:
+                return {"available": False, "reason": "pmset reported no battery"}
+            return {"available": True, **parsed}
+        root = sysfs_root or Path("/sys")
+        states_path = root / "power" / "state"
+        if states_path.exists():
+            states = states_path.read_text(encoding="utf-8", errors="replace").split()
+            supply = root / "class" / "power_supply"
+            batteries = []
+            if supply.is_dir():
+                for entry in sorted(supply.iterdir()):
+                    cap = entry / "capacity"
+                    if entry.name.startswith("BAT") and cap.exists():
+                        try:
+                            batteries.append({"name": entry.name, "percent": int(cap.read_text().strip())})
+                        except (OSError, ValueError):
+                            pass
+            return {"available": True, "source": "sysfs", "sleep_states": states, "batteries": batteries}
+        return {"available": False, "reason": "no /sys power information on this platform"}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc)}
+
+
+def _parse_run_entries(entries: dict[str, str], source: str) -> list[dict[str, str]]:
+    return [
+        {"name": name, "command": command, "source": source}
+        for name, command in sorted(entries.items())
+        if name and command
+    ]
+
+
+def _read_run_key(winreg_module: Any, hive: Any, label: str) -> list[dict[str, str]]:
+    entries: dict[str, str] = {}
+    try:
+        key = winreg_module.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\Run")
+    except OSError:
+        return []
+    try:
+        index = 0
+        while True:
+            try:
+                name, value, _kind = winreg_module.EnumValue(key, index)
+            except OSError:
+                break
+            entries[str(name)] = str(value)
+            index += 1
+    finally:
+        winreg_module.CloseKey(key)
+    return _parse_run_entries(entries, label)
+
+
+def startup_items(
+    system_name: str | None = None,
+    home: Path | None = None,
+    winreg_module: Any = None,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    home = home or Path.home()
+    items: list[dict[str, str]] = []
+    sources: list[str] = []
+    try:
+        if system_name == "Windows":
+            if winreg_module is None:
+                import winreg as winreg_module  # type: ignore[no-redef]
+            items += _read_run_key(winreg_module, winreg_module.HKEY_CURRENT_USER, "HKCU Run")
+            sources.append("HKCU Run")
+            items += _read_run_key(winreg_module, winreg_module.HKEY_LOCAL_MACHINE, "HKLM Run")
+            sources.append("HKLM Run")
+        elif system_name == "Darwin":
+            directory = home / "Library/LaunchAgents"
+            sources.append(str(directory))
+            if directory.is_dir():
+                for path in sorted(directory.glob("*.plist")):
+                    try:
+                        data = plistlib.loads(path.read_bytes())
+                    except Exception:  # noqa: BLE001
+                        continue
+                    args = data.get("ProgramArguments") or []
+                    items.append(
+                        {
+                            "name": str(data.get("Label") or path.stem),
+                            "command": " ".join(str(a) for a in args),
+                            "source": str(path),
+                        }
+                    )
+        else:
+            directory = home / ".config/autostart"
+            sources.append(str(directory))
+            if directory.is_dir():
+                for path in sorted(directory.glob("*.desktop")):
+                    fields = _parse_desktop_entry(path.read_text(encoding="utf-8", errors="replace"))
+                    if fields.get("Name"):
+                        items.append({"name": fields["Name"], "command": fields.get("Exec", ""), "source": str(path)})
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "items": items, "sources": sources}
+    return {"available": True, "sources": sources, "count": len(items), "items": items}
+
+
+def _parse_sc_query(text: str, limit: int) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    current: dict[str, Any] = {}
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("SERVICE_NAME:"):
+            if current.get("name"):
+                entries.append(current)
+            current = {"name": stripped.split(":", 1)[-1].strip()}
+        elif stripped.startswith("STATE") and current:
+            parts = stripped.split(":", 1)
+            current["state"] = parts[-1].strip() if len(parts) > 1 else ""
+        elif stripped.startswith("TYPE") and current:
+            parts = stripped.split(":", 1)
+            current["type"] = parts[-1].strip() if len(parts) > 1 else ""
+    if current.get("name"):
+        entries.append(current)
+    return entries[:limit]
+
+
+def _parse_systemctl_units(text: str, limit: int) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0].endswith(".service"):
+            entries.append({"name": parts[0], "load": parts[1], "active": parts[2], "sub": parts[3]})
+        if len(entries) >= limit:
+            break
+    return entries
+
+
+def _parse_launchctl_list(text: str, limit: int) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for line in (text or "").splitlines()[1:]:  # skip PID Status Label header
+        parts = line.split(None, 2)
+        if len(parts) == 3:
+            entries.append({"pid": parts[0], "status": parts[1], "name": parts[2]})
+        if len(entries) >= limit:
+            break
+    return entries
+
+
+def services_list(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    limit: int = 200,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    limit = max(1, min(int(limit or 200), 1000))
+    try:
+        if system_name == "Windows":
+            result = runner(["sc", "query", "state=", "all"], capture_output=True, text=True, timeout=60, check=False)
+            if result.returncode != 0:
+                return {"available": False, "reason": f"sc query exited {result.returncode}", "services": []}
+            entries = _parse_sc_query(result.stdout or "", limit)
+            return {"available": True, "source": "sc query", "count": len(entries), "services": entries}
+        if system_name == "Darwin":
+            result = runner(["launchctl", "list"], capture_output=True, text=True, timeout=30, check=False)
+            if result.returncode != 0:
+                return {"available": False, "reason": f"launchctl exited {result.returncode}", "services": []}
+            entries = _parse_launchctl_list(result.stdout or "", limit)
+            return {"available": True, "source": "launchctl list", "count": len(entries), "services": entries}
+        if shutil.which("systemctl"):
+            result = runner(
+                ["systemctl", "list-units", "--type=service", "--all", "--no-legend", "--no-pager"],
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+            if result.returncode != 0:
+                return {"available": False, "reason": f"systemctl exited {result.returncode}", "services": []}
+            entries = _parse_systemctl_units(result.stdout or "", limit)
+            return {"available": True, "source": "systemctl list-units", "count": len(entries), "services": entries}
+        return {"available": False, "reason": "systemctl is not installed", "services": []}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "services": []}
+
+
+def _parse_net_user(text: str) -> list[dict[str, Any]]:
+    lines = (text or "").splitlines()
+    users: list[dict[str, Any]] = []
+    in_list = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped and set(stripped) == {"-"}:
+            in_list = True
+            continue
+        if not in_list:
+            continue
+        if not stripped or stripped.lower().startswith("the command completed"):
+            break
+        for token in stripped.split():
+            users.append({"name": token})
+    return users
+
+
+def users_list(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    net_module: Any = None,
+    pwd_module: Any = None,
+    limit: int = 200,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    limit = max(1, min(int(limit or 200), 1000))
+    try:
+        if system_name == "Windows":
+            if net_module is None:
+                try:
+                    import win32net as net_module  # type: ignore[no-redef]
+                except ImportError:
+                    net_module = None
+            if net_module is not None:
+                users, _total, _resume = net_module.NetUserEnum(None, 0)
+                entries = [{"name": str(u.get("name", ""))} for u in users]
+                return {"available": True, "source": "win32net NetUserEnum", "count": len(entries), "users": entries[:limit]}
+            result = runner(["net", "user"], capture_output=True, text=True, timeout=20, check=False)
+            if result.returncode != 0:
+                return {"available": False, "reason": f"net user exited {result.returncode}", "users": []}
+            entries = _parse_net_user(result.stdout or "")
+            return {"available": True, "source": "net user", "count": len(entries), "users": entries[:limit]}
+        if pwd_module is None:
+            import pwd as pwd_module  # type: ignore[no-redef]
+
+        entries = []
+        for record in pwd_module.getpwall():
+            if record.pw_uid != 0 and record.pw_uid < 1000:
+                continue
+            if record.pw_name.endswith("$"):
+                continue
+            entries.append(
+                {
+                    "name": record.pw_name,
+                    "uid": record.pw_uid,
+                    "home": record.pw_dir,
+                    "shell": record.pw_shell,
+                }
+            )
+            if len(entries) >= limit:
+                break
+        return {"available": True, "source": "pwd.getpwall", "count": len(entries), "users": entries}
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "users": []}
+
+
+# ── logs, registry, user environment ────────────────────────────────────────
+
+def tail_log(name: str, lines: int = 50, log_dir: Path | None = None) -> dict[str, Any]:
+    from .paths import LOG_DIR
+
+    directory = Path(log_dir) if log_dir is not None else LOG_DIR
+    if not directory.is_dir():
+        return {"available": False, "reason": f"log directory does not exist: {directory}", "files": []}
+    available_files = sorted(p.name for p in directory.iterdir() if p.is_file())
+    if not name or Path(name).name != name:
+        return {"available": False, "reason": "log name must be a plain file name", "files": available_files}
+    target = directory / name
+    if not target.is_file():
+        return {"available": False, "reason": f"log not found: {name}", "files": available_files}
+    wanted = max(1, min(int(lines or 50), 500))
+    try:
+        size = target.stat().st_size
+        window = 262_144
+        with target.open("rb") as handle:
+            if size > window:
+                handle.seek(size - window)
+            raw = handle.read()
+        text_lines = raw.decode("utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return {"available": False, "reason": str(exc), "files": available_files}
+    return {
+        "available": True,
+        "file": name,
+        "size": size,
+        "lines": text_lines[-wanted:],
+        "files": available_files,
+    }
+
+
+_SENSITIVE_MARKERS = ("password", "passwd", "secret", "token", "credential", "auth")
+
+
+def registry_read(
+    key_path: str,
+    *,
+    system_name: str | None = None,
+    winreg_module: Any = None,
+    max_values: int = 100,
+) -> dict[str, Any]:
+    system_name = system_name or platform.system()
+    if winreg_module is None:
+        if system_name != "Windows":
+            return {"available": False, "reason": "registry is Windows-only"}
+        try:
+            import winreg as winreg_module  # type: ignore[no-redef]
+        except ImportError:
+            return {"available": False, "reason": "winreg is not available"}
+    roots = {
+        "HKCU": winreg_module.HKEY_CURRENT_USER,
+        "HKEY_CURRENT_USER": winreg_module.HKEY_CURRENT_USER,
+        "HKLM": winreg_module.HKEY_LOCAL_MACHINE,
+        "HKEY_LOCAL_MACHINE": winreg_module.HKEY_LOCAL_MACHINE,
+        "HKCR": winreg_module.HKEY_CLASSES_ROOT,
+        "HKEY_CLASSES_ROOT": winreg_module.HKEY_CLASSES_ROOT,
+        "HKU": winreg_module.HKEY_USERS,
+        "HKEY_USERS": winreg_module.HKEY_USERS,
+        "HKCC": winreg_module.HKEY_CURRENT_CONFIG,
+        "HKEY_CURRENT_CONFIG": winreg_module.HKEY_CURRENT_CONFIG,
+    }
+    parts = [p for p in str(key_path or "").replace("/", "\\").split("\\") if p]
+    if not parts or parts[0].upper() not in roots:
+        return {"available": False, "reason": "key path must start with HKCU/HKLM/HKCR/HKU/HKCC"}
+    hive = roots[parts[0].upper()]
+    sub_path = "\\".join(parts[1:])
+    try:
+        key = winreg_module.OpenKey(hive, sub_path)
+    except OSError as exc:
+        return {"available": False, "reason": f"cannot open key: {exc}"}
+    values: list[dict[str, Any]] = []
+    try:
+        index = 0
+        while index < max_values:
+            try:
+                name, value, kind = winreg_module.EnumValue(key, index)
+            except OSError:
+                break
+            index += 1
+            value_name = str(name)
+            if any(marker in value_name.lower() for marker in _SENSITIVE_MARKERS):
+                values.append({"name": value_name, "value": "<skipped: sensitive name>", "type": kind})
+            elif isinstance(value, bytes):
+                values.append({"name": value_name, "value": f"<binary {len(value)} bytes>", "type": kind})
+            elif isinstance(value, str):
+                values.append({"name": value_name, "value": value[:500], "type": kind})
+            else:
+                values.append({"name": value_name, "value": value, "type": kind})
+    finally:
+        winreg_module.CloseKey(key)
+    return {"available": True, "key": "\\".join(parts), "count": len(values), "values": values}
+
+
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _broadcast_env_change() -> bool:
+    import ctypes
+
+    result = ctypes.windll.user32.SendMessageTimeoutW(
+        0xFFFF, 0x001A, 0, "Environment", 0x0002, 5000, None
+    )
+    return bool(result)
+
+
+def user_env_set(
+    name: str,
+    value: str = "",
+    *,
+    system_name: str | None = None,
+    winreg_module: Any = None,
+    broadcaster: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Set (or, with an empty value, unset) a per-user environment variable. Windows only."""
+    system_name = system_name or platform.system()
+    var_name = str(name or "").strip()
+    if not _ENV_NAME_RE.match(var_name):
+        return {"available": False, "ok": False, "reason": "invalid environment variable name"}
+    if winreg_module is None:
+        if system_name != "Windows":
+            return {
+                "available": False,
+                "ok": False,
+                "reason": "persistent per-user environment variables are Windows-only here (HKCU Environment)",
+            }
+        try:
+            import winreg as winreg_module  # type: ignore[no-redef]
+        except ImportError:
+            return {"available": False, "ok": False, "reason": "winreg is not available"}
+    val = "" if value is None else str(value)
+    try:
+        key = winreg_module.OpenKey(
+            winreg_module.HKEY_CURRENT_USER,
+            r"Environment",
+            0,
+            winreg_module.KEY_SET_VALUE,
+        )
+        try:
+            if val == "":
+                try:
+                    winreg_module.DeleteValue(key, var_name)
+                    action = "unset"
+                except FileNotFoundError:
+                    action = "unset (was absent)"
+            else:
+                kind = winreg_module.REG_EXPAND_SZ if "%" in val else winreg_module.REG_SZ
+                winreg_module.SetValueEx(key, var_name, 0, kind, val)
+                action = "set"
+        finally:
+            winreg_module.CloseKey(key)
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "ok": False, "name": var_name, "reason": str(exc)}
+    broadcast_ok: Optional[bool] = None
+    try:
+        broadcast_ok = bool((broadcaster or _broadcast_env_change)())
+    except Exception:  # noqa: BLE001
+        broadcast_ok = False
+    return {
+        "available": True,
+        "ok": True,
+        "name": var_name,
+        "action": action,
+        "broadcast": broadcast_ok,
+        "note": "new terminals/processes pick this up; the running gateway environment is unchanged",
     }

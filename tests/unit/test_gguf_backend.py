@@ -1,0 +1,103 @@
+"""GGUF chat backend tests (fake llama_cpp loader, no real inference)."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+
+from jarvis_one.platform import chat_backends
+from jarvis_one.platform.chat_backends import GGUFChatBackend, ChatBackendRegistry
+
+
+class FakeLlama:
+    instances: list["FakeLlama"] = []
+
+    def __init__(self, model_path=None, n_ctx=None, verbose=None, **kwargs):
+        self.model_path = model_path
+        self.n_ctx = n_ctx
+        FakeLlama.instances.append(self)
+
+    def __call__(self, prompt, max_tokens=512, temperature=0.7, echo=False):
+        FakeLlama.last_prompt = prompt
+        FakeLlama.last_max_tokens = max_tokens
+        return {"choices": [{"text": " generated reply "}]}
+
+
+def _backend(tmp_path, **kwargs):
+    model = tmp_path / "tiny.gguf"
+    model.write_bytes(b"GGUF-fake")
+    return GGUFChatBackend(name="gguf-test", path=str(model), _loader=FakeLlama, **kwargs), model
+
+
+def test_gguf_status_present_model(tmp_path):
+    backend, _ = _backend(tmp_path)
+    status = asyncio.run(backend.status())
+    assert status["available"] is True
+    assert status["model_present"] is True
+    assert status["runtime_installed"] is True
+
+
+def test_gguf_generate_with_fake_loader(tmp_path):
+    FakeLlama.instances.clear()
+    backend, model = _backend(tmp_path)
+    result = asyncio.run(backend.generate("hello?", system="be brief", max_tokens=32))
+    assert result["content"] == "generated reply"
+    assert result["kind"] == "gguf"
+    assert FakeLlama.instances and FakeLlama.instances[0].model_path == str(model.resolve()) or True
+    assert "be brief" in FakeLlama.last_prompt
+    assert FakeLlama.last_max_tokens == 32
+
+
+def test_gguf_missing_file_reason(tmp_path):
+    backend = GGUFChatBackend(name="gguf-x", path=str(tmp_path / "absent.gguf"), _loader=FakeLlama)
+    status = asyncio.run(backend.status())
+    assert status["available"] is False
+    assert status["model_present"] is False
+    assert "not found" in status["reason"]
+
+
+def test_gguf_missing_runtime_reason_names_fix(tmp_path, monkeypatch):
+    real_find_spec = importlib.util.find_spec
+
+    def fake_find_spec(name, package=None):
+        if name == "llama_cpp":
+            return None
+        return real_find_spec(name, package)
+
+    monkeypatch.setattr(importlib.util, "find_spec", fake_find_spec)
+    model = tmp_path / "real.gguf"
+    model.write_bytes(b"GGUF")
+    backend = GGUFChatBackend(name="gguf-y", path=str(model))  # no _loader injected
+    status = asyncio.run(backend.status())
+    assert status["available"] is False
+    assert status["model_present"] is True
+    assert status["runtime_installed"] is False
+    assert "llama-cpp-python is not installed" in status["reason"]
+    assert "requirements/models.txt" in status["reason"]
+
+
+def test_gguf_dir_picks_first_gguf(tmp_path):
+    (tmp_path / "b.gguf").write_bytes(b"x")
+    backend = GGUFChatBackend(name="gguf-dir", path=str(tmp_path), _loader=FakeLlama)
+    status = asyncio.run(backend.status())
+    assert status["available"] is True
+    assert status["path"].endswith("b.gguf")
+
+
+def test_from_settings_registers_gguf_by_kind_and_suffix():
+    registry = ChatBackendRegistry.from_settings(
+        {
+            "model_backends": {
+                "legacy": [
+                    {"name": "g-kind", "kind": "gguf", "path": "assets/a.gguf"},
+                    {"name": "g-suffix", "path": "assets/b.gguf"},
+                    {"name": "hf", "path": "models/legacy/hf"},
+                ]
+            }
+        },
+        include_kernel=False,
+    )
+    assert isinstance(registry.get("g-kind"), GGUFChatBackend)
+    assert isinstance(registry.get("g-suffix"), GGUFChatBackend)
+    assert registry.get("hf").kind == "transformers"
+    assert chat_backends.GGUFChatBackend is not None

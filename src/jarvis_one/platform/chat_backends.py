@@ -301,6 +301,135 @@ class TransformersChatBackend(ChatBackend):
         }
 
 
+@dataclass
+class GGUFChatBackend(ChatBackend):
+    """Local GGUF inference via llama-cpp-python (lazy load, offline only).
+
+    `llama-cpp-python` is an optional extra (`requirements/models.txt`): it
+    needs a C compiler toolchain to build. When the package is missing the
+    backend reports `available: false` with that exact reason — status also
+    distinguishes a present model file from a missing one so the failure is
+    diagnosable without reading logs.
+    """
+
+    name: str = "gguf"
+    kind: str = "gguf"
+    model: str = ""
+    path: str = ""
+    n_ctx: int = 4096
+    n_threads: int = 0  # 0 = llama.cpp default
+    _llama: Any = field(default=None, repr=False)
+    _loader: Any = field(default=None, repr=False)
+
+    def _model_file(self) -> Optional[Path]:
+        if not self.path:
+            return None
+        resolved = _resolve(self.path)
+        if resolved.is_file() and resolved.suffix.lower() == ".gguf":
+            return resolved
+        if resolved.is_dir():
+            candidates = sorted(resolved.glob("*.gguf"))
+            return candidates[0] if candidates else None
+        return None
+
+    def _load_llama_class(self) -> Any:
+        if self._loader is not None:
+            return self._loader
+        from llama_cpp import Llama  # noqa: PLC0415
+
+        return Llama
+
+    async def status(self) -> dict[str, Any]:
+        has_runtime = importlib.util.find_spec("llama_cpp") is not None or self._loader is not None
+        model_file = self._model_file()
+        available = has_runtime and model_file is not None
+        if not self.path:
+            reason = "no GGUF model path configured"
+        elif model_file is None:
+            reason = f"GGUF model not found: {_resolve(self.path)} (offline-only; no downloads)"
+        elif not has_runtime:
+            reason = (
+                "GGUF file is present but llama-cpp-python is not installed; "
+                "install requirements/models.txt (needs a C toolchain: MSVC on Windows)"
+            )
+        else:
+            reason = "local GGUF model is present; loads lazily on first use"
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "available": available,
+            "reason": reason,
+            "model": self.model or (model_file.name if model_file else self.name),
+            "path": str(model_file) if model_file is not None else (str(_resolve(self.path)) if self.path else None),
+            "runtime_installed": has_runtime,
+            "model_present": model_file is not None,
+            "local": True,
+        }
+
+    def _load(self) -> Any:
+        if self._llama is not None:
+            return self._llama
+        model_file = self._model_file()
+        if model_file is None:
+            raise ChatBackendError(f"GGUF model not found: {self.path}")
+        llama_cls = self._load_llama_class()
+        logger.info("Loading GGUF model %s from %s", self.name, model_file)
+        kwargs: dict[str, Any] = {"model_path": str(model_file), "n_ctx": int(self.n_ctx), "verbose": False}
+        if self.n_threads:
+            kwargs["n_threads"] = int(self.n_threads)
+        self._llama = llama_cls(**kwargs)
+        return self._llama
+
+    def _generate_sync(
+        self,
+        prompt: str,
+        system: Optional[str],
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
+        llama = self._load()
+        text = f"{system}\n\n{prompt}" if system else prompt
+        output = llama(
+            text,
+            max_tokens=int(max_tokens or 512),
+            temperature=float(temperature),
+            echo=False,
+        )
+        if isinstance(output, dict):
+            choices = output.get("choices") or []
+            if choices:
+                return str(choices[0].get("text") or "").strip()
+            return ""
+        return str(output).strip()
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        system: Optional[str] = None,
+        temperature: float = 0.7,
+        max_tokens: int = 512,
+    ) -> dict[str, Any]:
+        status = await self.status()
+        if not status["available"]:
+            raise ChatBackendError(status["reason"] or "backend unavailable")
+        try:
+            content = await asyncio.to_thread(
+                self._generate_sync, prompt, system, temperature, max_tokens
+            )
+        except ChatBackendError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ChatBackendError(f"{self.name} generation failed: {exc}") from exc
+        return {
+            "backend": self.name,
+            "kind": self.kind,
+            "model": status["model"],
+            "content": content,
+            "local": True,
+        }
+
+
 class ChatBackendRegistry:
     """Ordered collection of selectable chat backends."""
 
@@ -384,6 +513,19 @@ class ChatBackendRegistry:
             if not isinstance(entry, Mapping):
                 continue
             name = str(entry.get("name") or entry.get("model") or "legacy")
+            entry_path = str(entry.get("path") or "")
+            wants_gguf = str(entry.get("kind") or "").lower() == "gguf" or entry_path.lower().endswith(".gguf")
+            if wants_gguf:
+                registry.register(
+                    GGUFChatBackend(
+                        name=name,
+                        model=str(entry.get("model") or Path(entry_path).name or name),
+                        path=entry_path,
+                        n_ctx=int(entry.get("n_ctx", 4096)),
+                        n_threads=int(entry.get("n_threads", 0)),
+                    )
+                )
+                continue
             registry.register(
                 TransformersChatBackend(
                     name=name,

@@ -258,3 +258,21 @@ with restore/autostart round-trip/shell echo/scheduler run/notify):
 $env:JARVIS_ACCEPT_SYSTEM = "1"
 artifacts\venv\Scripts\python.exe scripts\acceptance\test_system_real.py
 ```
+
+File operations, personalization, and inventory all follow the same rule
+(read views open, mutations gated + audited): copy/move/mkdir/archive with
+`send2trash` for deletes (no permanent-delete tool exists), recursive
+bounded search, wallpaper and dark/light appearance, volume media keys,
+startup items, services, users, Wi-Fi/power-scheme status, log tailing,
+gated registry reads, and Windows per-user env vars (values never audited).
+Two background plugins round it out, both off by default:
+`system_monitor` polls CPU/RAM/disk and can notify on threshold breaches,
+and `system_watcher` records file events in watched folders
+(`GET /api/system/watcher/events`).
+
+Local GGUF models under `models/` are wired as the `gguf-local` backend
+(`kind: gguf` entries in `model_backends.legacy`). Status distinguishes a
+missing file from a missing `llama-cpp-python` runtime; install it with
+`uv pip install -r requirements/models.txt` on a machine with MSVC (Windows)
+or a C++ toolchain — on this machine the Strawberry MinGW headers lack
+`THREAD_POWER_THROTTLING_STATE`, so GGUF honestly reports unavailable.
