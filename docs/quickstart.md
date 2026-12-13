@@ -284,3 +284,37 @@ logged-on sessions, time-sync status, default apps, live connections
 printers|gpu|sessions|time|default-apps|connections|fonts`), plus media
 transport keys (`POST /api/system/media`, approval-gated). Windows volume
 goes through CoreAudio via `pycaw` with media-key fallback.
+
+## 11. Self-creation and MCP
+
+`plugin_forge` is off by default. Enable it in `configs/plugins.yaml`
+(`plugin_forge.enabled: true`), restart the gateway, then create plugins
+through the API (see [`docs/plugin-authoring.md`](plugin-authoring.md#creating-plugins-with-the-forge)):
+template scaffolds are instant; `llm` mode drafts code with the local
+model router and puts it through the same AST scan + subprocess
+validation, with automatic rollback on failure. Created plugins start
+disabled — `POST /api/forge/enable` turns them on after review.
+`GET /api/forge/audit` shows config/test drift; `/api/forge/sync-config`
+repairs missing entries.
+
+Every plugin tool is also served over MCP:
+
+```powershell
+jarvis mcp                                  # stdio (local MCP clients)
+jarvis mcp --transport http --port 8765     # streamable HTTP on /mcp
+$env:JARVIS_MCP_ALLOW_DANGEROUS = "1"       # opt-in: allow dangerous tools
+jarvis mcp
+```
+
+Safe/caution tools run with exactly the arguments the MCP client sends
+(plugin approval gates still apply — pass `approved: true` deliberately);
+dangerous tools are refused unless the server opted in above.
+
+```powershell
+$env:JARVIS_ACCEPT_FORGE = "1"
+artifacts\venv\Scripts\python.exe scripts\acceptance\test_forge_mcp_real.py
+```
+
+That acceptance run creates a real plugin, runs its generated tests,
+calls it over MCP stdio, drafts another with the local GGUF model, and
+removes everything afterwards.

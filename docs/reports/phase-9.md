@@ -498,3 +498,55 @@ is deliberately not pressed during acceptance.
 Genuinely remaining, all environmental: real Burp instance, Docker
 build, elevated Windows Service, bundled legacy HF weights, and a
 session with an activatable audio endpoint for volume-read proof.
+
+## 14. Post-1.0 follow-up 6 — self-creation (forge) + MCP server
+
+### 14.1 `platform/plugin_forge.py` + `plugins/plugin_forge`
+
+Self-creation with professional boundaries: the forge writes **new**
+plugin packages only — never kernel source — and registers them
+disabled. Three creation modes (template / caller-supplied code /
+LLM-drafted via `PluginContext.models.chat_silent`) all pass an AST
+import/call scan (`os`/`sys`/`subprocess`/network/`open`/`eval` banned
+in generated code) and subprocess validation (compile → import →
+setup → ping-tool invocation, in a child process so generated code
+never runs in the gateway during validation). Failures roll back
+files+test automatically; LLM mode feeds scan/validation errors back
+for one retry. Enable/disable flip `configs/plugins.yaml` entries
+(comment-preserving line edits); remove requires `confirm == name`
+and refuses built-ins. `forge.audit` compares plugin dirs, config
+entries and test files; `forge.sync_config` repairs drift — it
+immediately found that `vad` and `wake_word` had no config entries
+(they ignore the flag entirely; now documented in config).
+
+The legacy `core/capability_forge.py` (LLM writes a script into
+`src/tools/dynamic`, sandbox-executed) is superseded by this pipeline;
+the legacy module remains archived, not wired into the plugin mesh.
+
+### 14.2 MCP server (`platform/mcp_server.py`, `jarvis mcp` / `jarvis-mcp`)
+
+The installed SDK is mcp 2.3.0 (handler-based `Server`), against which
+the legacy decorator-style `tools/mcp_tool_server.py` is broken; the new
+server uses `on_list_tools`/`on_call_tool`. Definitions are built from
+declared `ToolSpec`s without setting plugins up (113 tools); calls go
+through the same lazy `ensure_tool` + `run_tool` path as the gateway.
+Policy: dangerous tools refused unless
+`JARVIS_MCP_ALLOW_DANGEROUS=1`; caution tools receive exactly the
+client's arguments (plugin approval gates still decide). Transports:
+stdio (default) and streamable HTTP (`--transport http`, `/mcp`).
+
+### 14.3 Verification
+
+| Check | Result |
+|---|---|
+| Unit + integration suite | **334 passed** (30 new; incl. real MCP stdio round-trip test) |
+| Gateway e2e | **50/50 passed** |
+| `jarvis smoke` | 13/13 modules; **17 plugins**; **113 routes** |
+| Real forge+MCP acceptance | **PASS** — template plugin created/validated/disabled-registered, generated pytest green, fresh-registry ping, enable/disable, MCP list+call of the forged plugin, `system.shell` refused by MCP policy, LLM-drafted plugin validated on attempt 1 by the local GGUF model, sync idempotent, cleanup verified |
+| Coverage (fresh) | **64.5% modern / 23.5% overall** |
+
+Self-improvement scope, stated plainly: JARVIS can audit its own plugin
+mesh, repair config drift, and create+validate new plugins through
+approval gates. It does not modify kernel source, auto-enable generated
+code, or run unattended dangerous actions — those remain human decisions
+by design.

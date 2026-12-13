@@ -290,6 +290,9 @@ def main() -> int:
     print("=== System Time ===")
     check("system.time_info", req("GET", "/api/system/time"))
 
+    print("=== Forge Audit ===")
+    check("forge.audit", req("GET", "/api/forge/audit"))
+
     print("=== VAD is_speech (silence) ===")
     import numpy as np
     silence = np.zeros(16000, dtype=np.float32)

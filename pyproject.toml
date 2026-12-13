@@ -38,6 +38,7 @@ jarvis = "jarvis_one.cli.main:main"
 jarvis-one = "jarvis_one.__main__:main"
 jarvis-gateway = "jarvis_one.gateway.app:main"
 jarvis-shell = "jarvis_one.cli.shell:main"
+jarvis-mcp = "jarvis_one.platform.mcp_server:main"
 
 [project.urls]
 Documentation = "https://github.com/Destroyer-official/personal_assistance"

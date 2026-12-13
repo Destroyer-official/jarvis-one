@@ -312,6 +312,15 @@ def _cmd_service(args: argparse.Namespace) -> int:
     return 0 if result.get("ok") else 1
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from jarvis_one.platform.mcp_server import main as mcp_main
+
+    mcp_args = ["--transport", args.transport]
+    if args.transport != "stdio":
+        mcp_args += ["--host", args.host, "--port", str(args.port)]
+    return int(mcp_main(mcp_args))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="jarvis",
@@ -370,6 +379,12 @@ def build_parser() -> argparse.ArgumentParser:
     service.add_argument("--execute", action="store_true", help="apply the plan (default is a dry run)")
     service.add_argument("--json", action="store_true", help="machine-readable output for status/apply")
     service.set_defaults(func=_cmd_service)
+
+    mcp = subparsers.add_parser("mcp", help="serve all plugin tools over MCP (stdio by default)")
+    mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    mcp.add_argument("--host", default="127.0.0.1")
+    mcp.add_argument("--port", type=int, default=8765)
+    mcp.set_defaults(func=_cmd_mcp)
 
     return parser
 

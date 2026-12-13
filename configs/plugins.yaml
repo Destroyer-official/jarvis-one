@@ -89,3 +89,17 @@ plugins:
     paths: [Documents, Downloads]
     recursive: false
     notify_on_event: false
+  plugin_forge:
+    enabled: false          # self-creation stays off until deliberately enabled
+    category: forge
+    safety: dangerous
+    require_approval: true
+    audit_log: data/logs/forge_audit.jsonl
+  vad:
+    enabled: false          # self-created; enable deliberately
+    category: voice
+    safety: safe
+  wake_word:
+    enabled: false          # self-created; enable deliberately
+    category: voice
+    safety: safe

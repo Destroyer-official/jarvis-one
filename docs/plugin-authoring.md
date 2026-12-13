@@ -147,3 +147,24 @@ gateway with no build step.
 | [`system_scheduler`](../src/jarvis_one/plugins/system_scheduler/plugin.py) | Persisted interval/daily/one-shot jobs; refuses dangerous targets; runs tools through the registry runner |
 | [`system_monitor`](../src/jarvis_one/plugins/system_monitor/plugin.py) | Metrics polling loop, bounded history, threshold breaches with cooldown-limited notifications |
 | [`system_watcher`](../src/jarvis_one/plugins/system_watcher/plugin.py) | watchdog folder events into a bounded buffer + event bus, optional debounced notifications |
+| [`plugin_forge`](../src/jarvis_one/plugins/plugin_forge/plugin.py) | Self-creation: template/custom/LLM-drafted plugins, AST scan + subprocess validation, disabled-by-default registration, enable/remove, self-audit + config sync |
+
+## Creating plugins with the forge
+
+Instead of writing a package by hand, the (disabled-by-default)
+`plugin_forge` plugin can scaffold one:
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8000/api/forge/create `
+  -H "Content-Type: application/json" `
+  -d '{"name":"echo_probe","description":"Echo probe","category":"probe","mode":"template","approved":true}'
+```
+
+`mode` is `template` (deterministic ping/info), `custom` (you supply the
+full `plugin.py` in `code`), or `llm` (the local model router drafts it).
+All modes pass an AST import/call scan and subprocess validation
+(compile → import → setup → ping) and roll back on failure. The plugin is
+registered `enabled: false`; review it, then `POST /api/forge/enable`.
+`GET /api/forge/audit` reports drift between plugin dirs, config and tests;
+`POST /api/forge/sync-config` registers missing entries (disabled).
+Built-in plugins can never be forged over or removed.

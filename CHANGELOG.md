@@ -22,8 +22,8 @@ The project follows a phase-based delivery plan; versions are dated.
   requires `JARVIS_BURP_MCP_URL` and skips otherwise.
 - **Coverage measurement** (`scripts/dev/coverage_report.py`): runs the branch
   coverage suite, prints a grouped summary, and enforces a 55% floor on
-  `platform` + `plugins` + `gateway`. Current: **63.2%** modern layers,
-  **22.4%** overall (legacy modules included, reported honestly).
+  `platform` + `plugins` + `gateway`. Current: **64.5%** modern layers,
+  **23.5%** overall (legacy modules included, reported honestly).
 - **System / OS level** (`platform/system_ops.py`, `plugins/system_os`):
   read-only views (system info, processes, disks, network, user, installed
   and running apps, home-confined file listing, autostart status) work while
@@ -86,6 +86,30 @@ The project follows a phase-based delivery plan; versions are dated.
   endpoint is activatable in the session, so volume-get reports that
   precisely instead of numbers. Media transport keys
   (play/pause/next/prev/stop) added behind the usual approval gate.
+- **Self-creation (`plugin_forge`)**: JARVIS can now create its own plugins
+  through three modes — deterministic templates, caller-supplied code, and
+  LLM-drafted code via the kernel model router — all behind an AST import/
+  call scan and subprocess validation (compile → import → setup → ping),
+  rolled back automatically on failure and registered **disabled** in
+  `configs/plugins.yaml`. Companion tools: validate, enable/disable,
+  remove (confirm-gated, built-ins refused), self-audit (dirs vs config vs
+  tests), and config sync — which immediately repaired real drift (`vad`
+  and `wake_word` had no config entries; they ignore the flag, now
+  documented). The forge never modifies kernel source and never
+  auto-enables generated code.
+- **MCP server** (`jarvis mcp` / `jarvis-mcp`, stdio + streamable HTTP):
+  exposes all 113 registry tools over MCP (SDK 2.x handler API; the legacy
+  decorator server in `tools/` is superseded). Safe/caution tools execute
+  with exactly the client's arguments (plugin approval gates still apply);
+  `dangerous` tools are refused unless the server is started with
+  `JARVIS_MCP_ALLOW_DANGEROUS=1`. Verified live over stdio, including
+  calling a forge-created plugin through MCP.
+- **Forge+MCP acceptance** (`scripts/acceptance/test_forge_mcp_real.py`,
+  `JARVIS_ACCEPT_FORGE=1`): template create → generated pytest passes →
+  fresh-registry discovery → enable/disable → MCP round-trip calling the
+  forged plugin → LLM-drafted plugin validated on attempt 1 by the local
+  GGUF model → cleanup verified. A stdio MCP round-trip also runs in the
+  integration suite.
 - **Local embedding compatibility** (`memory/embedding_compat.py`): the bundled
   `models/jarvis/memory_embedder` uses custom modelling code written for an
   older Transformers. Encoding used to fail with
@@ -137,19 +161,19 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **304** unit/integration tests (16 new since the 288-test snapshot),
-  gateway e2e **49/49** (round-2 inventory checks; chat checks now use small
-  `max_tokens` with real-generation timeouts),
+- **334** unit/integration tests (30 new since the 304-test snapshot),
+  gateway e2e **50/50**,
   `jarvis smoke` green with 13/13 modules (legacy ambient audio deliberately
-  skipped), 16 plugins and 106 API routes.
+  skipped), 17 plugins and 113 API routes.
 - Real desktop acceptance **PASS** on Windows (typed and read back a marker in
   its own Notepad window). Real Burp acceptance **SKIP** because no Burp MCP
   endpoint is available here; the gated script is ready. Real system
   acceptance **PASS** including round-2 inventory and a real GGUF generation
   (`gguf.generate`); Wi-Fi (no WLAN interface reported) and Windows
   volume-read (no activatable CoreAudio endpoint in this session) honestly
-  reported unavailable.
-- Coverage: **63.2%** modern layers, **22.4%** overall.
+  reported unavailable. Real forge+MCP acceptance **PASS** (template and
+  LLM-drafted plugins created, validated, called over MCP, removed).
+- Coverage: **64.5%** modern layers, **23.5%** overall.
 - Container assets: static validation **PASS**; images remain unbuilt because
   Docker Desktop is not installed.
 

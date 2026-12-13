@@ -222,3 +222,18 @@ def test_system_inventory_round2(client):
     media = client.post("/api/system/media", json={"action": "next", "approved": True})
     assert media.status_code == 200
     assert media.json()["decision"] == "disabled"  # plugin off by default
+
+
+def test_forge_audit_and_gates(client):
+    audit = client.get("/api/forge/audit")
+    assert audit.status_code == 200
+    payload = audit.json()
+    assert payload["plugin_count"] >= 17
+    assert "system_os" in {p["name"] for p in payload["plugins"]}
+
+    created = client.post(
+        "/api/forge/create",
+        json={"name": "probe_plugin", "approved": True},
+    )
+    assert created.status_code == 200
+    assert created.json()["decision"] == "disabled"  # forge off by default

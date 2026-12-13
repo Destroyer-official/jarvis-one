@@ -46,6 +46,8 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 | System | OS info, processes, disks, network, user files, file ops (copy/move/trash/archive), clipboard, notifications, wallpaper/appearance/volume, app inventory; shell/launch/terminate/power/autostart gated | read on; actions off |
 | Monitor / Watcher | Metrics polling with threshold alerts; folder file-event watching | off |
 | Scheduler | Interval/daily/one-shot jobs that run safe tools unattended | off |
+| Self-create | Forge creates/validates/enables/removes new plugins (template, custom, or LLM-drafted); self-audit + config sync | off |
+| MCP server | All plugin tools over MCP (`jarvis mcp`, stdio/HTTP); dangerous tools refused unless explicitly opted in | on demand |
 
 Every optional capability reports `available: false` with a concrete reason
 when its dependency, model or service is missing. Nothing is downloaded
@@ -93,7 +95,9 @@ src/jarvis_one/
                 chat backends, MCP client, audit, redaction, backup
   plugins/      tts_kokoro, tts_spark, stt_whisper, wake_word, vad,
                 vision_yolo, research_avis, research_papers, research_deep,
-                security_burp, model_backends, automation_desktop
+                security_burp, model_backends, automation_desktop,
+                system_os, system_scheduler, system_monitor, system_watcher,
+                plugin_forge
   safety/       policy engine
   skills/       desktop control and automation helpers
   tools/        tool registry
@@ -126,7 +130,7 @@ streaming routes. The integration tests also run the real app lifespan through
 stack.
 
 Coverage is measured with branch coverage and gated at 55% for
-`platform` + `plugins` + `gateway` (currently 63.2%); the overall 22.4% is
+`platform` + `plugins` + `gateway` (currently 64.5%); the overall 23.5% is
 reported honestly because legacy modules still have thin tests.
 
 Real desktop and Burp acceptance tests are opt-in; see

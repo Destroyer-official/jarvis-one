@@ -1,0 +1,167 @@
+"""Unit tests for the plugin_forge plugin (tmp dirs, fake LLM router)."""
+
+from __future__ import annotations
+
+import asyncio
+
+from jarvis_one.platform import plugin_forge as forge_ops
+from jarvis_one.platform.events import EventBus
+from jarvis_one.platform.plugin import PluginContext
+from jarvis_one.plugins.plugin_forge.plugin import PluginForgePlugin
+
+
+def _plugin(tmp_path, *, enabled=True, models=None, extra_cfg=None):
+    cfg = {
+        "enabled": enabled,
+        "require_approval": True,
+        "audit_log": str(tmp_path / "logs" / "forge_audit.jsonl"),
+        "plugins_dir": str(tmp_path / "plugins"),
+        "plugins_config": str(tmp_path / "plugins.yaml"),
+        "tests_dir": str(tmp_path / "tests"),
+    }
+    cfg.update(extra_cfg or {})
+    plugin = PluginForgePlugin()
+    ctx = PluginContext(settings={"plugin_forge": cfg}, events=EventBus(), models=models)
+    asyncio.run(plugin.setup(ctx))
+    # tests tmp dir needs an initial valid config file
+    cfg_path = tmp_path / "plugins.yaml"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cfg_path.exists():
+        cfg_path.write_text("plugins:\n", encoding="utf-8")
+    return plugin
+
+
+def test_audit_tool(tmp_path):
+    plugin = _plugin(tmp_path)
+    result = asyncio.run(plugin._tool_audit())
+    assert result["available"] is True
+    assert result["plugin_count"] == 0
+
+
+def test_create_template_end_to_end(tmp_path):
+    plugin = _plugin(tmp_path)
+    result = asyncio.run(
+        plugin._tool_create(name="echo_probe", description="Echo probe", category="probe", approved=True)
+    )
+    assert result["ok"] is True
+    assert result["enabled"] is False
+    assert result["validation"]["ping"]["pong"] is True
+    assert (tmp_path / "plugins" / "echo_probe" / "plugin.py").exists()
+    config_text = (tmp_path / "plugins.yaml").read_text(encoding="utf-8")
+    assert "echo_probe:" in config_text
+    assert "enabled: false" in config_text
+
+
+def test_create_gates(tmp_path):
+    disabled = _plugin(tmp_path / "a", enabled=False)
+    (tmp_path / "a").mkdir(exist_ok=True)
+    result = asyncio.run(disabled._tool_create(name="x_probe", approved=True))
+    assert result["decision"] == "disabled"
+
+    plugin = _plugin(tmp_path / "b")
+    (tmp_path / "b").mkdir(exist_ok=True)
+    denied = asyncio.run(plugin._tool_create(name="x_probe", approved=False))
+    assert denied["decision"] == "approval_required"
+    bad_name = asyncio.run(plugin._tool_create(name="Bad Name", approved=True))
+    assert bad_name["allowed"] is False
+
+
+def test_create_dry_run_writes_nothing(tmp_path):
+    plugin = _plugin(tmp_path)
+    result = asyncio.run(plugin._tool_create(name="dry_probe", dry_run=True, approved=True))
+    assert result["dry_run"] is True
+    assert not (tmp_path / "plugins").exists()
+
+
+def test_create_custom_banned_code_rejected(tmp_path):
+    plugin = _plugin(tmp_path)
+    evil = "import subprocess\nclass Evil:\n    pass\n"
+    result = asyncio.run(plugin._tool_create(name="evil_probe", mode="custom", code=evil, approved=True))
+    assert result["allowed"] is False
+    assert result["findings"]
+    assert not (tmp_path / "plugins").exists()
+
+
+def test_create_custom_broken_code_rolled_back(tmp_path):
+    plugin = _plugin(tmp_path, extra_cfg={})
+    code = (
+        "from jarvis_one.platform.plugin import JarvisPlugin, ToolSpec\n"
+        "class BrokenProbePlugin(JarvisPlugin):\n"
+        "    name = 'broken_probe'\n"
+        "    def tools(self):\n"
+        "        return [ToolSpec('other.ping', 'x', self._ping)]\n"
+        "    async def _ping(self):\n"
+        "        return {}\n"
+    )
+    result = asyncio.run(plugin._tool_create(name="broken_probe", mode="custom", code=code, approved=True))
+    assert result["ok"] is False
+    assert result["rolled_back"] is True
+    assert not (tmp_path / "plugins" / "broken_probe").exists()
+
+
+class _FakeRouter:
+    def __init__(self, code: str):
+        self.code = code
+        self.calls: list = []
+
+    def chat_silent(self, messages=None, **kwargs):
+        self.calls.append((messages, kwargs))
+        return f"```python\n{self.code}\n```"
+
+
+def test_create_llm_with_fake_router(tmp_path):
+    code = forge_ops.render_plugin_files("llm_probe", "LLM probe", "probe")["plugin.py"]
+    router = _FakeRouter(code)
+    plugin = _plugin(tmp_path, models=router)
+    result = asyncio.run(
+        plugin._tool_create(name="llm_probe", description="LLM probe", category="probe", mode="llm", approved=True)
+    )
+    assert result["ok"] is True
+    assert result["mode"] == "llm"
+    assert router.calls
+    assert (tmp_path / "plugins" / "llm_probe" / "plugin.py").exists()
+
+
+def test_create_llm_without_router_unavailable(tmp_path):
+    plugin = _plugin(tmp_path, models=None)
+    result = asyncio.run(plugin._tool_create(name="llm_probe", mode="llm", approved=True))
+    assert result["available"] is False
+    assert "no model router" in result["reason"]
+
+
+def test_validate_enable_disable_remove(tmp_path):
+    plugin = _plugin(tmp_path)
+    created = asyncio.run(plugin._tool_create(name="echo_probe", approved=True))
+    assert created["ok"] is True
+
+    validated = asyncio.run(plugin._tool_validate(name="echo_probe", approved=True))
+    assert validated["ok"] is True
+
+    denied = asyncio.run(plugin._tool_enable(name="echo_probe", approved=False))
+    assert denied["decision"] == "approval_required"
+
+    enabled = asyncio.run(plugin._tool_enable(name="echo_probe", approved=True))
+    assert enabled["enabled"] is True
+    disabled = asyncio.run(plugin._tool_disable(name="echo_probe", approved=True))
+    assert disabled["enabled"] is False
+
+    mismatch = asyncio.run(plugin._tool_remove(name="echo_probe", confirm="nope", approved=True))
+    assert mismatch["decision"] == "confirm_mismatch"
+
+    removed = asyncio.run(plugin._tool_remove(name="echo_probe", confirm="echo_probe", approved=True))
+    assert removed["ok"] is True
+    assert not (tmp_path / "plugins" / "echo_probe").exists()
+    assert "echo_probe" not in (tmp_path / "plugins.yaml").read_text(encoding="utf-8")
+
+
+def test_sync_config_tool(tmp_path):
+    plugin = _plugin(tmp_path)
+    # scaffold directly (bypassing the tool) so config is missing the entry
+    forge_ops.scaffold_plugin(
+        "sync_probe", "d", "probe",
+        plugins_dir=tmp_path / "plugins", tests_dir=tmp_path / "tests",
+    )
+    result = asyncio.run(plugin._tool_sync_config(approved=True))
+    assert result["added"] == ["sync_probe"]
+    again = asyncio.run(plugin._tool_sync_config(approved=True))
+    assert again["added"] == []

@@ -1409,6 +1409,90 @@ async def watcher_stop(req: ApprovalRequest):
     return await (await _watcher_tool("watcher.stop")).handler(approved=req.approved)
 
 
+# ── Plugin forge (self-creation) ─────────────────────────────────────────────
+
+class ForgeCreateRequest(BaseModel):
+    name: str
+    description: str = ""
+    category: str = "custom"
+    safety: str = "safe"
+    mode: str = "template"
+    code: Optional[str] = None
+    dry_run: bool = False
+    approved: bool = False
+
+
+class ForgeNameRequest(BaseModel):
+    name: str
+    approved: bool = False
+
+
+class ForgeRemoveRequest(BaseModel):
+    name: str
+    confirm: str = ""
+    approved: bool = False
+
+
+async def _forge_tool(name: str):
+    tool = await _get_plugin_tool(name)
+    if tool is None:
+        raise HTTPException(status_code=503, detail="Plugin forge not available")
+    return tool
+
+
+@router.get("/api/forge/audit")
+async def forge_audit():
+    """Self-audit: plugin dirs vs config vs tests."""
+    return await (await _forge_tool("forge.audit")).handler()
+
+
+@router.post("/api/forge/create")
+async def forge_create(req: ForgeCreateRequest):
+    """Create + validate a new plugin, registered disabled (enabled + approval)."""
+    return await (await _forge_tool("forge.create")).handler(
+        name=req.name,
+        description=req.description,
+        category=req.category,
+        safety=req.safety,
+        mode=req.mode,
+        code=req.code,
+        dry_run=req.dry_run,
+        approved=req.approved,
+    )
+
+
+@router.post("/api/forge/validate")
+async def forge_validate(req: ForgeNameRequest):
+    """Validate an existing plugin package in a subprocess (approval)."""
+    return await (await _forge_tool("forge.validate")).handler(name=req.name, approved=req.approved)
+
+
+@router.post("/api/forge/enable")
+async def forge_enable(req: ForgeNameRequest):
+    """Enable a plugin in configs/plugins.yaml (approval)."""
+    return await (await _forge_tool("forge.enable")).handler(name=req.name, approved=req.approved)
+
+
+@router.post("/api/forge/disable")
+async def forge_disable(req: ForgeNameRequest):
+    """Disable a plugin in configs/plugins.yaml (approval)."""
+    return await (await _forge_tool("forge.disable")).handler(name=req.name, approved=req.approved)
+
+
+@router.post("/api/forge/remove")
+async def forge_remove(req: ForgeRemoveRequest):
+    """Remove a self-created plugin (approval + confirm=name)."""
+    return await (await _forge_tool("forge.remove")).handler(
+        name=req.name, confirm=req.confirm, approved=req.approved
+    )
+
+
+@router.post("/api/forge/sync-config")
+async def forge_sync_config(req: ApprovalRequest):
+    """Add missing disabled config entries for discovered plugins (approval)."""
+    return await (await _forge_tool("forge.sync_config")).handler(approved=req.approved)
+
+
 # ── WebSocket ────────────────────────────────────────────────────────────────
 
 @router.websocket("/api/ws/{session_id}")
