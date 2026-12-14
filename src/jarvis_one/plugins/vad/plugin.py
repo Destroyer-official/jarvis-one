@@ -12,7 +12,11 @@ from typing import Any, Optional
 
 import numpy as np
 import torch
-import torchaudio
+
+try:
+    import torchaudio
+except Exception:  # noqa: BLE001 — only needed for resampling; voice extra
+    torchaudio = None
 
 from jarvis_one.platform.voice import AudioChunk, SAMPLE_RATE
 from jarvis_one.platform.voice_providers import VADProvider

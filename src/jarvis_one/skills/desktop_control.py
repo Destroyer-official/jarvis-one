@@ -16,7 +16,7 @@ from dataclasses import dataclass
 try:
     import pyautogui
     PYAUTOGUI_AVAILABLE = True
-except ImportError:
+except Exception:  # noqa: BLE001 - headless Linux has no DISPLAY (KeyError, not ImportError)
     PYAUTOGUI_AVAILABLE = False
     logging.warning("pyautogui not available - mouse/keyboard control disabled")
 

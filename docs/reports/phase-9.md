@@ -611,5 +611,68 @@ was kept — it now runs as part of the suite.
 | Coverage (fresh) | **65.9% modern / 23.9% overall** |
 
 Docker: a real Engine build was started in WSL2 (Docker 29.1.3 +
-Compose 2.40.3 installed there); its outcome is recorded in §16/the
-docker README once the core image finishes building.
+Compose 2.40.3 installed there); completed in §16.
+
+## 16. Post-1.0 follow-up 8 — containers real, headless/plugin isolation hardening
+
+### 16.1 Docker core image: built, started, verified
+
+Building the core image for real (WSL engine) surfaced four defects, each
+fixed and committed:
+
+- The PyPI Linux torch wheel dragged in a multi-gigabyte CUDA stack. The
+  Dockerfile now preinstalls CPU-only torch (and torchaudio/torchvision only
+  for the voice/vision profiles) from the PyTorch CPU index and uses a
+  BuildKit pip cache mount so interrupted builds resume.
+- `evdev` (pynput's Linux backend) needs kernel headers to compile; the image
+  installs `build-essential`/`linux-libc-dev` only for the build and purges
+  them in the same layer.
+- Headless Linux crashed boot: `import pyautogui` raises `KeyError: 'DISPLAY'`,
+  not `ImportError`. `desktop_control` now catches `Exception`, and all 30
+  legacy optional imports in `final_integration` do the same (recorded as
+  import failures, never fatal).
+- `REPO_ROOT` was derived by walking up from `__file__`, which inside a wheel
+  install resolves to site-packages (`/usr/local/lib/python3.12/data`). Paths
+  now resolve via `JARVIS_HOME` first (image sets `/app`), then a source
+  checkout, then `/app`, then the cwd. The container boots as the non-root
+  user and writes only under `/app`.
+
+Result: `jarvis-one:core` builds and the container answers
+`GET /api/health` (200, memory tiers up) and serves the console (`GET /` 200).
+`scripts/acceptance/test_containers_real.py` (`JARVIS_ACCEPT_CONTAINERS=1`)
+automates build → up → health → console → down and passes. The WSL
+client-session lifecycle that kept killing long builds was worked around with
+a Windows scheduled task; that is local tooling, not part of the product.
+
+### 16.2 Plugin discovery isolation
+
+`PluginRegistry.discover()` imports every plugin module; one broken import
+(missing optional dep, e.g. `vad` without `torchaudio` in the core image)
+previously aborted discovery for all remaining plugins. Imports are now
+isolated per module, failures are recorded in `registry.failures`, and
+`vad`/`wake_word` treat their audio deps as optional (lazy-degrade with an
+honest reason). `registry.status()` can no longer raise on a broken
+`tools()`.
+
+### 16.3 Forge on read-only configs
+
+`configs/` is mounted read-only in Compose. The forge now catches `OSError`
+on every config writer: create/LLM-create roll back the generated package,
+enable/disable/sync/remove return `plugin config is not writable` and audit
+the failure. Covered by tests with a simulated read-only config.
+
+### 16.4 Verification
+
+| Check | Result |
+|---|---|
+| Unit + integration suite | **348 passed** |
+| Gateway e2e | **50/50 passed** |
+| Smoke | 13/13 modules; 17 plugins; 114 routes |
+| Real container acceptance | **PASS** (build + health + console, core profile) |
+| Static container validation | PASS (incl. real `compose config`) |
+| Coverage (fresh) | **65.9% modern / 24.0% overall** |
+
+Remaining honest gaps (unchanged): no real Burp instance (SSE fixture +
+dry-run policy proven instead), no activatable CoreAudio endpoint in this
+session (volume read unavailable; media keys work), no WLAN interface
+reported, and no elevated Windows Service (per-user logon startup instead).

@@ -19,7 +19,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
-import sounddevice as sd
+
+try:
+    import sounddevice as sd
+except Exception:  # noqa: BLE001 — audio device stack is a voice extra
+    sd = None
 
 from jarvis_one.platform.voice import AudioChunk, SAMPLE_RATE
 from jarvis_one.platform.voice_providers import WakeWordProvider
@@ -53,6 +57,11 @@ class WakeWordPlugin(WakeWordProvider):
         self.wake_words = list(cfg.get("wake_words", ["jarvis", "computer"]))
         self.sensitivity = float(cfg.get("wake_sensitivity", 0.8))
         self.auto_download = bool(cfg.get("wake_word_auto_download", False))
+
+        if sd is None:
+            self.error = "sounddevice is not installed (install requirements/voice.txt)"
+            logger.warning(self.error)
+            return
 
         try:
             import openwakeword  # noqa: PLC0415 - optional dependency
@@ -161,6 +170,10 @@ class WakeWordPlugin(WakeWordProvider):
     # ── listen loop ────────────────────────────────────────────────────
 
     def _listen_loop(self) -> None:
+        if sd is None:
+            logger.error("sounddevice is not installed; wake word listener cannot start")
+            self._listening = False
+            return
         try:
             with sd.InputStream(
                 samplerate=self.sample_rate,

@@ -13,7 +13,7 @@ import inspect
 import logging
 import pkgutil
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 from .plugin import JarvisPlugin, PluginContext, ToolSpec
 
@@ -71,7 +71,12 @@ class PluginRegistry:
             if info.name.startswith("_"):
                 continue
             module_name = f"{package}.{info.name}"
-            module = importlib.import_module(module_name)
+            try:
+                module = importlib.import_module(module_name)
+            except Exception as exc:  # noqa: BLE001 - one broken plugin must not hide the rest
+                self._failures[info.name] = f"import: {exc}"
+                logger.warning("Plugin import failed: %s: %s", module_name, exc)
+                continue
             for _, candidate in inspect.getmembers(module, inspect.isclass):
                 if (
                     issubclass(candidate, JarvisPlugin)
@@ -202,15 +207,22 @@ class PluginRegistry:
         return dict(self._failures)
 
     def status(self) -> list[dict[str, object]]:
-        return [
-            {
-                "name": plugin.name,
-                "version": plugin.version,
-                "capabilities": list(plugin.capabilities),
-                "tools": len(list(plugin.tools())),
-                "setup": plugin.name in self._setup_done,
-                "ok": plugin.name not in self._failures,
-                "error": self._failures.get(plugin.name),
-            }
-            for plugin in self._plugins.values()
-        ]
+        rows: list[dict[str, object]] = []
+        for plugin in self._plugins.values():
+            try:
+                tool_count = len(list(plugin.tools()))
+            except Exception as exc:  # noqa: BLE001 - status must not raise
+                tool_count = -1
+                logger.debug("tools() failed for %s: %s", plugin.name, exc)
+            rows.append(
+                {
+                    "name": plugin.name,
+                    "version": plugin.version,
+                    "capabilities": list(plugin.capabilities),
+                    "tools": tool_count,
+                    "setup": plugin.name in self._setup_done,
+                    "ok": plugin.name not in self._failures,
+                    "error": self._failures.get(plugin.name),
+                }
+            )
+        return rows

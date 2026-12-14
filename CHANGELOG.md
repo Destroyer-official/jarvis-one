@@ -23,7 +23,7 @@ The project follows a phase-based delivery plan; versions are dated.
 - **Coverage measurement** (`scripts/dev/coverage_report.py`): runs the branch
   coverage suite, prints a grouped summary, and enforces a 55% floor on
   `platform` + `plugins` + `gateway`. Current: **65.9%** modern layers,
-  **23.9%** overall (legacy modules included, reported honestly).
+  **24.0%** overall (legacy modules included, reported honestly).
 - **System / OS level** (`platform/system_ops.py`, `plugins/system_os`):
   read-only views (system info, processes, disks, network, user, installed
   and running apps, home-confined file listing, autostart status) work while
@@ -183,7 +183,7 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **342** unit/integration tests (8 new since the 334-test snapshot),
+- **348** unit/integration tests (14 new since the 334-test snapshot),
   gateway e2e **50/50**,
   `jarvis smoke` green with 13/13 modules (legacy ambient audio deliberately
   skipped), 17 plugins and 114 API routes.
@@ -197,9 +197,16 @@ The project follows a phase-based delivery plan; versions are dated.
   reported unavailable. Real forge+MCP acceptance **PASS** (template and
   LLM-drafted plugins created, validated, called over MCP, removed).
   Real media acceptance **PASS** (YOLO weights + local Whisper).
-- Coverage: **65.9%** modern layers, **23.9%** overall.
-- Container assets: static validation **PASS**; images remain unbuilt because
-  Docker Desktop is not installed.
+  Real container acceptance **PASS**: the core image builds (CPU-only torch,
+  BuildKit pip cache, `JARVIS_HOME=/app` path resolution) and the container
+  answers `/api/health` and serves the console on port 8000 via the Docker
+  engine in WSL. Remaining honest gaps: no real Burp instance, no activatable
+  CoreAudio endpoint in this session, no WLAN interface, and no elevated
+  Windows Service (per-user mechanisms documented).
+- Coverage: **65.9%** modern layers, **24.0%** overall.
+- Container assets: static validation **PASS** plus a real
+  `docker compose config` and build/run acceptance
+  (`scripts/acceptance/test_containers_real.py`).
 
 ## [1.0.0] — 2026-12-13
 

@@ -7,10 +7,30 @@ can move without scattering relative paths across the codebase.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
+
+def resolve_repo_root() -> Path:
+    """Resolve the project root for source checkouts and installed builds.
+
+    ``JARVIS_HOME`` wins when set (the container image uses ``/app``). A source
+    checkout resolves from this file's location. A wheel/site-packages install
+    falls back to ``/app`` when it exists, otherwise the current directory.
+    """
+    env = os.environ.get("JARVIS_HOME")
+    if env:
+        return Path(env).expanduser().resolve()
+    candidate = Path(__file__).resolve().parents[3]
+    if (candidate / "src" / "jarvis_one").is_dir():
+        return candidate
+    if Path("/app/src/jarvis_one").is_dir():
+        return Path("/app")
+    return Path.cwd()
+
+
 # file: <repo>/src/jarvis_one/platform/paths.py
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = resolve_repo_root()
 
 SRC_DIR = REPO_ROOT / "src"
 PACKAGE_DIR = SRC_DIR / "jarvis_one"

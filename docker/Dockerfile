@@ -15,6 +15,7 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    JARVIS_HOME=/app \
     JARVIS__GATEWAY__HOST=0.0.0.0 \
     JARVIS__GATEWAY__PORT=8000
 
@@ -28,12 +29,16 @@ ARG TORCH_CPU_INDEX=https://download.pytorch.org/whl/cpu
 WORKDIR /app
 
 # curl is used by the health check; libgl/ffmpeg support vision and audio.
+# build-essential + linux-libc-dev are needed to compile evdev (pynput's Linux
+# backend) and are purged again after the Python install.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         curl \
         ffmpeg \
         libgl1 \
         libglib2.0-0 \
+        build-essential \
+        linux-libc-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements ./requirements
@@ -41,13 +46,24 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 
 # CPU torch is installed first so the resolver sees it as satisfied; a cache
-# mount keeps pip downloads across retries (BuildKit docker driver).
+# mount keeps pip downloads across retries (BuildKit docker driver). Voice and
+# vision extras need the matching torchaudio/torchvision builds from the same
+# CPU index, otherwise pip would pull CUDA-linked wheels from PyPI.
 RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install --upgrade pip \
-    && python -m pip install --index-url "$TORCH_CPU_INDEX" torch \
+    && if [ -z "$JARVIS_EXTRAS" ]; then \
+         python -m pip install --index-url "$TORCH_CPU_INDEX" torch; \
+       else \
+         packages="torch"; \
+         case "$JARVIS_EXTRAS" in *voice*) packages="$packages torchaudio" ;; esac; \
+         case "$JARVIS_EXTRAS" in *vision*) packages="$packages torchvision" ;; esac; \
+         python -m pip install --index-url "$TORCH_CPU_INDEX" $packages; \
+       fi \
     && python -m pip install -r requirements/core.txt \
     && if [ -n "$JARVIS_EXTRAS" ]; then python -m pip install -r "$JARVIS_EXTRAS"; fi \
-    && python -m pip install --no-deps .
+    && python -m pip install --no-deps . \
+    && apt-get purge -y --auto-remove build-essential linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY configs ./configs
 

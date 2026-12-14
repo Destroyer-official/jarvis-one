@@ -179,8 +179,13 @@ artifacts\venv\Scripts\python.exe scripts\dev\test_gateway_e2e.py
 # CLI smoke: doctor, kernel boot, plugin discovery, route table
 artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main smoke
 
-# Static Docker/Compose validation (no engine needed; does not claim a build)
+# Static Docker/Compose validation (runs a real compose config when Docker is
+# available natively or in WSL; does not claim a build)
 artifacts\venv\Scripts\python.exe scripts\dev\validate_containers.py
+
+# Real container acceptance (opt-in): builds + runs the core image for real
+$env:JARVIS_ACCEPT_CONTAINERS = "1"
+artifacts\venv\Scripts\python.exe scripts\acceptance\test_containers_real.py
 ```
 
 Two acceptance tests need real services and are opt-in. They skip cleanly when
@@ -199,9 +204,9 @@ artifacts\venv\Scripts\python.exe scripts\acceptance\test_desktop_real.py
 
 The desktop acceptance test is Windows-only, requires `pywin32`/`pyautogui`,
 and refuses to type unless its own newly created window is foreground. Run it
-on an interactive desktop, not over a disconnected session. Docker images are
-still unbuilt until `docker compose build` runs on a machine with Docker
-Desktop; the static validator checks structure only and says so.
+on an interactive desktop, not over a disconnected session. The core container
+image is built and run-verified (`JARVIS_ACCEPT_CONTAINERS=1`); the static
+validator checks structure plus a real `docker compose config`.
 
 ## 10. System / OS level
 

@@ -151,3 +151,23 @@ def test_refresh_discovery_picks_up_new_plugin(tmp_path, monkeypatch):
     assert spec is not None
     assert spec.name == "beta.ping"
     assert "beta" in registry.plugins
+
+
+def test_discovery_isolates_broken_plugin_imports(tmp_path, monkeypatch):
+    """A plugin with a missing optional dependency must not hide healthy ones."""
+    package = tmp_path / "brokenpkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "good.py").write_text(
+        _PLUGIN_SOURCE.format(cls="GoodPlugin", plug="good"), encoding="utf-8"
+    )
+    (package / "bad.py").write_text(
+        "raise RuntimeError('missing optional dependency')\n", encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    registry = PluginRegistry(PluginContext(settings={}, events=EventBus()))
+    assert registry.discover(package="brokenpkg") == ["good"]
+    assert "bad" in registry.failures
+    assert "missing optional dependency" in registry.failures["bad"]
+    assert asyncio.run(registry.ensure_tool("good.ping")) is not None

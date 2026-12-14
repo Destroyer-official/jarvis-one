@@ -56,123 +56,123 @@ _import_failures: dict[str, str] = {}
 
 try:
     from jarvis_one.core.autonomous_core import AutonomousCore
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.autonomous_core"] = str(exc)
 try:
     from jarvis_one.core.environmental_monitor import EnvironmentalMonitor
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.environmental_monitor"] = str(exc)
 try:
     from jarvis_one.core.decision_engine import DecisionEngine
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.decision_engine"] = str(exc)
 try:
     from jarvis_one.skills.action_executor import ActionExecutor
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.skills.action_executor"] = str(exc)
 try:
     from jarvis_one.core.pattern_learner import PatternLearner
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.pattern_learner"] = str(exc)
 try:
     from jarvis_one.agents.goal_manager import GoalManager
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.agents.goal_manager"] = str(exc)
 try:
     from jarvis_one.core.autonomous_task_queue import AutonomousTaskQueue
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.autonomous_task_queue"] = str(exc)
 try:
     from jarvis_one.core.code_deployer import CodeDeployer
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.code_deployer"] = str(exc)
 try:
     from jarvis_one.core.self_evolution import SelfEvolution
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.self_evolution"] = str(exc)
 try:
     from jarvis_one.skills.web_scraper import WebScraper
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.skills.web_scraper"] = str(exc)
 try:
     from jarvis_one.ui.ambient_audio import AmbientAudioMonitor
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.ui.ambient_audio"] = str(exc)
 try:
     from jarvis_one.core.information_capture import InformationCapture
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.information_capture"] = str(exc)
 try:
     from jarvis_one.skills.data_mining import DataMiningSystem as DataMining
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.skills.data_mining"] = str(exc)
 try:
     from jarvis_one.core.omniscient_access import OmniscientInformationAccess as OmniscientAccess
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.omniscient_access"] = str(exc)
 try:
     from jarvis_one.ui.resource_acquisition import ResourceAcquisition
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.ui.resource_acquisition"] = str(exc)
 try:
     from jarvis_one.safety.security_stealth import SecurityStealth
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.safety.security_stealth"] = str(exc)
 try:
     from jarvis_one.agents.problem_solver import ProblemSolver
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.agents.problem_solver"] = str(exc)
 try:
     from jarvis_one.core.experimentation import ExperimentationEngine as Experimentation
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.experimentation"] = str(exc)
 try:
     from jarvis_one.agents.financial_manager import FinancialManager
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.agents.financial_manager"] = str(exc)
 try:
     from jarvis_one.agents.social_media_manager import SocialMediaManager
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.agents.social_media_manager"] = str(exc)
 try:
     from jarvis_one.skills.hardware_controller import HardwareController
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.skills.hardware_controller"] = str(exc)
 try:
     from jarvis_one.core.content_creator import ContentCreator
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.content_creator"] = str(exc)
 try:
     from jarvis_one.agents.relationship_manager import RelationshipManager
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.agents.relationship_manager"] = str(exc)
 try:
     from jarvis_one.core.predictive_execution import PredictiveExecutor as PredictiveExecution
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.predictive_execution"] = str(exc)
 try:
     from jarvis_one.core.task_takeover import TaskTakeover
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.task_takeover"] = str(exc)
 try:
     from jarvis_one.safety.system_domination import SystemDomination
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.safety.system_domination"] = str(exc)
 try:
     from jarvis_one.core.autonomous_communication import AutonomousCommunication
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.autonomous_communication"] = str(exc)
 try:
     from jarvis_one.skills.desktop_control import DesktopControlModule as DesktopControl
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.skills.desktop_control"] = str(exc)
 try:
     from jarvis_one.core.self_deployment import SelfDeployment
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.core.self_deployment"] = str(exc)
 try:
     from jarvis_one.memory.persistence_manager import PersistenceManager
-except ImportError as exc:
+except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.memory.persistence_manager"] = str(exc)
 
 logger = logging.getLogger(__name__)
