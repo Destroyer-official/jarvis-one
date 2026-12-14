@@ -14,13 +14,16 @@ FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     JARVIS__GATEWAY__HOST=0.0.0.0 \
     JARVIS__GATEWAY__PORT=8000
 
 ARG JARVIS_EXTRAS=""
 ARG DEBIAN_FRONTEND=noninteractive
+# CPU-only torch build index. The core set pulls torch transitively through
+# sentence-transformers; the default Linux wheel drags in a multi-gigabyte
+# CUDA stack that these containers never use.
+ARG TORCH_CPU_INDEX=https://download.pytorch.org/whl/cpu
 
 WORKDIR /app
 
@@ -37,7 +40,11 @@ COPY requirements ./requirements
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-RUN python -m pip install --upgrade pip \
+# CPU torch is installed first so the resolver sees it as satisfied; a cache
+# mount keeps pip downloads across retries (BuildKit docker driver).
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --upgrade pip \
+    && python -m pip install --index-url "$TORCH_CPU_INDEX" torch \
     && python -m pip install -r requirements/core.txt \
     && if [ -n "$JARVIS_EXTRAS" ]; then python -m pip install -r "$JARVIS_EXTRAS"; fi \
     && python -m pip install --no-deps .

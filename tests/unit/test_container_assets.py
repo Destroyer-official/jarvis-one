@@ -28,6 +28,19 @@ def test_compose_is_structurally_valid():
     assert validator.validate_compose() == []
 
 
+def test_cpu_torch_is_preinstalled():
+    """The core set pulls torch transitively; the image must not drag in CUDA."""
+    text = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
+    torch_line = next(
+        (line.strip() for line in text.splitlines() if '"$TORCH_CPU_INDEX" torch' in line),
+        "",
+    )
+    assert torch_line, "Dockerfile must preinstall CPU torch"
+    # the CPU install must come before the core requirements install in the RUN
+    run_block = text[text.index("RUN --mount"):] if "RUN --mount" in text else text
+    assert run_block.index("$TORCH_CPU_INDEX") < run_block.index("requirements/core.txt")
+
+
 def test_continuation_lines_are_joined(tmp_path):
     dockerfile = tmp_path / "Dockerfile"
     dockerfile.write_text(

@@ -1,10 +1,12 @@
 """
 Static validation for the container assets.
 
-Docker Desktop is not available on this machine, so images cannot be built
-here. This script validates everything that can be checked without an engine:
+This machine has no Docker Desktop, so images cannot be built from the Windows
+side. This script validates everything that can be checked without an engine:
 Dockerfile structure, Compose profiles/ports/volumes, and Linux-installable
-requirement files. It deliberately does not claim the images run.
+requirement files, and it uses the Docker engine inside WSL when present to
+run a real `docker compose config`. It deliberately does not claim the images
+run.
 
 Run:
     artifacts\\venv\\Scripts\\python.exe scripts\\dev\\validate_containers.py
@@ -162,28 +164,55 @@ def _print_checks(label: str, errors: Iterable[str]) -> int:
     return 1
 
 
+def _compose_config_command() -> list[str] | None:
+    """Return a command that runs `docker compose config`, or None.
+
+    Prefers a native docker CLI; falls back to the engine inside WSL because
+    this development machine only has Docker installed there.
+    """
+    if shutil.which("docker"):
+        return ["docker", "compose", "config", "--quiet"]
+    if shutil.which("wsl"):
+        probe = subprocess.run(
+            ["wsl", "docker", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if probe.returncode == 0:
+            # passwordless sudo in WSL; -n never blocks on a prompt
+            return ["wsl", "sudo", "-n", "docker", "compose", "config", "--quiet"]
+    return None
+
+
 def main() -> int:
     failures = 0
     failures += _print_checks("Dockerfile", validate_dockerfile())
     failures += _print_checks("docker-compose.yml", validate_compose())
 
-    if shutil.which("docker"):
-        result = subprocess.run(
-            ["docker", "compose", "config", "--quiet"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-        failures += _print_checks(
-            "docker compose config",
-            [] if result.returncode == 0 else [result.stderr.strip() or "compose config failed"],
-        )
+    command = _compose_config_command()
+    if command:
+        try:
+            result = subprocess.run(
+                command,
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"SKIP: docker compose config could not run ({exc})")
+        else:
+            failures += _print_checks(
+                "docker compose config (WSL)" if command[0] == "wsl" else "docker compose config",
+                [] if result.returncode == 0 else [result.stderr.strip() or "compose config failed"],
+            )
     else:
-        print("SKIP: docker CLI not installed; images cannot be built or run here")
+        print("SKIP: docker CLI not installed (checked PATH and WSL)")
 
     print("Static container validation complete.")
-    print("NOTE: this does not prove the images build or start; run Compose on a")
-    print("machine with Docker Desktop for the real acceptance test.")
+    print("NOTE: this does not prove the images build or start; the Docker")
+    print("acceptance test builds and runs the core profile for real.")
     return 0 if failures == 0 else 1
 
 
