@@ -200,7 +200,11 @@ class PluginForgePlugin(JarvisPlugin):
         return await asyncio.to_thread(forge_ops.validate_plugin_dir, self.plugins_dir / name)
 
     def _register(self, name: str, category: str, safety: str) -> dict[str, Any]:
-        return forge_ops.register_plugin_config(self.config_path, name, category=category, safety=safety if safety in ("safe", "caution", "dangerous") else "safe")
+        try:
+            return forge_ops.register_plugin_config(self.config_path, name, category=category, safety=safety if safety in ("safe", "caution", "dangerous") else "safe")
+        except OSError as exc:
+            # e.g. read-only configs mount inside a container
+            return {"ok": False, "registered": False, "reason": f"plugin config is not writable ({self.config_path}): {exc}"}
 
     # ── tools ───────────────────────────────────────────────────────────
 
@@ -264,6 +268,19 @@ class PluginForgePlugin(JarvisPlugin):
             }
 
         registered = self._register(name, str(category or "custom"), str(safety or "safe"))
+        if not registered.get("ok"):
+            removed = forge_ops.remove_plugin(name, plugins_dir=self.plugins_dir, tests_dir=self.tests_dir)
+            self._audit(action=action, decision="config_write_failed", params=params, outcome="error", detail=str(registered.get("reason"))[:300])
+            return {
+                "allowed": True,
+                "ok": False,
+                "name": name,
+                "mode": mode,
+                "validation": validation,
+                "config": registered,
+                "rolled_back": bool(removed.get("existed")),
+                "reason": registered.get("reason"),
+            }
         self._audit(action=action, decision="allowed", params={**params, "tools": len(validation.get("tools") or [])}, outcome="ok")
         await self._publish("forge.created", {"name": name, "mode": mode, "registered": registered.get("registered")})
         return {
@@ -345,6 +362,20 @@ class PluginForgePlugin(JarvisPlugin):
             validation = await self._validate(name)
             if validation.get("ok"):
                 registered = self._register(name, str(category or "custom"), str(safety or "safe"))
+                if not registered.get("ok"):
+                    removed = forge_ops.remove_plugin(name, plugins_dir=self.plugins_dir, tests_dir=self.tests_dir)
+                    self._audit(action=action, decision="config_write_failed", params=params, outcome="error", detail=str(registered.get("reason"))[:300])
+                    return {
+                        "allowed": True,
+                        "ok": False,
+                        "name": name,
+                        "mode": "llm",
+                        "attempt": attempt,
+                        "validation": validation,
+                        "config": registered,
+                        "rolled_back": bool(removed.get("existed")),
+                        "reason": registered.get("reason"),
+                    }
                 self._audit(action=action, decision="allowed", params=params, outcome="ok")
                 await self._publish("forge.created", {"name": name, "mode": "llm", "attempt": attempt})
                 return {
@@ -396,7 +427,10 @@ class PluginForgePlugin(JarvisPlugin):
         blocked = self._guard(action, approved)
         if blocked is not None:
             return self._block(action, blocked, params)
-        result = forge_ops.set_plugin_enabled(self.config_path, name, enabled)
+        try:
+            result = forge_ops.set_plugin_enabled(self.config_path, name, enabled)
+        except OSError as exc:
+            result = {"ok": False, "reason": f"plugin config is not writable ({self.config_path}): {exc}"}
         self._audit(action=action, decision="allowed" if result.get("ok") else "error", params=params, outcome="ok" if result.get("ok") else "error", detail=result.get("reason"))
         await self._publish(f"forge.{action}d", params)
         return {"allowed": True, **result}
@@ -411,12 +445,17 @@ class PluginForgePlugin(JarvisPlugin):
             reason = "confirm must equal the plugin name"
             self._audit(action=action, decision="confirm_mismatch", params=params, outcome="blocked", detail=reason)
             return {"allowed": False, "decision": "confirm_mismatch", "reason": reason, "action": action}
-        result = forge_ops.remove_plugin(
-            str(name or ""),
-            plugins_dir=self.plugins_dir,
-            config_path=self.config_path,
-            tests_dir=self.tests_dir,
-        )
+        try:
+            result = forge_ops.remove_plugin(
+                str(name or ""),
+                plugins_dir=self.plugins_dir,
+                config_path=self.config_path,
+                tests_dir=self.tests_dir,
+            )
+        except OSError as exc:
+            reason = f"plugin config is not writable ({self.config_path}): {exc}"
+            self._audit(action=action, decision="error", params=params, outcome="error", detail=reason[:300])
+            return {"allowed": True, "ok": False, "reason": reason}
         self._audit(action=action, decision="allowed" if result.get("ok") else "error", params=params, outcome="ok" if result.get("ok") else "error", detail=result.get("reason"))
         await self._publish("forge.removed", {"name": name, "existed": result.get("existed")})
         return {"allowed": True, **result}
@@ -426,7 +465,12 @@ class PluginForgePlugin(JarvisPlugin):
         blocked = self._guard(action, approved)
         if blocked is not None:
             return self._block(action, blocked, {})
-        result = forge_ops.sync_plugins_config(plugins_dir=self.plugins_dir, config_path=self.config_path)
+        try:
+            result = forge_ops.sync_plugins_config(plugins_dir=self.plugins_dir, config_path=self.config_path)
+        except OSError as exc:
+            reason = f"plugin config is not writable ({self.config_path}): {exc}"
+            self._audit(action=action, decision="error", params={}, outcome="error", detail=reason[:300])
+            return {"allowed": True, "ok": False, "reason": reason}
         self._audit(action=action, decision="allowed", params={}, outcome="ok", detail=f"added={result.get('added')}")
         await self._publish("forge.sync_config", {"added": result.get("added")})
         return {"allowed": True, **result}

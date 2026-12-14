@@ -203,3 +203,35 @@ def test_create_tests_rolls_back_on_failure(tmp_path):
     assert result["ok"] is False
     assert result["rolled_back"] is True
     assert not (tmp_path / "tests" / "test_smoke_probe_plugin.py").exists()
+
+
+def test_read_only_config_rolls_back_create(tmp_path, monkeypatch):
+    """A read-only configs mount (e.g. in a container) must fail honestly."""
+    plugin = _plugin(tmp_path)
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only filesystem")
+
+    monkeypatch.setattr(forge_ops, "register_plugin_config", read_only)
+    result = asyncio.run(plugin._tool_create(name="ro_probe", approved=True))
+    assert result["ok"] is False
+    assert result["rolled_back"] is True
+    assert "not writable" in result["reason"]
+    assert not (tmp_path / "plugins" / "ro_probe").exists()
+
+
+def test_read_only_config_reports_enable_and_sync(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only filesystem")
+
+    monkeypatch.setattr(forge_ops, "set_plugin_enabled", read_only)
+    enabled = asyncio.run(plugin._tool_enable(name="missing_probe", approved=True))
+    assert enabled["ok"] is False
+    assert "not writable" in enabled["reason"]
+
+    monkeypatch.setattr(forge_ops, "sync_plugins_config", read_only)
+    synced = asyncio.run(plugin._tool_sync_config(approved=True))
+    assert synced["ok"] is False
+    assert "not writable" in synced["reason"]
