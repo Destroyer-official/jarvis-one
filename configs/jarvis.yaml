@@ -48,6 +48,9 @@ gateway:
   port: 8000
   cors_origins: []
   request_timeout: 120
+  # Optional bearer token for /api/* (prefer env JARVIS_GATEWAY_TOKEN; never
+  # commit a real value here). Required when host is not loopback.
+  # auth_token: ""
 
 voice:
   enabled: false

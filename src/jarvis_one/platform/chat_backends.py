@@ -62,6 +62,22 @@ def _resolve(path_value: str) -> Path:
     return path if path.is_absolute() else REPO_ROOT / path
 
 
+def _grammar_for_schema(schema: dict[str, Any]) -> Any:
+    """Build a llama.cpp GBNF grammar from a JSON Schema (structured output)."""
+    import json as _json
+
+    try:
+        from llama_cpp.llama_grammar import LlamaGrammar
+    except Exception as exc:  # noqa: BLE001
+        raise ChatBackendError(
+            f"json_schema structured output requires llama-cpp grammar support: {exc}"
+        ) from exc
+    try:
+        return LlamaGrammar.from_json_schema(_json.dumps(schema))
+    except Exception as exc:  # noqa: BLE001
+        raise ChatBackendError(f"could not build grammar from json_schema: {exc}") from exc
+
+
 @dataclass
 class OllamaChatBackend(ChatBackend):
     """Local Ollama HTTP backend."""
@@ -76,13 +92,53 @@ class OllamaChatBackend(ChatBackend):
     _last_error: Optional[str] = None
     _cache_seconds: float = 30.0
 
+    def _model_present(self, payload: Any) -> bool:
+        """True when the tags payload lists the configured model."""
+        models = (payload or {}).get("models") if isinstance(payload, dict) else None
+        for entry in models or []:
+            if not isinstance(entry, dict):
+                continue
+            for key in ("name", "model"):
+                candidate = str(entry.get(key) or "")
+                if candidate == self.model or candidate.startswith(self.model + ":"):
+                    return True
+        return False
+
     async def _probe(self) -> bool:
         url = self.host.rstrip("/") + "/api/tags"
         try:
             async with httpx.AsyncClient(timeout=min(3.0, self.timeout)) as client:
                 response = await client.get(url)
-            self._available = response.status_code == 200
-            self._last_error = None if self._available else f"HTTP {response.status_code}"
+            if response.status_code != 200:
+                self._available = False
+                self._last_error = f"HTTP {response.status_code}"
+            else:
+                payload = None
+                try:
+                    payload = response.json()
+                except Exception as exc:  # noqa: BLE001
+                    self._available = False
+                    self._last_error = f"Ollama tags response was not valid JSON: {exc}"
+                if payload is not None and self._model_present(payload):
+                    self._available = True
+                    self._last_error = None
+                elif payload is not None:
+                    self._available = False
+                    names = [
+                        str(e.get("name") or e.get("model") or "")
+                        for e in (payload.get("models") or [])
+                        if isinstance(e, dict)
+                    ]
+                    names = [n for n in names if n]
+                    if names:
+                        self._last_error = (
+                            f"Ollama reachable but model {self.model} is not pulled "
+                            f"(available: {', '.join(names[:8])}; run: ollama pull {self.model})"
+                        )
+                    else:
+                        self._last_error = (
+                            f"Ollama reachable but no models pulled (run: ollama pull {self.model})"
+                        )
         except Exception as exc:  # noqa: BLE001
             self._available = False
             self._last_error = str(exc) or type(exc).__name__
@@ -96,7 +152,7 @@ class OllamaChatBackend(ChatBackend):
             "name": self.name,
             "kind": self.kind,
             "available": self._available,
-            "reason": "Ollama is reachable" if self._available else self._last_error,
+            "reason": "Ollama reachable and model present" if self._available else self._last_error,
             "host": self.host,
             "model": self.model,
             "local": True,
@@ -110,6 +166,10 @@ class OllamaChatBackend(ChatBackend):
         temperature: float = 0.7,
         max_tokens: int = 512,
     ) -> dict[str, Any]:
+        # Short-circuit a known-down backend instead of paying a POST attempt.
+        st = await self.status()
+        if not st.get("available"):
+            raise ChatBackendError(str(st.get("reason") or "Ollama unavailable"))
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -386,14 +446,19 @@ class GGUFChatBackend(ChatBackend):
         system: Optional[str],
         temperature: float,
         max_tokens: int,
+        json_schema: Optional[dict[str, Any]] = None,
     ) -> str:
         llama = self._load()
         text = f"{system}\n\n{prompt}" if system else prompt
+        kwargs: dict[str, Any] = {}
+        if json_schema is not None:
+            kwargs["grammar"] = _grammar_for_schema(json_schema)
         output = llama(
             text,
             max_tokens=int(max_tokens or 512),
             temperature=float(temperature),
             echo=False,
+            **kwargs,
         )
         if isinstance(output, dict):
             choices = output.get("choices") or []
@@ -409,13 +474,14 @@ class GGUFChatBackend(ChatBackend):
         system: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 512,
+        json_schema: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         status = await self.status()
         if not status["available"]:
             raise ChatBackendError(status["reason"] or "backend unavailable")
         try:
             content = await asyncio.to_thread(
-                self._generate_sync, prompt, system, temperature, max_tokens
+                self._generate_sync, prompt, system, temperature, max_tokens, json_schema
             )
         except ChatBackendError:
             raise

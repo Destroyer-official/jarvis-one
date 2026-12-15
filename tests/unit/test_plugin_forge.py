@@ -143,3 +143,45 @@ def test_remove_plugin_roundtrip(tmp_path):
     assert not (plugins_dir / "gone_probe").exists()
     assert not (tests_dir / "test_gone_probe_plugin.py").exists()
     assert "gone_probe" not in cfg.read_text(encoding="utf-8")
+
+
+def test_register_inserts_under_plugins_section_not_eof(tmp_path):
+    import yaml
+
+    cfg = tmp_path / "plugins.yaml"
+    # File ends with a different top-level section: appending at EOF would
+    # silently register the plugin under `other:` instead of `plugins:`.
+    cfg.write_text(
+        "plugins:\n"
+        "  existing_probe:\n"
+        "    enabled: true\n"
+        "other_top:\n"
+        "  setting: 1\n",
+        encoding="utf-8",
+    )
+    result = forge.register_plugin_config(cfg, "new_probe", category="probe")
+    assert result["ok"] is True
+    payload = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert "new_probe" in payload["plugins"]
+    assert payload["plugins"]["new_probe"]["enabled"] is False
+    assert payload["other_top"] == {"setting": 1}
+
+
+def test_set_plugin_enabled_accepts_capitalized_bool(tmp_path):
+    cfg = tmp_path / "plugins.yaml"
+    cfg.write_text(
+        "plugins:\n  cap_probe:\n    enabled: False\n",
+        encoding="utf-8",
+    )
+    result = forge.set_plugin_enabled(cfg, "cap_probe", True)
+    assert result["ok"] is True
+    assert "enabled: true" in cfg.read_text(encoding="utf-8")
+
+
+def test_scan_bans_subprocess_creation_and_getattr():
+    shell = forge.scan_code_safety(
+        "import asyncio\nasync def go():\n    return await asyncio.create_subprocess_shell('id')\n"
+    )
+    assert shell["ok"] is False
+    dyn = forge.scan_code_safety("x = getattr(__import__('os'), 'sy' + 'stem')\n")
+    assert dyn["ok"] is False

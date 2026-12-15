@@ -50,7 +50,12 @@ _ALLOWED_IMPORT_ROOTS = {
     "math", "datetime", "collections", "pathlib", "asyncio", "abc",
     "enum", "functools", "itertools", "string", "textwrap", "time",
 }
-_BANNED_CALLS = {"eval", "exec", "compile", "open", "input", "__import__", "breakpoint"}
+_BANNED_CALLS = {"eval", "exec", "compile", "open", "input", "__import__", "breakpoint", "getattr"}
+_BANNED_ATTRS = {
+    "system", "popen", "execv", "spawnl",
+    "create_subprocess_shell", "create_subprocess_exec",
+    "execvpe", "execl", "execle", "execlp", "spawnv", "spawnve",
+}
 
 
 def validate_plugin_name(name: str) -> tuple[bool, str]:
@@ -260,7 +265,13 @@ def render_plugin_files(
 
 
 def scan_code_safety(code: str) -> dict[str, Any]:
-    """AST scan: reject non-allowlisted imports and dangerous calls."""
+    """AST scan: reject non-allowlisted imports and dangerous calls.
+
+    Defence in depth, not a sandbox: validation still executes the plugin's
+    setup() in a subprocess with user privileges, and allowlisted roots such
+    as `jarvis_one`/`pathlib`/`asyncio` remain powerful. Treat scanned code
+    as trusted-but-reviewed, never as proven safe.
+    """
     findings: list[str] = []
     try:
         tree = ast.parse(code or "")
@@ -280,7 +291,7 @@ def scan_code_safety(code: str) -> dict[str, Any]:
             func = node.func
             if isinstance(func, ast.Name) and func.id in _BANNED_CALLS:
                 findings.append(f"call to {func.id}() is banned in generated code")
-            elif isinstance(func, ast.Attribute) and func.attr in {"system", "popen", "execv", "spawnl"}:
+            elif isinstance(func, ast.Attribute) and func.attr in _BANNED_ATTRS:
                 findings.append(f"call to .{func.attr}() is banned in generated code")
     return {"ok": not findings, "findings": findings}
 
@@ -524,7 +535,20 @@ def register_plugin_config(
         f"    category: {category}",
         f"    safety: {safety}",
     ]
-    lines.extend(block)
+    # Insert at the end of the plugins: section (not at EOF, where a trailing
+    # top-level section would swallow the entry).
+    plugins_at: Optional[int] = None
+    insert_at = len(lines)
+    for index, line in enumerate(lines):
+        if re.match(r"^plugins:\s*(#.*)?$", line):
+            plugins_at = index
+            continue
+        if plugins_at is not None and line.strip() and not line.startswith((" ", "\t")):
+            insert_at = index
+            break
+    while insert_at > 0 and not lines[insert_at - 1].strip():
+        insert_at -= 1
+    lines[insert_at:insert_at] = block
     _write_lines(config_path, lines)
     return {"ok": True, "registered": True, "name": name}
 
@@ -537,7 +561,7 @@ def set_plugin_enabled(config_path: Path, name: str, enabled: bool) -> dict[str,
         return {"ok": False, "reason": f"no config entry for {name!r}"}
     start, end = block
     for index in range(start + 1, end):
-        match = re.match(r"^(\s+enabled:\s*)(true|false)(\s*(?:#.*)?)$", lines[index])
+        match = re.match(r"^(\s+enabled:\s*)(true|false)(\s*(?:#.*)?)$", lines[index], re.IGNORECASE)
         if match:
             lines[index] = f"{match.group(1)}{'true' if enabled else 'false'}{match.group(3)}"
             _write_lines(config_path, lines)

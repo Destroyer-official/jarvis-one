@@ -45,17 +45,32 @@ def docker_prefix() -> list[str] | None:
     if shutil.which("wsl"):
         probe = subprocess.run(["wsl", "docker", "--version"], capture_output=True, text=True, timeout=60)
         if probe.returncode == 0:
-            return ["wsl", "sudo", "-n", "docker"]
+            # -E preserves the forwarded JARVIS_GATEWAY_TOKEN for compose interpolation.
+            return ["wsl", "sudo", "-n", "-E", "docker"]
     return None
 
 
 def compose(prefix: list[str], *args: str, timeout: int = 3600) -> subprocess.CompletedProcess:
+    env = {**os.environ}
+    # Containers bind 0.0.0.0, which the gateway refuses without a token
+    # (fail-closed bind guard); supply a test token for the acceptance run.
+    env.setdefault("JARVIS_GATEWAY_TOKEN", "container-acceptance-token-1234567890")
+    if prefix and prefix[0] == "wsl":
+        # Forward the token into the WSL shell environment for compose interpolation.
+        existing = env.get("WSLENV", "")
+        parts = [p for p in existing.split(":") if p]
+        if "JARVIS_GATEWAY_TOKEN" not in parts:
+            parts.append("JARVIS_GATEWAY_TOKEN")
+        env["WSLENV"] = ":".join(parts)
     return subprocess.run(
         [*prefix, "compose", *args],
         cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
+        env=env,
     )
 
 

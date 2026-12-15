@@ -58,8 +58,19 @@ def _check_dir(path: Path, label: str, optional: bool = False) -> tuple[str, boo
 def _check_port(host: str, port: int) -> tuple[str, bool, str]:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.5)
-        ok = sock.connect_ex((host, port)) != 0  # free = available
-    return f"port {port}", ok, f"port {port}: {'free' if ok else 'in use'}"
+        free = sock.connect_ex((host, port)) != 0  # free = available
+    if free:
+        return f"port {port}", True, f"port {port}: free"
+    # In use: acceptable when a healthy JARVIS gateway already owns it
+    # (e.g. the Windows Service / `jarvis up` is running).
+    try:
+        with urllib.request.urlopen(f"http://{host}:{port}/api/health", timeout=1.5) as response:
+            payload = json.loads(response.read().decode("utf-8", "replace"))
+        if response.status == 200 and payload.get("ok") is True:
+            return f"port {port}", True, f"port {port}: in use by a running JARVIS gateway"
+    except Exception:  # noqa: BLE001 - not our gateway; fall through to failure
+        pass
+    return f"port {port}", False, f"port {port}: in use"
 
 
 def _check_writable(directory: Path) -> tuple[str, bool, str]:
@@ -132,7 +143,7 @@ def run_checks() -> list[tuple[str, bool, str, bool]]:
 
     # Feature profiles — all optional.
     profiles = [
-        ("voice", ["faster_whisper", "kokoro", "soundfile", "numpy"]),
+        ("voice", ["faster_whisper", "kokoro_onnx", "soundfile", "numpy"]),
         ("vision", ["ultralytics", "cv2", "torch"]),
         ("research", ["pypdf", "chromadb"]),
         ("security", ["mcp"]),

@@ -19,10 +19,21 @@ const state = {
 };
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
+  const { headers: extraHeaders, ...rest } = options;
+  const doFetch = () => {
+    const headers = { "Content-Type": "application/json", ...(extraHeaders || {}) };
+    const tok = localStorage.getItem("jarvis.gateway_token");
+    if (tok && !headers.Authorization) headers.Authorization = `Bearer ${tok}`;
+    return fetch(path, { headers, ...rest });
+  };
+  let response = await doFetch();
+  if (response.status === 401) {
+    const tok = prompt("JARVIS gateway token required:");
+    if (tok) {
+      localStorage.setItem("jarvis.gateway_token", tok);
+      response = await doFetch();
+    }
+  }
   let payload = null;
   const type = response.headers.get("content-type") || "";
   if (type.includes("application/json")) {

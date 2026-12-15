@@ -29,6 +29,7 @@ ARG TORCH_CPU_INDEX=https://download.pytorch.org/whl/cpu
 WORKDIR /app
 
 # curl is used by the health check; libgl/ffmpeg support vision and audio.
+# libportaudio2/espeak-ng support the voice profile (sounddevice, Kokoro TTS).
 # build-essential + linux-libc-dev are needed to compile evdev (pynput's Linux
 # backend) and are purged again after the Python install.
 RUN apt-get update \
@@ -37,6 +38,8 @@ RUN apt-get update \
         ffmpeg \
         libgl1 \
         libglib2.0-0 \
+        libportaudio2 \
+        espeak-ng \
         build-essential \
         linux-libc-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -61,6 +64,11 @@ RUN --mount=type=cache,target=/root/.cache/pip \
        fi \
     && python -m pip install -r requirements/core.txt \
     && if [ -n "$JARVIS_EXTRAS" ]; then python -m pip install -r "$JARVIS_EXTRAS"; fi \
+    && if [ -n "$JARVIS_EXTRAS" ]; then \
+         case "$JARVIS_EXTRAS" in *voice*) \
+           python -m pip install --no-deps openwakeword ;; \
+         esac; \
+       fi \
     && python -m pip install --no-deps . \
     && apt-get purge -y --auto-remove build-essential linux-libc-dev \
     && rm -rf /var/lib/apt/lists/*

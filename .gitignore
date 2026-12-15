@@ -112,3 +112,6 @@ Desktop.ini
 .idea/
 *.swp
 *~
+
+jarvis_credentials.json
+social_media_accounts.json

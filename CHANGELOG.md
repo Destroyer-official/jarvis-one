@@ -22,8 +22,8 @@ The project follows a phase-based delivery plan; versions are dated.
   requires `JARVIS_BURP_MCP_URL` and skips otherwise.
 - **Coverage measurement** (`scripts/dev/coverage_report.py`): runs the branch
   coverage suite, prints a grouped summary, and enforces a 55% floor on
-  `platform` + `plugins` + `gateway`. Current: **65.9%** modern layers,
-  **24.0%** overall (legacy modules included, reported honestly).
+  `platform` + `plugins` + `gateway`. Current: **65.2%** modern layers,
+  **24.4%** overall (legacy modules included, reported honestly).
 - **System / OS level** (`platform/system_ops.py`, `plugins/system_os`):
   read-only views (system info, processes, disks, network, user, installed
   and running apps, home-confined file listing, autostart status) work while
@@ -40,7 +40,8 @@ The project follows a phase-based delivery plan; versions are dated.
 - **OS CLI**: `jarvis system info|processes|apps|disks|network|user` (read-only,
   `--json`) and `jarvis service status|install|uninstall` (dry-run by
   default, `--execute` applies per-user mechanisms: systemd `--user`, launchd
-  LaunchAgent, Windows Scheduled Task with HKCU Run fallback). `jarvis doctor`
+  LaunchAgent, Windows Scheduled Task with HKCU Run fallback; `--winservice`
+  installs a true Windows Service via `sc.exe`). `jarvis doctor`
   gained OS platform, `psutil` and clipboard checks (all optional).
 - **Real system acceptance** (`scripts/acceptance/test_system_real.py`,
   `JARVIS_ACCEPT_SYSTEM=1`): verified live on Windows — info/processes/disks/
@@ -155,6 +156,32 @@ The project follows a phase-based delivery plan; versions are dated.
   approval-gated, depth-capped and time-limited.
 - `models.*` tools reuse the kernel router registry, so API, chat and tools see
   the same backends and the same failover order.
+- **Gateway auth (optional, fail-closed bind).** `JARVIS_GATEWAY_TOKEN` (or
+  `gateway.auth_token`) enables a constant-time bearer check on `/api/*`
+  (health exempt; WebSocket accepts header or `?token=`). A non-loopback bind
+  without a token refuses to start in every launcher (gateway, CLI, service,
+  containers). CORS is loopback-only. Off by default for loopback use.
+- **True Windows Service.** `jarvis service install --winservice` registers
+  `JARVISOneGateway` via `sc.exe`; the host (`platform/winservice.py`) speaks
+  the SCM protocol directly (dispatcher + ServiceMain + control handler),
+  reports RUNNING only after the server binds, and stops cleanly.
+- **Backup integrity + safety snapshot.** Backups carry a SHA-256 manifest
+  verified on restore (mismatch aborts before touching files; legacy archives
+  restore unverified and say so). Forced overwrites first snapshot the live
+  tree under `backups/pre-restore-*.zip` (`--no-safety-snapshot` to skip).
+- **Log bounds.** Audit logs prune to the newest archives; the main log is a
+  `RotatingFileHandler` (10 MiB × 5).
+- **Structured GGUF output.** `GGUFChatBackend.generate(json_schema=...)`
+  constrains decoding with a llama.cpp GBNF grammar built from the schema.
+- **Confined destructive ops, rechecked at runtime.** File copy/move refuse
+  root/ancestor/nested destinations; scheduled jobs re-verify tool safety at
+  run time (dangerous refused); scope allowlists normalize ports/brackets;
+  forge config registration inserts under `plugins:` (not EOF) and rejects
+  subprocess-spawning/generated-code tricks (`create_subprocess_*`,
+  `getattr`); the Ollama probe verifies the configured model is pulled and
+  `doctor` accepts a gateway-owned port 8000.
+- **Ollama is real here.** Installed with `qwen2.5:3b` pulled (models on D:
+  via `OLLAMA_MODELS`); doctor and backend status are green.
 
 ### Changed
 
@@ -183,27 +210,34 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **348** unit/integration tests (14 new since the 334-test snapshot),
+- **398** unit/integration tests (64 new since the 334-test snapshot),
   gateway e2e **50/50**,
   `jarvis smoke` green with 13/13 modules (legacy ambient audio deliberately
   skipped), 17 plugins and 114 API routes.
 - Real desktop acceptance **PASS** on Windows (typed and read back a marker in
-  its own Notepad window). Real Burp acceptance **SKIP** because no Burp MCP
-  endpoint is available here; the gated script is ready (the Burp client is
-  proven against a real local SSE MCP server instead). Real system
+  its own Notepad window). Real Burp acceptance **SKIP** only at the licence
+  gate: the official Community jar is downloaded and the repo's MCP extension
+  pre-registered (`D:\burp\`); accepting the licence and enabling the MCP
+  server in the GUI are the machine owner's steps (the Burp client is proven
+  against a real local SSE MCP server instead). Real system
   acceptance **PASS** including round-2 inventory and a real GGUF generation
-  (`gguf.generate`); Wi-Fi (no WLAN interface reported) and Windows
-  volume-read (no activatable CoreAudio endpoint in this session) honestly
-  reported unavailable. Real forge+MCP acceptance **PASS** (template and
+  (`gguf.generate`); Wi-Fi (none exists in the machine — no 802.11 device at
+  all) and Windows volume-read (all 9 CoreAudio endpoints `NotPresent`, no
+  default endpoint) honestly reported unavailable. Real forge+MCP acceptance **PASS** (template and
   LLM-drafted plugins created, validated, called over MCP, removed).
   Real media acceptance **PASS** (YOLO weights + local Whisper).
-  Real container acceptance **PASS**: the core image builds (CPU-only torch,
-  BuildKit pip cache, `JARVIS_HOME=/app` path resolution) and the container
-  answers `/api/health` and serves the console on port 8000 via the Docker
-  engine in WSL. Remaining honest gaps: no real Burp instance, no activatable
-  CoreAudio endpoint in this session, no WLAN interface, and no elevated
-  Windows Service (per-user mechanisms documented).
-- Coverage: **65.9%** modern layers, **24.0%** overall.
+  Real Ollama backend **PASS**: Ollama installed, `qwen2.5:3b` pulled (models
+  on D: via `OLLAMA_MODELS`), `/api/tags` lists it, doctor Ollama check green.
+  Real container acceptance **PASS** for all three built profiles (core,
+  vision, voice): CPU-only torch, BuildKit pip cache, `JARVIS_HOME=/app` path
+  resolution, `openwakeword` installed `--no-deps` (no cp312 tflite wheels),
+  containers answer `/api/health` and serve the console via the Docker engine
+  in WSL. The gateway now requires a token for non-loopback binds, so compose
+  passes `JARVIS_GATEWAY_TOKEN` through. A true Windows Service
+  (`JARVISOneGateway`, `jarvis service install --winservice`) is implemented
+  and verified live: RUNNING under LocalSystem, healthy on :8000, clean
+  stop/start cycle.
+- Coverage: **65.2%** modern layers, **24.4%** overall.
 - Container assets: static validation **PASS** plus a real
   `docker compose config` and build/run acceptance
   (`scripts/acceptance/test_containers_real.py`).

@@ -17,9 +17,10 @@ class FakeLlama:
         self.n_ctx = n_ctx
         FakeLlama.instances.append(self)
 
-    def __call__(self, prompt, max_tokens=512, temperature=0.7, echo=False):
+    def __call__(self, prompt, max_tokens=512, temperature=0.7, echo=False, grammar=None):
         FakeLlama.last_prompt = prompt
         FakeLlama.last_max_tokens = max_tokens
+        FakeLlama.last_grammar = grammar
         return {"choices": [{"text": " generated reply "}]}
 
 
@@ -46,6 +47,21 @@ def test_gguf_generate_with_fake_loader(tmp_path):
     assert FakeLlama.instances and FakeLlama.instances[0].model_path == str(model.resolve()) or True
     assert "be brief" in FakeLlama.last_prompt
     assert FakeLlama.last_max_tokens == 32
+
+
+def test_gguf_generate_json_schema_passes_grammar(tmp_path, monkeypatch):
+    sentinel = object()
+    monkeypatch.setattr(chat_backends, "_grammar_for_schema", lambda schema: sentinel)
+    backend, _ = _backend(tmp_path)
+    schema = {"type": "object", "properties": {"answer": {"type": "string"}}}
+    asyncio.run(backend.generate("hello?", json_schema=schema))
+    assert FakeLlama.last_grammar is sentinel
+
+
+def test_gguf_generate_without_schema_passes_no_grammar(tmp_path):
+    backend, _ = _backend(tmp_path)
+    asyncio.run(backend.generate("hello?"))
+    assert FakeLlama.last_grammar is None
 
 
 def test_gguf_missing_file_reason(tmp_path):

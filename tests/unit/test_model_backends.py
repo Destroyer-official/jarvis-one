@@ -127,6 +127,26 @@ def test_ollama_backend_offline_is_honest():
         asyncio.run(backend.generate("hello"))
 
 
+def test_ollama_model_present_matching():
+    backend = OllamaChatBackend(model="qwen2.5:3b")
+    assert backend._model_present({"models": [{"name": "qwen2.5:3b"}]}) is True
+    assert backend._model_present({"models": [{"model": "qwen2.5:3b"}]}) is True
+    assert backend._model_present({"models": [{"name": "llama3:8b"}]}) is False
+    assert backend._model_present({"models": []}) is False
+    assert backend._model_present({}) is False
+    assert backend._model_present(None) is False
+    # A configured base name matches any pulled tag variant.
+    base = OllamaChatBackend(model="qwen2.5")
+    assert base._model_present({"models": [{"name": "qwen2.5:3b"}]}) is True
+
+
+def test_ollama_generate_short_circuits_when_unavailable():
+    backend = OllamaChatBackend(host="http://127.0.0.1:9", timeout=0.5)
+    asyncio.run(backend.status())  # populate cache: unavailable, fresh check
+    with pytest.raises(ChatBackendError, match=""):
+        asyncio.run(backend.generate("hello"))
+
+
 # ── plugin ──────────────────────────────────────────────────────────────────
 
 def make_plugin(tmp_path: Path, **overrides) -> ModelBackendsPlugin:

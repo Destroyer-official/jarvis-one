@@ -402,3 +402,20 @@ def test_gateway_exposes_security_routes():
         "/api/security/audit",
     ):
         assert path in paths
+
+
+# ── scope host normalization (ports / brackets in YAML entries) ────────────
+
+def test_scope_policy_normalizes_port_and_brackets_in_allowlist():
+    policy = ScopePolicy.from_mapping(
+        {
+            "allowed_hosts": ["localhost:8080", "[::1]:9000", "*.Example.TEST:8443"],
+            "allowed_schemes": ["http", "https"],
+        }
+    )
+    assert policy.check_host("localhost").in_scope is True
+    assert policy.check_host("localhost:8080").in_scope is True
+    assert policy.check_host("[::1]").in_scope is True
+    assert policy.check_host("api.example.test").in_scope is True
+    assert policy.check_host("example.test").in_scope is False  # apex not matched by wildcard
+    assert policy.check_host("evil.com").in_scope is False

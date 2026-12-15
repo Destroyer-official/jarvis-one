@@ -17,12 +17,12 @@ JARVIS ONE unifies them without deleting the originals:
 
 | Original project | Role in JARVIS ONE |
 |---|---|
-| `personal_assistance/` (JARVIS) | **Kernel** - planner, memory, safety, local models, MCP |
-| `apps/` | **Legacy chat backends** - now selectable offline model backends |
-| `AGI/` | **Research + AVIS** verification plugin; React UI base |
-| `burp_ai/` | **Security plugin** via MCP (opt-in, authorized labs only) |
-| `tts/Spark-TTS/` | **Voice-cloning TTS** plugin (isolated Python 3.12 + CUDA service) |
-| `src/utils/` | Shared platform helpers (RAG, storage, Windows glue) |
+| `legacy/personal_assistance/` (JARVIS) | **Kernel** - planner, memory, safety, local models, MCP |
+| `apps/web/` | **AVIS research visualiser** (React; standalone, separate from the gateway console) |
+| `legacy/agi/` | **Research + AVIS** verification engine |
+| `integrations/burp/` | **Security plugin** via MCP (opt-in, authorized labs only) |
+| `vendor/Spark-TTS/` | **Voice-cloning TTS** plugin (isolated Python 3.12 + CUDA service) |
+| `src/jarvis_one/` | **Modern kernel** - platform, gateway, plugins, memory, CLI |
 
 Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 `archive/` and `models/` and are not tracked.
@@ -43,9 +43,9 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 | Security | Burp MCP client, scope allowlist, approval, audit | off |
 | Models | Selectable Ollama / kernel / legacy HF / local GGUF backends | off |
 | Automation | Arm/disarm, step budget, screenshots, window control | off |
-| System | OS info, processes, disks, network, user files, file ops (copy/move/trash/archive), clipboard, notifications, wallpaper/appearance/volume, app inventory; shell/launch/terminate/power/autostart gated | read on; actions off |
+| System | OS info, processes, disks, network, user files, file ops (copy/move/trash/archive), clipboard (gated), notifications, wallpaper/appearance/volume, app inventory; shell/launch/terminate/power/autostart gated | most reads on; mutations gated |
 | Monitor / Watcher | Metrics polling with threshold alerts; folder file-event watching | off |
-| Scheduler | Interval/daily/one-shot jobs that run safe tools unattended | off |
+| Scheduler | Interval/daily/one-shot jobs that run safe and caution tools unattended (dangerous refused) | off |
 | Self-create | Forge creates/validates/enables/removes new plugins (template, custom, or LLM-drafted); self-audit + config sync | off |
 | MCP server | All plugin tools over MCP (`jarvis mcp`, stdio/HTTP); dangerous tools refused unless explicitly opted in | on demand |
 
@@ -103,7 +103,7 @@ src/jarvis_one/
   tools/        tool registry
   cli/          `jarvis` commands and interactive shell
 configs/        canonical runtime configuration
-requirements/   split dependency sets (core, voice, vision, cloud, dev, spark)
+requirements/   split dependency sets (core, voice, vision, cloud, dev, spark, models)
 tests/          unit, integration and e2e tests
 docs/           plan, ADRs, phase reports, guides
 docker/         Dockerfile and Compose notes
@@ -130,11 +130,18 @@ streaming routes. The integration tests also run the real app lifespan through
 stack.
 
 Coverage is measured with branch coverage and gated at 55% for
-`platform` + `plugins` + `gateway` (currently 65.9%); the overall 23.9% is
+`platform` + `plugins` + `gateway` (currently 65.2%); the overall 24.4% is
 reported honestly because legacy modules still have thin tests.
 
 Real desktop and Burp acceptance tests are opt-in; see
 [`docs/quickstart.md`](docs/quickstart.md#9-validate-the-build).
+
+Capability honesty notes: features always report `available: false` with a
+reason when the host cannot do them. On the development machine there is no
+Wi-Fi adapter (Wi-Fi reporting unavailable) and no activatable audio
+endpoint (volume *read* unavailable; media-key control works when an output
+device exists). The gateway binds loopback by default, has no auth layer,
+and CORS is limited to loopback origins — never expose the port.
 
 ---
 

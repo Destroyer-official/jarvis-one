@@ -9,7 +9,11 @@ kokoro-onnx
 sounddevice
 soundfile
 onnxruntime
-openwakeword
+# NOTE: openwakeword is intentionally NOT listed here. Its tflite-runtime
+# dependency has no CPython 3.12 wheels, which would break the whole voice
+# install. The wake-word plugin only uses the ONNX inference framework, so
+# install it dependency-free instead:
+#   pip install --no-deps openwakeword   (Dockerfile does this for voice)
 
 # Silero VAD / model support. CPU build is enough for VAD.
 torch>=2.1

@@ -124,8 +124,14 @@ class ScopePolicy:
         schemes = payload.get("allowed_schemes") or ["http", "https"]
         if isinstance(schemes, str):
             schemes = [schemes]
+        def _norm_entry(raw: Any) -> str:
+            text = str(raw).strip()
+            if text.lower().startswith("*."):
+                return "*." + _normalize_host(text[2:])
+            return _normalize_host(text)
+
         return cls(
-            allowed_hosts=[str(h).strip().lower() for h in hosts if str(h).strip()],
+            allowed_hosts=[_norm_entry(h) for h in hosts if str(h).strip()],
             allowed_schemes=[str(s).strip().lower() for s in schemes if str(s).strip()],
             allow_private_networks=bool(payload.get("allow_private_networks", True)),
             allow_active=bool(payload.get("allow_active", False)),
@@ -137,17 +143,19 @@ class ScopePolicy:
     # ── matching ───────────────────────────────────────────────────────────
 
     def _host_allowed(self, host: str) -> bool:
-        host = (host or "").strip().lower().rstrip(".")
+        host = _normalize_host(host)
         if not host:
             return False
         for pattern in self.allowed_hosts:
-            pattern = pattern.rstrip(".")
-            if pattern == host:
-                return True
-            if pattern.startswith("*.") and host.endswith(pattern[1:]):
-                # "*.example.test" matches "a.example.test" but not the apex.
-                if len(host) > len(pattern) - 1:
+            pattern = str(pattern).strip()
+            if pattern.startswith("*."):
+                base = _normalize_host(pattern[2:])
+                # "*.example.test" matches subdomains but not the apex.
+                if base and host.endswith("." + base):
                     return True
+                continue
+            if _normalize_host(pattern) == host:
+                return True
         return False
 
     @staticmethod

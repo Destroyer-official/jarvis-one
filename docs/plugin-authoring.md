@@ -96,7 +96,11 @@ plugins:
     safety: safe
 ```
 
-The executable gate is `plugins.yaml`: the registry ignores disabled plugins.
+Enablement is enforced per plugin: the registry discovers every plugin
+package, and each plugin's setup/tool handlers honour its `enabled` flag
+and approval gates (a few read-only tools answer while disabled — check
+the plugin's own status). Treat `enabled: false` as advisory, not a hard
+security boundary.
 Prefer reading your section without creating it on import.
 
 ## Tests
@@ -131,7 +135,7 @@ async def echo_say(req: EchoRequest):
 Keep approval fields (`approved: bool = False`) in the request model and pass
 them through; never hard-code `approved=True` in a route. If you add a UI
 surface, read the same route rather than duplicating policy in JavaScript.
-`src/jarvis_one/gateway/web/` is the static console: plain files served by the
+`src/jarvis_one/gateway/web/static/` is the static console: plain files served by the
 gateway with no build step.
 
 ## Reference plugins

@@ -47,8 +47,9 @@ docker compose --profile core cp models/vision/yolov8n.pt core:/app/models/visio
 
 The core set pulls `torch` transitively through `sentence-transformers`.
 Installing the PyPI Linux wheel would add a multi-gigabyte CUDA stack that a
-container never uses here, so the Dockerfile installs CPU-only
-`torch`/`torchvision`/`torchaudio` from `download.pytorch.org/whl/cpu` first.
+container never uses here, so the Dockerfile installs CPU-only `torch` from
+`download.pytorch.org/whl/cpu` first (plus `torchaudio` for the voice profile
+and `torchvision` for the vision profile, matched to the same index).
 pip downloads use a BuildKit cache mount, so an interrupted build resumes
 instead of starting over.
 
@@ -79,11 +80,27 @@ Run JARVIS ONE natively when you need computer use.
 ## Validation status
 
 Validated here: Dockerfile/Compose structure, a real `docker compose config`,
-and a real core-image build + run against the Docker engine in WSL
-(`scripts/acceptance/test_containers_real.py`, `JARVIS_ACCEPT_CONTAINERS=1`):
-the container answers `/api/health` and serves the console. The `voice` and
-`vision` profiles share the same Dockerfile and build path but were not built
-in this round.
+and real builds + runs of the `core`, `vision` and `voice` images against the
+Docker engine in WSL (`scripts/acceptance/test_containers_real.py`,
+`JARVIS_ACCEPT_CONTAINERS=1`): each answers `/api/health`, core also serves
+the console, and voice/vision imports (torch CPU family, cv2, ultralytics,
+faster-whisper, kokoro-onnx, sounddevice, onnxruntime) were verified in-image.
+The `research` and `security` profiles reuse the core image/dependency set
+and were validated by `compose config` plus the static checker, not built as
+separate images this round.
+
+**Auth token required in containers.** Images bind `0.0.0.0`, and the gateway
+refuses a non-loopback bind without a token. Set one before `up`:
+`$env:JARVIS_GATEWAY_TOKEN = "<long random token>"` (PowerShell) or
+`export JARVIS_GATEWAY_TOKEN=...` (shell); compose passes it through.
+API clients then send `Authorization: Bearer <token>` (`/api/health` stays
+open for healthchecks). Generate one with
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+
+The voice profile also installs `openwakeword` with `--no-deps` (its
+`libportaudio2`/`espeak-ng` apt deps ship in every profile): its
+`tflite-runtime` dependency has no CPython 3.12 wheels, and the plugin only
+uses the ONNX inference framework.
 
 A static checker is available for the parts that do not need an engine:
 

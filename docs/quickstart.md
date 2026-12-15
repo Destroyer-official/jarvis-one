@@ -78,7 +78,10 @@ With an editable install, the same commands are `jarvis doctor`, `jarvis up`,
 ## 5. Enable a capability
 
 Plugins are **disabled by default** unless they are safe and offline (AVIS is
-on). Edit [`configs/plugins.yaml`](../configs/plugins.yaml):
+on). Note the registry discovers every plugin package; each plugin then
+enforces its own `enabled`/approval gates in setup and tool handlers, and a
+few (e.g. `system_os` read views, `vad`, `wake_word`) answer some tools
+while disabled — check each plugin's status instead of assuming. Edit [`configs/plugins.yaml`](../configs/plugins.yaml):
 
 ```yaml
 plugins:
@@ -188,7 +191,9 @@ $env:JARVIS_ACCEPT_CONTAINERS = "1"
 artifacts\venv\Scripts\python.exe scripts\acceptance\test_containers_real.py
 ```
 
-Two acceptance tests need real services and are opt-in. They skip cleanly when
+Two acceptance tests need real services and are opt-in. Six opt-in scripts
+under `scripts/acceptance/` cover real desktop input, Burp, system/OS,
+forge+MCP, media (vision/Whisper), and containers. They skip cleanly when
 the prerequisite is absent, and neither is part of the default suite:
 
 ```powershell
@@ -234,14 +239,29 @@ Per-user mechanisms, no elevation required: systemd `--user` unit on Linux,
 launchd LaunchAgent on macOS, and on Windows a Scheduled Task with an HKCU
 Run-key fallback when Task Scheduler denies creation to a non-elevated token
 (which is what happens on this machine — verified live). A true Windows
-Service still needs an elevated shell and is not claimed.
+Service is also implemented (`jarvis service install --winservice --execute`
+from an elevated shell; `sc.exe`-registered `JARVISOneGateway` running the
+same gateway) and was verified live on this machine: install → RUNNING →
+healthy on :8000 → clean stop → restart. The per-user mechanisms remain the
+default because they need no elevation.
 
 API surface: `GET /api/system/{status,info,processes,process/{pid},disks,
-network,user,apps/installed,apps/running,files,autostart}` and
+network,user,apps/installed,apps/running,files,files/search,archive,autostart,startup-items,
+services,wifi,logs,appearance,volume,power-scheme,users,monitor/status,
+monitor/history,watcher/status,watcher/events}` and
 `POST /api/system/{clipboard/read,clipboard/write,notify,open,launch,
-terminate,shell,power,autostart/set,autostart/remove}`. Power actions are
+terminate,shell,power,autostart/set,autostart/remove,files/copy,files/move,
+files/mkdir,files/trash,archive/create,wallpaper,appearance/set,volume/set,media,registry/read,
+env/set,monitor/sample,watcher/start,watcher/stop}`. Power actions are
 dry-run unless `dry_run: false` **and** `confirm` equals the action name.
-Clipboard and file views are confined to the user profile / home directory.
+File operations are confined to the repo or user home; clipboard access is
+not path-confined (it is approval-gated and audited by length only).
+Note: the gateway has no authentication layer — it is a loopback tool.
+Keep it bound to `127.0.0.1` (the default) and never expose it to a network;
+CORS is restricted to loopback origins, which is defence in depth, not a
+substitute for not exposing the port. Backups (`jarvis backup`) are plain
+ZIPs without encryption (a SHA-256 manifest is verified on restore) —
+protect the backup files themselves.
 
 The scheduler (`system_scheduler`, off by default) persists jobs to
 `data/schedules.json` and runs them through the plugin registry:

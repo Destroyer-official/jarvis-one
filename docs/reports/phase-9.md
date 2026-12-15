@@ -6,6 +6,7 @@
   documentation, release validation
 - **Tests:** full suite **125 passed** (16 new), gateway e2e **24/24**,
   `jarvis smoke` green
+  *(superseded by §15–§17: latest full run 348+ passed, e2e 50/50; see §17)*
 - **Post-1.0 follow-ups:** §9 (router + deep research) and §10 (console,
   acceptance tests, coverage, container validation)
 
@@ -676,3 +677,113 @@ Remaining honest gaps (unchanged): no real Burp instance (SSE fixture +
 dry-run policy proven instead), no activatable CoreAudio endpoint in this
 session (volume read unavailable; media keys work), no WLAN interface
 reported, and no elevated Windows Service (per-user logon startup instead).
+
+## 17. Post-1.0 follow-up 9 — production hardening: service, auth, integrity, all profiles, Ollama
+
+This section supersedes the remaining-gaps line above and the §15.6/§16.4
+snapshots.
+
+### 17.1 True Windows Service (verified live)
+
+`platform/winservice.py` hosts the gateway as a real Windows Service
+(`JARVISOneGateway`): main thread calls `StartServiceCtrlDispatcherW`, SCM
+invokes ServiceMain, which registers the control handler, reports
+START_PENDING (checkpoint + wait hint) before heavy imports, RUNNING only
+after the server binds, and STOP_PENDING→STOPPED on control. Defects found
+and fixed along the way: `binPath=` must be a separate argv token (a leading
+space in ImagePath made SCM refuse with error 87); pywin32's
+`HandleCommandLine` cannot dispatch a bare script (usage exit), hence the
+direct `ctypes`/advapi32 implementation; `SERVICE_CONTROL_SHUTDOWN` is 5
+(4 is INTERROGATE, now re-reports state); uvicorn's `server.started` is a
+bool in this version, not an Event. Verified: install → RUNNING → healthy
+13/13 → clean stop → restart → healthy. `jarvis service status` reports the
+service and its state; uninstall tolerates already-missing services;
+install over an existing service updates its config (`sc config`, 1073 path).
+
+### 17.2 Gateway auth + fail-closed bind
+
+Optional bearer token (`JARVIS_GATEWAY_TOKEN` env or `gateway.auth_token`),
+constant-time bytes comparison, `/api/*` gated (health exempt, OPTIONS
+preflight exempt, `WWW-Authenticate: Bearer`), WebSocket via header or
+`?token=` (close 4401). Non-loopback binds without a token refuse to start
+in every launcher (lifespan backstop, `jarvis up`, `jarvis-gateway`, Windows
+Service, containers via compose passthrough). Console injects the token
+from localStorage (prompt on first 401). CORS restricted to loopback
+origins. This makes the Docker profiles safe to publish by default *with* a
+token set; without one they refuse to start, which is intentional.
+
+### 17.3 Backup integrity, audit retention, log rotation
+
+Backups carry a SHA-256 manifest verified on restore before any mutation
+(tamper aborts; legacy archives restore with `verified: false` reported).
+Forced overwrites first write a `backups/pre-restore-*.zip` safety snapshot
+(failure aborts; `--no-safety-snapshot` opts out). Audit logs prune to the
+newest archives (also at startup) and rotation stamps cannot collide; the
+main log is now a `RotatingFileHandler` (10 MiB × 5). Backups remain
+unencrypted ZIPs — integrity, not confidentiality (documented).
+
+### 17.4 Security fixes from coverage audit
+
+File copy/move refuse repo-root/home destinations and ancestor/nested
+overwrite targets; scheduled jobs re-verify tool safety at run time
+(dangerous or unverifiable tools are blocked, never executed from a
+hand-edited `schedules.json`) and pass `approved` without kwarg collision;
+forge registration inserts under `plugins:` instead of EOF and the safety
+scan also bans `create_subprocess_*`/`getattr` (with an honest
+"defence-in-depth, not a sandbox" note — validation still executes
+`setup()`); scope allowlists normalize ports/brackets (`localhost:8080`
+now matches); the Ollama probe verifies the configured model is pulled;
+`doctor` accepts port 8000 when a healthy JARVIS gateway owns it and checks
+`kokoro_onnx` by its real module name; GGUF generation accepts a JSON
+Schema and constrains decoding with a llama.cpp grammar.
+
+### 17.5 All container profiles built and verified
+
+Core, vision and voice images all build with final code (CPU torch family
+per profile; voice adds `openwakeword --no-deps` because its
+`tflite-runtime` dep has no cp312 wheels — the plugin uses ONNX only).
+Verified: `pip check` clean except the intentional openwakeword note;
+`torch`/`torchaudio`/`torchvision` (`+cpu`), `cv2`, `ultralytics`,
+`faster_whisper`, `kokoro_onnx`, `sounddevice`, `soundfile`, `onnxruntime`
+import; each profile answers `/api/health` (core also serves the console
+via the acceptance script). Builds run under systemd units inside WSL —
+naive client-attached builds kept dying with `context canceled` when the
+WSL client session ended, and two earlier attempts exposed the real
+operational lesson of this round: C: filled to 0 bytes, the WSL ext4
+remounted read-only mid-build, and the VHDX had to be pruned + compacted
+(52.3 GB → 27.7 GB) before builds were reliable again.
+
+### 17.6 Ollama real; Burp staged; hardware gaps final
+
+Ollama installed (silent InnoSetup), `qwen2.5:3b` pulled to D: via
+`OLLAMA_MODELS`, `/api/tags` verified; doctor and backend status green
+(first-load inference can OOM-retry under RAM pressure — noted honestly).
+Burp: official Community jar 2026.3.3 downloaded and CRC/SHA verified to
+`D:\burp\`, extension pre-registered via user-options JSON; the licence
+acceptance and the extension's MCP-enable toggle are the machine owner's
+GUI steps, after which the gated acceptance should pass. Audio: all 9
+CoreAudio endpoints remain `NotPresent` with no default endpoint (Realtek
+codec on the generic Microsoft driver) — only an OEM driver or virtual
+audio device could change that, and neither creates physical output.
+WLAN: no 802.11 device exists in the machine at all (present or phantom);
+Wi-Fi reporting needs new hardware. Both are reported honestly by the
+system tools.
+
+### 17.7 Verification
+
+| Check | Result |
+|---|---|
+| Unit + integration suite | **398 passed** |
+| Gateway e2e | **50/50 passed** |
+| Smoke | 13/13 modules; 17 plugins; 114 routes |
+| Windows Service | **RUNNING**, healthy 13/13, clean stop/start cycle |
+| Container acceptance (core) | **PASS** (build + health + console) |
+| Vision/voice containers | **PASS** (imports + health) |
+| Ollama backend | **PASS** (tags lists qwen2.5:3b; doctor green) |
+| Coverage (fresh) | **65.2% modern / 24.4% overall** |
+
+Research adopted this round (2026 web scan): structured outputs via
+llama.cpp grammars (§17.4). Queued with evidence, not yet built: local
+cross-encoder reranker + BM25 hybrid memory retrieval, MCP 2025-11-25
+elicitation/sampling, Qwen3-VL screenshot plugin, sherpa-onnx STT,
+offline eval harness. Each is offline-feasible; none is claimed shipped.

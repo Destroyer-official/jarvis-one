@@ -36,6 +36,8 @@ AUTOSTART_LABEL = "com.jarvis.one.gateway"
 SERVICE_NAME = "jarvis-one"
 TASK_NAME = "JARVIS ONE Gateway"
 RUN_VALUE_NAME = "JARVIS ONE Gateway"
+WINDOWS_SERVICE_NAME = "JARVISOneGateway"
+WINDOWS_SERVICE_DISPLAY = "JARVIS ONE Gateway"
 
 USER_FOLDERS = {
     "home": "",
@@ -1094,11 +1096,66 @@ def windows_schtasks_argv(
     ]
 
 
+def windows_service_script_path() -> str:
+    """Absolute path of the ctypes SCM service host script (source or wheel)."""
+    import importlib.util
+
+    spec = importlib.util.find_spec("jarvis_one.platform.winservice")
+    if spec is not None and spec.origin:
+        return str(Path(spec.origin))
+    return str(REPO_ROOT / "src" / "jarvis_one" / "platform" / "winservice.py")
+
+
+def windows_service_sc_argv(
+    action: str = "install",
+    python_exe: str | None = None,
+    script_path: str | None = None,
+) -> list[list[str]]:
+    """sc.exe argv for the true Windows Service mechanism (needs elevation)."""
+    if action == "uninstall":
+        return [
+            ["sc.exe", "stop", WINDOWS_SERVICE_NAME],
+            ["sc.exe", "delete", WINDOWS_SERVICE_NAME],
+        ]
+    exe = str(python_exe or sys.executable)
+    script = str(script_path or windows_service_script_path())
+    binpath = f'"{exe}" "{script}" serve'
+    # NOTE: "binPath=" must be its own argv token. As a single token
+    # ("binPath= <value>") sc.exe stores a leading space in ImagePath and
+    # SCM then refuses to start the service (error 87).
+    return [
+        [
+            "sc.exe", "create", WINDOWS_SERVICE_NAME,
+            "binPath=", binpath,
+            "start=", "auto",
+            "DisplayName=", WINDOWS_SERVICE_DISPLAY,
+        ],
+        ["sc.exe", "start", WINDOWS_SERVICE_NAME],
+    ]
+
+
+def windows_service_sc_config_argv(
+    python_exe: str | None = None,
+    script_path: str | None = None,
+) -> list[str]:
+    """sc.exe config argv to update an existing service's binary path."""
+    exe = str(python_exe or sys.executable)
+    script = str(script_path or windows_service_script_path())
+    binpath = f'"{exe}" "{script}" serve'
+    return [
+        "sc.exe", "config", WINDOWS_SERVICE_NAME,
+        "binPath=", binpath,
+        "start=", "auto",
+        "DisplayName=", WINDOWS_SERVICE_DISPLAY,
+    ]
+
+
 def service_plan(
     action: str = "install",
     system_name: str | None = None,
     home: Path | None = None,
     command: list[str] | None = None,
+    winservice: bool = False,
 ) -> dict[str, Any]:
     """Build (but do not apply) an install/uninstall plan for the current OS."""
     if action not in {"install", "uninstall"}:
@@ -1137,15 +1194,19 @@ def service_plan(
             commands = [["launchctl", "bootout", f"gui/{uid}/{AUTOSTART_LABEL}"]]
             files.append({"path": str(plist_path), "content": "", "remove": True})
     elif system_name == "Windows":
-        mechanism = "per-user logon startup (Scheduled Task, HKCU Run fallback)"
-        launcher = windows_launcher_path()
-        fallback = "autostart"
-        if action == "install":
-            files.append({"path": str(launcher), "content": render_windows_launcher(command)})
-            commands = [windows_schtasks_argv(command, action="create", launcher_path=launcher)]
+        if winservice:
+            mechanism = "Windows Service (sc.exe; elevation required)"
+            commands = windows_service_sc_argv(action)
         else:
-            commands = [windows_schtasks_argv(command, action="delete")]
-            files.append({"path": str(launcher), "content": "", "remove": True})
+            mechanism = "per-user logon startup (Scheduled Task, HKCU Run fallback)"
+            launcher = windows_launcher_path()
+            fallback = "autostart"
+            if action == "install":
+                files.append({"path": str(launcher), "content": render_windows_launcher(command)})
+                commands = [windows_schtasks_argv(command, action="create", launcher_path=launcher)]
+            else:
+                commands = [windows_schtasks_argv(command, action="delete")]
+                files.append({"path": str(launcher), "content": "", "remove": True})
     else:
         return {"available": False, "action": action, "reason": f"unsupported platform {system_name!r}"}
 
@@ -1160,6 +1221,8 @@ def service_plan(
         "task_name": TASK_NAME,
         "service_name": SERVICE_NAME,
         "fallback": fallback,
+        "winservice": bool(winservice),
+        "requires_elevation": bool(winservice and system_name == "Windows"),
     }
 
 
@@ -1198,13 +1261,32 @@ def service_status(
         except Exception:  # noqa: BLE001
             task_installed = False
         autostart = autostart_get(system_name="Windows")
+        winservice_installed = False
+        winservice_state: str | None = None
+        try:
+            sc_result = runner(
+                ["sc.exe", "query", WINDOWS_SERVICE_NAME],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            if sc_result.returncode == 0:
+                winservice_installed = True
+                out = (getattr(sc_result, "stdout", "") or "").upper()
+                for token in ("RUNNING", "STOPPED", "START_PENDING", "STOP_PENDING", "PAUSED"):
+                    if token in out:
+                        winservice_state = token
+                        break
+        except Exception:  # noqa: BLE001
+            pass
         return {
             "available": True,
             "system": system_name,
-            "mechanism": "per-user logon startup (Scheduled Task, HKCU Run fallback)",
-            "installed": bool(task_installed or autostart.get("installed")),
+            "mechanism": "per-user logon startup (Scheduled Task, HKCU Run fallback); Windows Service available via --winservice",
+            "installed": bool(task_installed or autostart.get("installed") or winservice_installed),
             "task_installed": task_installed,
             "autostart_installed": bool(autostart.get("installed")),
+            "winservice_installed": winservice_installed,
+            "winservice_state": winservice_state,
+            "winservice_name": WINDOWS_SERVICE_NAME,
             "task_name": TASK_NAME,
         }
     return {"available": False, "system": system_name, "reason": f"unsupported platform {system_name!r}"}
@@ -1244,12 +1326,65 @@ def service_apply(
                 "stdout": (getattr(result, "stdout", "") or "")[:500],
                 "stderr": (getattr(result, "stderr", "") or "")[:500],
             }
-            if result.returncode != 0:
+            # Tolerate benign sc.exe uninstall races: stop on an already
+            # stopped service (1062) / delete of a missing service (1060).
+            tolerated = (
+                bool(plan.get("winservice"))
+                and plan.get("action") == "uninstall"
+                and len(argv) > 1
+                and str(argv[0]).lower() == "sc.exe"
+                and argv[1] in ("stop", "delete")
+                and result.returncode in (1060, 1062)
+            )
+            if tolerated:
+                entry["tolerated"] = True
+            elif result.returncode != 0:
                 ok = False
             results.append(entry)
         except Exception as exc:  # noqa: BLE001
             ok = False
             results.append({"argv": argv, "ok": False, "error": str(exc)})
+
+    if (
+        not ok
+        and plan.get("winservice")
+        and plan.get("action") == "install"
+        and any(
+            isinstance(e, dict)
+            and len(e.get("argv") or []) > 1
+            and e["argv"][1] == "create"
+            and e.get("returncode") == 1073
+            for e in results
+        )
+    ):
+        # Service already exists (1073): update its config in place, then start.
+        cfg_argv = windows_service_sc_config_argv()
+        try:
+            cfg = runner(cfg_argv, capture_output=True, text=True, timeout=60, check=False)
+            results.append({
+                "argv": cfg_argv,
+                "returncode": cfg.returncode,
+                "stdout": (getattr(cfg, "stdout", "") or "")[:500],
+                "stderr": (getattr(cfg, "stderr", "") or "")[:500],
+                "update": True,
+            })
+            if cfg.returncode == 0:
+                start_argv = ["sc.exe", "start", WINDOWS_SERVICE_NAME]
+                started = runner(start_argv, capture_output=True, text=True, timeout=60, check=False)
+                results.append({
+                    "argv": start_argv,
+                    "returncode": started.returncode,
+                    "stdout": (getattr(started, "stdout", "") or "")[:500],
+                    "stderr": (getattr(started, "stderr", "") or "")[:500],
+                })
+                if started.returncode == 0:
+                    ok = all(
+                        e.get("returncode", 0) in (0, 1073)
+                        for e in results
+                        if isinstance(e, dict) and "returncode" in e
+                    )
+        except Exception as exc:  # noqa: BLE001
+            results.append({"argv": cfg_argv, "ok": False, "error": str(exc)})
 
     if not ok and plan.get("fallback") == "autostart":
         # e.g. schtasks denied for a non-elevated token: the per-user HKCU Run
@@ -1326,6 +1461,13 @@ def copy_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None 
         return {"available": False, "ok": False, "reason": f"source does not exist: {source}"}
     if source == target:
         return {"available": False, "ok": False, "reason": "source and destination are the same path"}
+    roots = _roots(home)
+    if source in roots or target in roots:
+        return {"available": False, "ok": False, "reason": "refusing to copy the repo root or home directory itself"}
+    if source.is_dir() and source in target.parents:
+        return {"available": False, "ok": False, "reason": "destination is inside the source directory"}
+    if target.is_dir() and target in source.parents:
+        return {"available": False, "ok": False, "reason": "destination contains the source (overwrite would delete it)"}
     if target.exists():
         if not overwrite:
             return {"available": False, "ok": False, "reason": f"destination exists: {target} (set overwrite=true to replace)"}
@@ -1355,6 +1497,13 @@ def move_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None 
         return {"available": False, "ok": False, "reason": f"source does not exist: {source}"}
     if source == target:
         return {"available": False, "ok": False, "reason": "source and destination are the same path"}
+    roots = _roots(home)
+    if source in roots or target in roots:
+        return {"available": False, "ok": False, "reason": "refusing to move the repo root or home directory itself"}
+    if source.is_dir() and source in target.parents:
+        return {"available": False, "ok": False, "reason": "destination is inside the source directory"}
+    if target.is_dir() and target in source.parents:
+        return {"available": False, "ok": False, "reason": "destination contains the source (overwrite would delete it)"}
     if target.exists():
         if not overwrite:
             return {"available": False, "ok": False, "reason": f"destination exists: {target} (set overwrite=true to replace)"}

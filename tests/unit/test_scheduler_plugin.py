@@ -257,3 +257,36 @@ def test_once_job_runs_via_loop(tmp_path):
     assert calls == ["system.info"]
     assert job["run_count"] == 1
     assert job["enabled"] is False  # exhausted one-shot disables itself
+
+
+def test_run_job_refuses_now_dangerous_tool(tmp_path):
+    """A tampered schedules.json cannot bypass the dangerous-tool refusal."""
+    calls = []
+
+    async def runner(tool, **kwargs):
+        calls.append(tool)
+        return {"available": True}
+
+    async def scenario():
+        plugin = SystemSchedulerPlugin()
+        await plugin.setup(_ctx(tmp_path, runner, _safe_resolver()))
+        try:
+            tampered = {
+                "id": "evil-job",
+                "name": "evil",
+                "tool": "system.shell",
+                "schedule": {"kind": "interval", "seconds": 60},
+                "arguments": {"command": "echo pwned", "approved": False},
+                "enabled": True,
+            }
+            plugin.jobs.append(tampered)
+            result = await plugin._run_job(tampered, scheduled=True)
+            return result, tampered
+        finally:
+            await plugin.teardown()
+
+    result, job = asyncio.run(scenario())
+    assert result["allowed"] is False
+    assert result["decision"] == "blocked"
+    assert calls == []
+    assert job["last_status"] == "blocked"

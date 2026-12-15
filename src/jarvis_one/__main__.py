@@ -12,6 +12,7 @@ Phase 1: boots the kernel, integrates available modules, prints honest status.
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import os
 import sys
 from pathlib import Path
@@ -36,7 +37,9 @@ def setup_logging(settings: dict) -> None:
         level=logging.INFO,
         format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
         handlers=[
-            logging.FileHandler(log_file, encoding="utf-8"),
+            logging.handlers.RotatingFileHandler(
+                log_file, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"
+            ),
             logging.StreamHandler(sys.stderr),
         ],
         force=True,

@@ -261,9 +261,26 @@ class SystemSchedulerPlugin(JarvisPlugin):
             job["last_result_summary"] = "tool runner not attached to plugin context"
             self._audit(action="run", decision="error", params=params, outcome="error", detail="tool runner not attached")
             return {"allowed": False, "decision": "error", "reason": job["last_result_summary"]}
+        # Re-check safety at run time: a hand-edited schedules.json or a tool
+        # later reclassified dangerous must never become a standing licence.
+        safety = await self._resolve_safety(str(job.get("tool") or ""))
+        if safety is None or safety == "dangerous":
+            reason = (
+                "tool safety could not be verified at run time"
+                if safety is None
+                else f"tool {job.get('tool')!r} is now classified dangerous and cannot run unattended"
+            )
+            job["last_run_at"] = now_iso
+            job["last_status"] = "blocked"
+            job["last_result_summary"] = reason[:500]
+            self._audit(action="run", decision="blocked", params=params, outcome="blocked", detail=reason)
+            await self._publish("schedule.failed", {"job": job.get("name"), "error": reason})
+            return {"allowed": False, "decision": "blocked", "reason": reason}
         started = time.perf_counter()
         try:
-            result = runner(job["tool"], approved=True, **dict(job.get("arguments") or {}))
+            run_args = dict(job.get("arguments") or {})
+            run_args["approved"] = True
+            result = runner(job["tool"], **run_args)
             if asyncio.iscoroutine(result):
                 result = await result
         except Exception as exc:  # noqa: BLE001

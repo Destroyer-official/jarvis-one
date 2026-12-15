@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from jarvis_one import __version__
 from jarvis_one.platform.memory_api import MemoryAPI
 from jarvis_one.platform.events import EventBus
 from jarvis_one.platform.model_router import ModelRouter
@@ -23,7 +24,14 @@ from jarvis_one.platform.paths import ensure_runtime_dirs, LOG_DIR
 from jarvis_one.core.final_integration import FinalSystemIntegration
 from jarvis_one.platform.registry import PluginRegistry
 from jarvis_one.platform.plugin import PluginContext
-from jarvis_one.gateway.state import _state, manager
+from jarvis_one.gateway.state import (
+    _state,
+    bearer_token,
+    gateway_token,
+    manager,
+    token_authorized,
+    validate_bind_auth,
+)
 
 logger = logging.getLogger("jarvis_one.gateway")
 
@@ -58,12 +66,16 @@ async def lifespan(app: FastAPI):
     _state["settings"] = settings
     _state["integration_status"] = status
 
+    gateway_cfg = settings.get("gateway") or {}
+    validate_bind_auth(str(gateway_cfg.get("host", "127.0.0.1")))
+
     logger.info(
-        "Gateway started: integrated=%s modules=%d/%d plugins_discovered=%d",
+        "Gateway started: integrated=%s modules=%d/%d plugins_discovered=%d auth=%s",
         status.is_integrated,
         status.integrated_modules,
         status.total_modules,
         len(plugin_registry.plugins),
+        "on" if gateway_token() else "off",
     )
 
     yield
@@ -82,17 +94,47 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="JARVIS ONE Gateway",
-    version="0.2.0",
+    version=__version__,
     lifespan=lifespan,
 )
 
+# The gateway is a loopback tool by default. CORS is restricted to loopback
+# origins (the bundled console is same-origin). Optional bearer-token auth
+# (JARVIS_GATEWAY_TOKEN) gates /api/* when configured, and a non-loopback
+# bind without a token refuses to start (see _token_gate / validate_bind_auth).
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"http://(127\.0\.0\.1|localhost)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _token_gate(request, call_next):
+    """Optional bearer-token gate for /api/* (off unless a token is configured).
+
+    Configure via JARVIS_GATEWAY_TOKEN env var or gateway.auth_token in
+    settings. /api/health stays open for healthchecks. The bundled console
+    is same-origin static content; its API calls need the token header when
+    auth is enabled.
+    """
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path != "/api/health"
+    ):
+        if not token_authorized(bearer_token(request.headers)):
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(
+                {"detail": "unauthorized: valid bearer token required"},
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
 
 
 def main() -> int:
@@ -103,6 +145,7 @@ def main() -> int:
     gateway_cfg = settings.get("gateway", {})
     host = gateway_cfg.get("host", "127.0.0.1")
     port = gateway_cfg.get("port", 8000)
+    validate_bind_auth(str(host))
     uvicorn.run(app, host=host, port=port, log_level="info")
     return 0
 

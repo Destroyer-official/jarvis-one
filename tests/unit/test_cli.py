@@ -55,3 +55,56 @@ def test_doctor_json_output_is_machine_readable(capsys):
     payload = capsys.readouterr().out
     assert payload.strip().startswith("[")
     assert code in (0, 1)
+
+
+def test_check_port_accepts_running_jarvis_gateway(monkeypatch):
+    import io
+    import json as _json
+
+    monkeypatch.setattr(doctor.socket, "socket", _BusySocket)
+
+    class _Resp:
+        status = 200
+
+        def read(self):
+            return _json.dumps({"ok": True}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(doctor.urllib.request, "urlopen", lambda url, timeout=None: _Resp())
+    label, ok, message = doctor._check_port("127.0.0.1", 8000)
+    assert ok is True
+    assert "running JARVIS gateway" in message
+
+
+def test_check_port_rejects_foreign_occupant(monkeypatch):
+    monkeypatch.setattr(doctor.socket, "socket", _BusySocket)
+
+    def _boom(url, timeout=None):
+        raise OSError("refused")
+
+    monkeypatch.setattr(doctor.urllib.request, "urlopen", _boom)
+    label, ok, message = doctor._check_port("127.0.0.1", 8000)
+    assert ok is False
+    assert message.endswith("in use")
+
+
+class _BusySocket:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def settimeout(self, _t):
+        pass
+
+    def connect_ex(self, _addr):
+        return 0  # port busy

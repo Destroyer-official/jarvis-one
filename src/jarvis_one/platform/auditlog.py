@@ -26,11 +26,19 @@ logger = logging.getLogger("jarvis_one.platform.auditlog")
 
 
 class SecurityAuditLog:
-    def __init__(self, path: str | Path, *, max_bytes: int = 5_000_000) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        *,
+        max_bytes: int = 5_000_000,
+        max_archives: int = 5,
+    ) -> None:
         self.path = Path(path)
         self.max_bytes = int(max_bytes)
+        self.max_archives = max(0, int(max_archives))
         self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._prune_archives()
 
     def write(
         self,
@@ -73,10 +81,32 @@ class SecurityAuditLog:
     def _rotate_if_needed(self) -> None:
         try:
             if self.path.exists() and self.path.stat().st_size >= self.max_bytes:
-                archive = self.path.with_name(f"{self.path.stem}.{int(time.time())}{self.path.suffix}")
+                stamp = int(time.time())
+                archive = self.path.with_name(f"{self.path.stem}.{stamp}{self.path.suffix}")
+                counter = 1
+                while archive.exists():
+                    archive = self.path.with_name(f"{self.path.stem}.{stamp}.{counter}{self.path.suffix}")
+                    counter += 1
                 os.replace(self.path, archive)
+                self._prune_archives()
         except OSError as exc:  # noqa: BLE001
             logger.warning("Could not rotate audit log %s: %s", self.path, exc)
+
+    def _prune_archives(self) -> None:
+        """Keep only the newest `max_archives` rotated files (bounded disk use)."""
+        try:
+            archives = sorted(
+                self.path.parent.glob(f"{self.path.stem}.*{self.path.suffix}"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for stale in archives[self.max_archives:]:
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+        except OSError as exc:  # noqa: BLE001
+            logger.warning("Could not prune audit archives in %s: %s", self.path.parent, exc)
 
     def tail(self, limit: int = 50) -> list[dict[str, Any]]:
         """Return the last `limit` audit records (best effort)."""

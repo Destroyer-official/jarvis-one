@@ -55,12 +55,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 def _cmd_up(args: argparse.Namespace) -> int:
     import uvicorn
 
+    from jarvis_one.gateway.state import validate_bind_auth
     from jarvis_one.platform.settings import load_settings
 
     settings = load_settings()
     gateway = settings.get("gateway") or {}
     host = args.host or gateway.get("host", "127.0.0.1")
     port = int(args.port or gateway.get("port", 8000))
+    try:
+        validate_bind_auth(str(host))
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     print(f"Starting JARVIS ONE {__version__} gateway on http://{host}:{port}")
     uvicorn.run(
         "jarvis_one.gateway.app:app",
@@ -163,6 +169,7 @@ def _cmd_restore(args: argparse.Namespace) -> int:
             args.archive,
             force=args.force,
             dry_run=args.dry_run,
+            safety_snapshot=not getattr(args, "no_safety_snapshot", False),
         )
     except BackupError as exc:
         print(f"restore failed: {exc}", file=sys.stderr)
@@ -171,6 +178,10 @@ def _cmd_restore(args: argparse.Namespace) -> int:
         print(f"dry run: {result['files']} file(s), {result['conflicts']} conflict(s)")
     else:
         print(f"restored {result['files']} file(s) into {result['root']}")
+        if result.get("verified"):
+            print("integrity: sha256 verified")
+        if result.get("safety_snapshot"):
+            print(f"safety snapshot: {result['safety_snapshot']}")
     return 0
 
 
@@ -271,11 +282,17 @@ def _cmd_service(args: argparse.Namespace) -> int:
                 print(f"  path     : {status['path']}")
             if status.get("task_name"):
                 print(f"  task     : {status['task_name']}")
+            if status.get("winservice_name"):
+                state = status.get("winservice_state") or ("installed" if status.get("winservice_installed") else "not installed")
+                print(f"  service  : {status['winservice_name']} ({state})")
             if status.get("reason"):
                 print(f"  note     : {status['reason']}")
         return 0 if status.get("available") else 1
 
-    plan = system_ops.service_plan(action="install" if args.action == "install" else "uninstall")
+    plan = system_ops.service_plan(
+        action="install" if args.action == "install" else "uninstall",
+        winservice=bool(getattr(args, "winservice", False)),
+    )
     if not plan.get("available"):
         print(f"service {args.action} unavailable: {plan.get('reason')}", file=sys.stderr)
         return 1
@@ -358,6 +375,7 @@ def build_parser() -> argparse.ArgumentParser:
     restore = subparsers.add_parser("restore", help="restore a backup archive")
     restore.add_argument("archive")
     restore.add_argument("--force", action="store_true", help="overwrite existing files")
+    restore.add_argument("--no-safety-snapshot", action="store_true", help="skip the pre-restore safety snapshot")
     restore.add_argument("--dry-run", action="store_true")
     restore.add_argument("--yes", action="store_true", help="skip confirmation")
     restore.set_defaults(func=_cmd_restore)
@@ -377,6 +395,7 @@ def build_parser() -> argparse.ArgumentParser:
     service = subparsers.add_parser("service", help="install/uninstall the per-user background gateway service")
     service.add_argument("action", choices=["status", "install", "uninstall"])
     service.add_argument("--execute", action="store_true", help="apply the plan (default is a dry run)")
+    service.add_argument("--winservice", action="store_true", help="Windows: true Service via sc.exe (requires elevation) instead of per-user logon startup")
     service.add_argument("--json", action="store_true", help="machine-readable output for status/apply")
     service.set_defaults(func=_cmd_service)
 

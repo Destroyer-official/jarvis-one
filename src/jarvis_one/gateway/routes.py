@@ -16,12 +16,14 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from jarvis_one.gateway.state import (
+    bearer_token,
     get_memory,
     get_events,
     get_integration,
     get_models,
     get_plugin_registry,
     manager,
+    token_authorized,
 )
 from jarvis_one.gateway.web import WEB_DIR
 from jarvis_one.platform.model_router import ModelRouterError
@@ -1503,6 +1505,12 @@ async def forge_create_tests(req: ForgeNameRequest):
 
 @router.websocket("/api/ws/{session_id}")
 async def websocket_endpoint(websocket: WebSocket, session_id: str):
+    # Optional token gate (same policy as HTTP): Authorization header, or
+    # ?token= query param (browser WebSocket clients cannot set headers).
+    provided = bearer_token(websocket.headers) or websocket.query_params.get("token", "")
+    if not token_authorized(provided):
+        await websocket.close(code=4401)
+        return
     await manager.connect(session_id, websocket)
     try:
         while True:
