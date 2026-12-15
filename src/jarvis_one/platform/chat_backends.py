@@ -62,6 +62,40 @@ def _resolve(path_value: str) -> Path:
     return path if path.is_absolute() else REPO_ROOT / path
 
 
+def _extract_completion_text(output: Any) -> str:
+    if isinstance(output, dict):
+        choices = output.get("choices") or []
+        if choices:
+            return str(choices[0].get("text") or "").strip()
+        return ""
+    return str(output).strip()
+
+
+def _extract_chat_text(output: Any) -> str:
+    if isinstance(output, dict):
+        choices = output.get("choices") or []
+        if choices:
+            message = choices[0].get("message") or {}
+            return str(message.get("content") or choices[0].get("text") or "").strip()
+        return ""
+    return str(output).strip()
+
+
+def _strip_think(text: str) -> str:
+    """Remove <think>...</think> blocks some models emit despite no-think mode.
+
+    An unterminated block (token cap hit mid-thought) is dropped entirely —
+    leaking raw reasoning is worse than returning the (empty) remainder;
+    callers with larger budgets get the closed-block strip instead.
+    """
+    import re
+
+    cleaned = re.sub(r"<think>.*?</think>\s*", "", text, flags=re.DOTALL)
+    if "<think>" in cleaned:
+        cleaned = cleaned.split("<think>", 1)[0].strip()
+    return cleaned.strip()
+
+
 def _grammar_for_schema(schema: dict[str, Any]) -> Any:
     """Build a llama.cpp GBNF grammar from a JSON Schema (structured output)."""
     import json as _json
@@ -78,6 +112,88 @@ def _grammar_for_schema(schema: dict[str, Any]) -> Any:
         raise ChatBackendError(f"could not build grammar from json_schema: {exc}") from exc
 
 
+def _json_type_ok(value: Any, type_name: str) -> bool:
+    """Eval-style type check (see scripts/eval/run_eval.py)."""
+    if type_name == "object":
+        return isinstance(value, dict)
+    if type_name == "array":
+        return isinstance(value, list)
+    if type_name == "string":
+        return isinstance(value, str)
+    if type_name == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if type_name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if type_name == "boolean":
+        return isinstance(value, bool)
+    if type_name == "null":
+        return value is None
+    return True  # unknown type keyword: ignore (server-side format is authoritative)
+
+
+def _json_schema_errors(value: Any, schema: Any, path: str = "$") -> list[str]:
+    """Light deterministic JSON-Schema subset validation.
+
+    Supports: type, enum, required, properties, items (the same subset the
+    eval harness uses). Anything outside the subset is ignored on purpose:
+    Ollama's `format` constrained generation, this is the independent,
+    human-readable assertion that the reply actually matches.
+    """
+    if not isinstance(schema, dict):
+        return []
+    errors: list[str] = []
+    type_name = schema.get("type")
+    if isinstance(type_name, str):
+        if not _json_type_ok(value, type_name):
+            return [f"{path}: expected type {type_name}, got {type(value).__name__}"]
+    elif isinstance(type_name, (list, tuple)):
+        if not any(_json_type_ok(value, str(name)) for name in type_name):
+            joined = " or ".join(str(name) for name in type_name)
+            return [f"{path}: expected type {joined}, got {type(value).__name__}"]
+    enum_values = schema.get("enum")
+    if isinstance(enum_values, (list, tuple)) and value not in enum_values:
+        errors.append(f"{path}: {value!r} not in enum {list(enum_values)!r}")
+    if isinstance(value, dict):
+        for key in schema.get("required") or []:
+            if key not in value:
+                errors.append(f"{path}: missing required key {key!r}")
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            for key, subschema in properties.items():
+                if key in value:
+                    errors.extend(_json_schema_errors(value[key], subschema, f"{path}.{key}"))
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for index, item in enumerate(value):
+            errors.extend(_json_schema_errors(item, schema["items"], f"{path}[{index}]"))
+    return errors
+
+
+def _validate_json_content(content: str, schema: dict[str, Any]) -> Any:
+    """Parse `content` as JSON and validate it against `schema`.
+
+    Returns the parsed value; raises `ChatBackendError` with the concrete
+    reason (unparseable JSON, or the schema mismatches) otherwise.
+    """
+    import json as _json
+
+    if not isinstance(schema, dict):
+        raise ChatBackendError(f"json_schema must be an object, got {type(schema).__name__}")
+    try:
+        parsed = _json.loads(content)
+    except Exception as exc:  # noqa: BLE001
+        raise ChatBackendError(
+            f"structured output is not valid JSON: {exc} (content: {content[:200]!r})"
+        ) from exc
+    errors = _json_schema_errors(parsed, schema)
+    if errors:
+        raise ChatBackendError(
+            "structured output does not match json_schema: "
+            + "; ".join(errors)
+            + f" (content: {content[:200]!r})"
+        )
+    return parsed
+
+
 @dataclass
 class OllamaChatBackend(ChatBackend):
     """Local Ollama HTTP backend."""
@@ -91,6 +207,13 @@ class OllamaChatBackend(ChatBackend):
     _available: bool = False
     _last_error: Optional[str] = None
     _cache_seconds: float = 30.0
+    _transport: Any = field(default=None, repr=False)
+
+    def _http_kwargs(self, timeout: float) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"timeout": timeout}
+        if self._transport is not None:
+            kwargs["transport"] = self._transport
+        return kwargs
 
     def _model_present(self, payload: Any) -> bool:
         """True when the tags payload lists the configured model."""
@@ -107,7 +230,7 @@ class OllamaChatBackend(ChatBackend):
     async def _probe(self) -> bool:
         url = self.host.rstrip("/") + "/api/tags"
         try:
-            async with httpx.AsyncClient(timeout=min(3.0, self.timeout)) as client:
+            async with httpx.AsyncClient(**self._http_kwargs(min(3.0, self.timeout))) as client:
                 response = await client.get(url)
             if response.status_code != 200:
                 self._available = False
@@ -141,7 +264,14 @@ class OllamaChatBackend(ChatBackend):
                         )
         except Exception as exc:  # noqa: BLE001
             self._available = False
-            self._last_error = str(exc) or type(exc).__name__
+            detail = str(exc).strip()
+            # httpx errors can carry an empty str() (e.g. ConnectTimeout on
+            # Windows) — always name the exception type and the host tried.
+            self._last_error = (
+                f"{type(exc).__name__} connecting to {self.host}: {detail}"
+                if detail
+                else f"{type(exc).__name__} connecting to {self.host}"
+            )
         self._last_check = time.time()
         return self._available
 
@@ -165,7 +295,12 @@ class OllamaChatBackend(ChatBackend):
         system: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 512,
+        json_schema: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
+        if json_schema is not None and not isinstance(json_schema, dict):
+            raise ChatBackendError(
+                f"json_schema must be an object, got {type(json_schema).__name__}"
+            )
         # Short-circuit a known-down backend instead of paying a POST attempt.
         st = await self.status()
         if not st.get("available"):
@@ -174,28 +309,34 @@ class OllamaChatBackend(ChatBackend):
         if system:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "stream": False,
             "options": {"temperature": temperature, "num_predict": max_tokens},
         }
+        if json_schema is not None:
+            # Ollama structured outputs: `format` accepts a JSON Schema.
+            payload["format"] = json_schema
         url = self.host.rstrip("/") + "/api/chat"
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(**self._http_kwargs(self.timeout)) as client:
                 response = await client.post(url, json=payload)
             response.raise_for_status()
             data = response.json()
             content = (data.get("message") or {}).get("content", "")
             if not content:
                 raise ChatBackendError("Ollama returned an empty response")
-            return {
+            result: dict[str, Any] = {
                 "backend": self.name,
                 "kind": self.kind,
                 "model": self.model,
                 "content": content,
                 "local": True,
             }
+            if json_schema is not None:
+                result["parsed"] = _validate_json_content(content, json_schema)
+            return result
         except ChatBackendError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -234,16 +375,26 @@ class KernelChatBackend(ChatBackend):
         system: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 512,
+        json_schema: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         target = self._target()
         if target is None:
             raise ChatBackendError("model router not attached to plugin context")
         kwargs: dict[str, Any] = {}
         signature = inspect.signature(target)
+        accepts_kwargs = any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in signature.parameters.values()
+        )
         if "temperature" in signature.parameters:
             kwargs["temperature"] = temperature
         if "max_tokens" in signature.parameters:
             kwargs["max_tokens"] = max_tokens
+        if json_schema is not None:
+            if "json_schema" in signature.parameters or accepts_kwargs:
+                kwargs["json_schema"] = json_schema
+            else:
+                raise ChatBackendError("model router does not support json_schema structured output")
         try:
             result = target(prompt, **kwargs)
             if inspect.isawaitable(result):
@@ -449,23 +600,52 @@ class GGUFChatBackend(ChatBackend):
         json_schema: Optional[dict[str, Any]] = None,
     ) -> str:
         llama = self._load()
-        text = f"{system}\n\n{prompt}" if system else prompt
-        kwargs: dict[str, Any] = {}
         if json_schema is not None:
-            kwargs["grammar"] = _grammar_for_schema(json_schema)
+            # Grammar-constrained raw completion (proven path for both
+            # qwen2.5 and qwen3): schema-valid JSON by construction.
+            output = llama(
+                f"{system}\n\n{prompt}" if system else prompt,
+                max_tokens=int(max_tokens or 512),
+                temperature=float(temperature),
+                echo=False,
+                grammar=_grammar_for_schema(json_schema),
+            )
+            return _extract_completion_text(output)
+        # Plain path: prefer the model's chat template (raw completion makes
+        # Qwen3-class models loop without EOS). Fall back to raw completion
+        # for runtimes without create_chat_completion.
+        create_chat = getattr(llama, "create_chat_completion", None)
+        if callable(create_chat):
+            messages: list[dict[str, Any]] = []
+            if system:
+                messages.append({"role": "system", "content": system})
+            user_content = prompt
+            # Qwen3 hybrid-thinking models: ask for no-think mode explicitly
+            # (the chat_template_kwargs path is ignored by some runtimes).
+            model_hint = f"{self.name} {self.model or ''} {self.path or ''}".lower()
+            if "qwen3" in model_hint and "/no_think" not in user_content:
+                user_content = user_content.rstrip() + " /no_think"
+            messages.append({"role": "user", "content": user_content})
+            chat_kwargs: dict[str, Any] = {
+                "max_tokens": int(max_tokens or 512),
+                "temperature": float(temperature),
+                "presence_penalty": 1.5,
+            }
+            try:
+                output = create_chat(
+                    messages, chat_template_kwargs={"enable_thinking": False}, **chat_kwargs
+                )
+            except TypeError:
+                output = create_chat(messages, **chat_kwargs)
+            return _strip_think(_extract_chat_text(output))
+        text = f"{system}\n\n{prompt}" if system else prompt
         output = llama(
             text,
             max_tokens=int(max_tokens or 512),
             temperature=float(temperature),
             echo=False,
-            **kwargs,
         )
-        if isinstance(output, dict):
-            choices = output.get("choices") or []
-            if choices:
-                return str(choices[0].get("text") or "").strip()
-            return ""
-        return str(output).strip()
+        return _strip_think(_extract_completion_text(output))
 
     async def generate(
         self,
@@ -540,15 +720,35 @@ class ChatBackendRegistry:
         system: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: int = 512,
+        json_schema: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         backend = self.get(name)
         if backend is None:
             raise ChatBackendError(f"unknown backend {name!r}; available: {', '.join(self.names)}")
+        # Only forward json_schema to backends that accept it: backends
+        # without structured-output support must fail honestly rather than
+        # silently dropping the schema. No schema -> no kwarg (back-compat).
+        extra: dict[str, Any] = {}
+        if json_schema is not None:
+            try:
+                parameters = inspect.signature(backend.generate).parameters
+            except (TypeError, ValueError):
+                parameters = {}
+            accepts = "json_schema" in parameters or any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters.values()
+            )
+            if not accepts:
+                raise ChatBackendError(
+                    f"backend {name!r} does not support json_schema structured output"
+                )
+            extra["json_schema"] = json_schema
         return await backend.generate(
             prompt,
             system=system,
             temperature=temperature,
             max_tokens=max_tokens,
+            **extra,
         )
 
     @classmethod

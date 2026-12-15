@@ -6,3 +6,6 @@
 ultralytics
 opencv-python
 Pillow
+# RF-DETR plugin (vision_rfdetr) runs on onnxruntime (core) directly; the
+# `rfdetr` package + `onnx` are only needed once to download/export weights
+# (see plugins/vision_rfdetr/README.md).

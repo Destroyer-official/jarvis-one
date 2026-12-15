@@ -62,6 +62,11 @@ _DEFAULT_MAX_STRING = 4000
 _DEFAULT_MAX_ITEMS = 200
 _DEFAULT_DEPTH = 8
 
+# Sentinel distinguishing "model_dump() raised" from a dump that returns None.
+_DUMP_FAILED = object()
+# Returned (instead of raising) when even str(value) fails.
+UNREDACTABLE = "[UNREDACTABLE]"
+
 
 def _redact_text(text: str) -> str:
     for pattern, replacement in _TEXT_PATTERNS:
@@ -88,6 +93,8 @@ def _redact(value: Any, max_string: int, max_items: int, max_depth: int, depth: 
     if isinstance(value, str):
         redacted = _redact_text(value)
         if len(redacted) > max_string:
+            if max_string <= 0:
+                return ""
             return redacted[: max_string - 1] + "…"
         return redacted
     if isinstance(value, Mapping):
@@ -96,8 +103,11 @@ def _redact(value: Any, max_string: int, max_items: int, max_depth: int, depth: 
             if index >= max_items:
                 output["__truncated__"] = f"{len(value) - max_items} keys omitted"
                 break
-            key_text = str(key)
-            if key_text.lower() in SENSITIVE_KEYS:
+            key_text = key.decode("utf-8", errors="replace") if isinstance(key, bytes) else str(key)
+            # Sensitive matching is whitespace-insensitive: " Cookie " and
+            # "AUTHORIZATION\n" must not slip past with the raw secret intact.
+            # The original key text is preserved in the output.
+            if key_text.strip().lower() in SENSITIVE_KEYS:
                 output[key_text] = REDACTED
             else:
                 output[key_text] = _redact(item, max_string, max_items, max_depth, depth + 1)
@@ -112,9 +122,25 @@ def _redact(value: Any, max_string: int, max_items: int, max_depth: int, depth: 
             redacted_items.append(f"[TRUNCATED: {len(items) - max_items} items]")
         return redacted_items
 
-    if hasattr(value, "model_dump"):
+    # model_dump() objects (e.g. pydantic): unwrap and redact the dump.
+    # getattr/call/dump may all raise (broken objects, a raising property, a
+    # non-callable attribute); every failure falls back to str(value) below.
+    # Unwrapping counts as one depth level, and a dump that returns the
+    # object itself is ignored, so self-referential dumps cannot loop here
+    # (they terminate immediately via the str() fallback).
+    try:
+        model_dump = getattr(value, "model_dump", None)
+    except Exception:  # noqa: BLE001
+        model_dump = None
+    if callable(model_dump):
         try:
-            return _redact(value.model_dump(), max_string, max_items, max_depth, depth)
+            dumped = model_dump()
         except Exception:  # noqa: BLE001
-            pass
-    return _redact(str(value), max_string, max_items, max_depth, depth)
+            dumped = _DUMP_FAILED
+        if dumped is not _DUMP_FAILED and dumped is not value:
+            return _redact(dumped, max_string, max_items, max_depth, depth + 1)
+    try:
+        text = str(value)
+    except Exception:  # noqa: BLE001
+        return UNREDACTABLE
+    return _redact(text, max_string, max_items, max_depth, depth)

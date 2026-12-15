@@ -10,6 +10,8 @@ variables can override any nested value using the `JARVIS__` prefix:
 
 from __future__ import annotations
 
+import copy
+import math
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -23,22 +25,38 @@ ENV_PREFIX = "JARVIS__"
 
 
 def _coerce(value: str) -> Any:
-    """Best-effort conversion of environment strings to Python scalars."""
-    lowered = value.strip().lower()
+    """Best-effort conversion of environment strings to Python scalars.
+
+    Non-string values pass through unchanged. Empty / whitespace-only
+    strings become ``""`` (distinct from ``null`` -> ``None``). Strings
+    that Python would parse as non-finite floats (``nan``/``inf``) or as
+    underscore-grouped numbers (``1_000``) stay strings: in config those
+    spellings are far more likely to be literal names/tokens than numbers.
+    Other strings are returned verbatim (surrounding spaces preserved).
+    """
+    if not isinstance(value, str):
+        return value
+    stripped = value.strip()
+    if not stripped:
+        return ""
+    lowered = stripped.lower()
     if lowered in {"true", "yes", "on"}:
         return True
     if lowered in {"false", "no", "off"}:
         return False
     if lowered in {"null", "none", "~"}:
         return None
-    try:
-        return int(value)
-    except ValueError:
-        pass
-    try:
-        return float(value)
-    except ValueError:
-        return value
+    if "_" not in stripped:
+        try:
+            return int(stripped)
+        except ValueError:
+            pass
+        try:
+            number = float(stripped)
+        except ValueError:
+            return value
+        return number if math.isfinite(number) else value
+    return value
 
 
 def deep_merge(base: dict, override: Mapping[str, Any]) -> dict:
@@ -57,7 +75,9 @@ def apply_env_overrides(
 ) -> dict:
     """Apply `JARVIS__SECTION__KEY` environment overrides."""
     environ = os.environ if environ is None else environ
-    result = dict(config)
+    # Deep copy: a shallow copy would let nested overrides mutate the
+    # caller's config in place and share nested dicts with the result.
+    result = copy.deepcopy(config)
 
     for key, raw in environ.items():
         if not key.startswith(ENV_PREFIX):

@@ -56,6 +56,21 @@ _BANNED_ATTRS = {
     "create_subprocess_shell", "create_subprocess_exec",
     "execvpe", "execl", "execle", "execlp", "spawnv", "spawnve",
 }
+# `jarvis_one.platform` submodules a forged plugin must not import directly:
+# each one bypasses the gated built-in plugin (and its approvals) that owns
+# the capability — OS control, backup/restore, MCP-server hosting, the plugin
+# registry, and the forge itself (which could scaffold unscanned code). The
+# generated templates only import `platform.plugin`/`platform.events`, so
+# denying these submodules breaks no template.
+_DENIED_PLATFORM_SUBMODULES = {
+    "system_ops", "backup", "plugin_forge", "mcp_server", "registry",
+}
+# Attribute names that are the classic AST-sandbox escape primitives
+# (`obj.__class__.__base__.__subclasses__()`, `f.__globals__[...]`, ...).
+_ESCAPE_ATTRS = {
+    "__subclasses__", "__globals__", "__builtins__", "__getattribute__",
+    "__import__", "__base__", "__mro__",
+}
 
 
 def validate_plugin_name(name: str) -> tuple[bool, str]:
@@ -264,6 +279,20 @@ def render_plugin_files(
     }
 
 
+def _denied_platform_submodule(dotted: str) -> Optional[str]:
+    """Return the denied `platform.<submodule>` name in `dotted`, if any.
+
+    Matches absolute (`jarvis_one.platform.system_ops`) and relative import
+    spellings (`...platform.system_ops`, `platform.system_ops`) alike: any
+    `platform` path component immediately followed by a denied submodule.
+    """
+    parts = (dotted or "").split(".")
+    for index in range(len(parts) - 1):
+        if parts[index] == "platform" and parts[index + 1] in _DENIED_PLATFORM_SUBMODULES:
+            return parts[index + 1]
+    return None
+
+
 def scan_code_safety(code: str) -> dict[str, Any]:
     """AST scan: reject non-allowlisted imports and dangerous calls.
 
@@ -271,6 +300,27 @@ def scan_code_safety(code: str) -> dict[str, Any]:
     setup() in a subprocess with user privileges, and allowlisted roots such
     as `jarvis_one`/`pathlib`/`asyncio` remain powerful. Treat scanned code
     as trusted-but-reviewed, never as proven safe.
+
+    Blocked: non-allowlisted import roots; direct imports of the dangerous
+    `jarvis_one.platform` submodules in `_DENIED_PLATFORM_SUBMODULES`
+    (absolute, relative, and `from ...platform import <denied>` spellings);
+    calls to/references to `eval`/`exec`/`compile`/`open`/`input`/
+    `__import__`/`breakpoint`/`getattr` (references included, so aliasing a
+    banned builtin and calling the alias is also caught); subprocess/exec
+    attribute calls and references (e.g. `asyncio.create_subprocess_shell`,
+    which may not even be called — merely binding it is flagged); and
+    sandbox-escape dunder attributes (`__subclasses__`, `__globals__`, ...).
+
+    Residual bypasses (allowed by design — reviewed code is still required):
+    `pathlib` file I/O (`Path.write_text`/`read_text`/`unlink` are *not*
+    banned: legitimate plugins need file access); other powerful
+    `jarvis_one.platform` submodules not on the denylist (e.g. `mcp_client`,
+    `model_router`, `storage`); `asyncio` event-loop manipulation short of
+    the banned subprocess-created calls; `vars()` and non-denied dunder
+    attributes (e.g. `__dict__`, `__class__` on their own); attribute access
+    built from data at runtime via primitives this scan does not track; and
+    relative imports, whose anchor package the scan cannot fully resolve
+    (only the `platform.<denied>` spellings above are caught).
     """
     findings: list[str] = []
     try:
@@ -280,19 +330,46 @@ def scan_code_safety(code: str) -> dict[str, Any]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                root = alias.name.split(".")[0]
-                if root not in _ALLOWED_IMPORT_ROOTS:
+                denied = _denied_platform_submodule(alias.name)
+                if denied is not None:
+                    findings.append(
+                        f"import of {alias.name!r} is denied: jarvis_one.platform.{denied} "
+                        "must not be imported by generated plugins"
+                    )
+                elif alias.name.split(".")[0] not in _ALLOWED_IMPORT_ROOTS:
                     findings.append(f"import of {alias.name!r} is not allowlisted")
         elif isinstance(node, ast.ImportFrom):
-            root = (node.module or "").split(".")[0]
-            if node.level == 0 and node.module != "__future__" and root not in _ALLOWED_IMPORT_ROOTS:
-                findings.append(f"import from {node.module!r} is not allowlisted")
+            module = node.module or ""
+            denied = _denied_platform_submodule(module)
+            if denied is None and module.split(".")[-1:] == ["platform"]:
+                # `from jarvis_one.platform import system_ops` (or the
+                # relative `from ...platform import system_ops` spelling).
+                hit = next((a.name for a in node.names if a.name in _DENIED_PLATFORM_SUBMODULES), None)
+                denied = hit
+            if denied is not None:
+                findings.append(
+                    f"import from {module!r} is denied: jarvis_one.platform.{denied} "
+                    "must not be imported by generated plugins"
+                )
+            elif node.level == 0 and module != "__future__" and module.split(".")[0] not in _ALLOWED_IMPORT_ROOTS:
+                findings.append(f"import from {module!r} is not allowlisted")
         elif isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Name) and func.id in _BANNED_CALLS:
                 findings.append(f"call to {func.id}() is banned in generated code")
             elif isinstance(func, ast.Attribute) and func.attr in _BANNED_ATTRS:
                 findings.append(f"call to .{func.attr}() is banned in generated code")
+        # Reference (not just call) checks, so aliasing a banned callable and
+        # invoking it indirectly does not evade the scan. Messages match the
+        # call messages above and are de-duplicated before returning.
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in _BANNED_CALLS:
+            findings.append(f"call to {node.id}() is banned in generated code")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _ESCAPE_ATTRS:
+                findings.append(f"attribute .{node.attr} is banned in generated code")
+            elif node.attr in _BANNED_ATTRS and node.attr != "system":
+                findings.append(f"call to .{node.attr}() is banned in generated code")
+    findings = list(dict.fromkeys(findings))
     return {"ok": not findings, "findings": findings}
 
 

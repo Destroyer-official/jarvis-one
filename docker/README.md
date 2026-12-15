@@ -87,7 +87,11 @@ the console, and voice/vision imports (torch CPU family, cv2, ultralytics,
 faster-whisper, kokoro-onnx, sounddevice, onnxruntime) were verified in-image.
 The `research` and `security` profiles reuse the core image/dependency set
 and were validated by `compose config` plus the static checker, not built as
-separate images this round.
+separate images this round. (2026-12-15: the WSL distro that hosted the
+engine was deleted by owner decision to reclaim C: space — JARVIS native
+does not need it. To use Docker again: install Ubuntu-24.04 from the Store,
+then Docker Engine + Compose inside it, and rebuild; your first
+`docker compose build` repopulates the cache.)
 
 **Auth token required in containers.** Images bind `0.0.0.0`, and the gateway
 refuses a non-loopback bind without a token. Set one before `up`:

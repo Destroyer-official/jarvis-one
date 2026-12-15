@@ -9,6 +9,7 @@ kokoro-onnx
 sounddevice
 soundfile
 onnxruntime
+sherpa-onnx
 # NOTE: openwakeword is intentionally NOT listed here. Its tflite-runtime
 # dependency has no CPython 3.12 wheels, which would break the whole voice
 # install. The wake-word plugin only uses the ONNX inference framework, so

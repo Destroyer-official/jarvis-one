@@ -11,17 +11,34 @@ Single interface across all JARVIS ONE memory tiers:
 
 Every call is atomic per tier: a failure in one tier never wipes another.
 All storage is 100% local. Zero cloud dependencies.
+
+Honesty contract for ``remember()`` (see its docstring): the primary
+episodic SQLite tier decides whether a turn counts as ``stored``. Per-tier
+failures are recorded in ``MemoryAPI.last_remember_result["errors"]``
+(``{tier: message}``) instead of being silently swallowed while the call
+reports success.
+
+Optional cross-encoder reranking for ``recall()`` (see its docstring):
+gated by ``memory.rerank_enabled`` (default ``False``). When enabled,
+recall over-fetches dense candidates (``memory.rerank_overfetch``
+multiplier) and reranks them with the real local CrossEncoder via the
+``memory_rerank`` plugin's sync hybrid helper (BM25 lexical fusion +
+reciprocal-rank fusion + cross-encoder). When the plugin/model is
+unavailable it falls back to dense order and records
+``rerank_applied: False`` plus a ``reason`` in
+``MemoryAPI.last_recall_result`` / ``health()`` — scores are never faked.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -55,6 +72,13 @@ class MemoryItem:
     session_id: str
     metadata: dict[str, Any] = field(default_factory=dict)
     relevance: float = 0.0
+    # Additive rerank fields (default None = no real score was computed).
+    # ``rerank_score`` is the cross-encoder logit when reranking was
+    # actually applied; ``bm25_score`` is the lexical score computed over
+    # the candidate pool. Both stay None on the disabled/fallback paths —
+    # never populated with fabricated values. See MemoryAPI.recall().
+    rerank_score: Optional[float] = None
+    bm25_score: Optional[float] = None
 
 
 def _embedding_model_path(memory_cfg: dict[str, Any]) -> Optional[Path]:
@@ -77,6 +101,42 @@ def _embedding_model_path(memory_cfg: dict[str, Any]) -> Optional[Path]:
         # Explicit opt-in: this may fetch the model from Hugging Face.
         return Path(configured or "all-MiniLM-L6-v2")
     return None
+
+
+def _cfg_bool(value: Any, default: bool = False) -> bool:
+    """Coerce a settings value to bool (accepts config-style strings)."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off", ""}:
+            return False
+        return default
+    return bool(value)
+
+
+def _cfg_int(value: Any, default: Optional[int] = None) -> Optional[int]:
+    """Coerce a settings value to int, falling back to *default*."""
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _cfg_float(value: Any, default: float) -> float:
+    """Coerce a settings value to float, falling back to *default*."""
+    if value is None or value == "":
+        return default
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
 
 
 class MemoryAPI:
@@ -153,15 +213,107 @@ class MemoryAPI:
             persist_dir=str(persist_dir / "facts")
         )
 
-        # Stats
+        # Stats. ``stored`` counts only turns whose primary (episodic
+        # SQLite) write actually persisted; ``remember_failed`` counts
+        # primary-tier failures. See remember().
+        # Optional cross-encoder reranking for recall() (settings-gated,
+        # default off — mirrors the yaml memory-section defaults style):
+        #   memory.rerank_enabled: bool = False
+        #   memory.rerank_top_n: int | None = None (None -> caller's top_k;
+        #       when set, the returned count is min(top_k, rerank_top_n))
+        #   memory.rerank_overfetch: multiplier >= 1 = 3 (candidate pool =
+        #       ceil(final_n * overfetch) when reranking is enabled)
+        #   memory.rerank_model_path / rerank_model: optional explicit
+        #       local reranker dir handed to the plugin (None -> plugin
+        #       default resolution under models/reranker/).
+        # The plugin/model is imported and loaded lazily on first
+        # reranked recall, never at construction.
+        raw_rerank_top_n = _cfg_int(memory_cfg.get("rerank_top_n"), None)
+        if raw_rerank_top_n is not None and raw_rerank_top_n < 1:
+            logger.warning(
+                "memory.rerank_top_n=%r is invalid (<1); ignoring it",
+                memory_cfg.get("rerank_top_n"),
+            )
+            raw_rerank_top_n = None
+        self._rerank_enabled = _cfg_bool(memory_cfg.get("rerank_enabled", False), False)
+        self._rerank_top_n: Optional[int] = raw_rerank_top_n
+        raw_overfetch = _cfg_float(memory_cfg.get("rerank_overfetch", 3), 3.0)
+        if raw_overfetch < 1.0:
+            logger.warning(
+                "memory.rerank_overfetch=%r is invalid (<1); clamping to 1.0",
+                memory_cfg.get("rerank_overfetch"),
+            )
+            raw_overfetch = 1.0
+        self._rerank_overfetch = raw_overfetch
+        self._rerank_model_path: Optional[str] = (
+            str(memory_cfg.get("rerank_model_path") or memory_cfg.get("rerank_model") or "").strip()
+            or None
+        )
+        self._rerank_allow_download = _cfg_bool(
+            memory_cfg.get("rerank_allow_model_download", False), False
+        )
+        self._rerank_plugin: Any = None
+        self._rerank_lock = threading.Lock()
+
         self._stats: dict[str, int] = {
             "stored": 0,
             "recalled": 0,
             "forgotten": 0,
             "consolidated": 0,
+            "remember_failed": 0,
+            "reranked_recalls": 0,
+            "rerank_fallbacks": 0,
+        }
+
+        # Outcome of the most recent remember() call, updated under
+        # self._lock on every call:
+        #   {"memory_id": str|None, "stored": bool (primary persisted),
+        #    "primary_tier": "episodic", "tiers_succeeded": [...],
+        #    "errors": {tier: message}, "facts_stored": int,
+        #    "facts_failed": int}
+        self.last_remember_result: dict[str, Any] = {
+            "memory_id": None,
+            "stored": False,
+            "primary_tier": "episodic",
+            "tiers_succeeded": [],
+            "errors": {},
+            "facts_stored": 0,
+            "facts_failed": 0,
+        }
+
+        # Outcome of the most recent recall()/hybrid_recall() call:
+        #   {"rerank_enabled": bool, "rerank_applied": bool,
+        #    "reason": str|None, "candidate_count": int,
+        #    "returned_count": int, "top_n": int,
+        #    "model_path": str|None, "bm25_applied": bool}
+        # Exposed (copy-snapped) as health()["last_recall"] and mirrored
+        # by the "rerank" section of health().
+        self.last_recall_result: dict[str, Any] = {
+            "rerank_enabled": self._rerank_enabled,
+            "rerank_applied": False,
+            "reason": "no recall yet",
+            "candidate_count": 0,
+            "returned_count": 0,
+            "top_n": 0,
+            "model_path": None,
+            "bm25_applied": False,
         }
 
         logger.info("MemoryAPI initialized at %s", persist_dir)
+
+    # ── rerank config introspection ──────────────────────────────────────
+
+    @property
+    def rerank_enabled(self) -> bool:
+        return self._rerank_enabled
+
+    @property
+    def rerank_top_n(self) -> Optional[int]:
+        return self._rerank_top_n
+
+    @property
+    def rerank_overfetch(self) -> float:
+        return self._rerank_overfetch
 
     # ── internal helpers ──────────────────────────────────────────────────
 
@@ -210,19 +362,60 @@ class MemoryAPI:
         facts: Optional[list[dict[str, Any]]] = None,
         metadata: Optional[dict[str, Any]] = None,
     ) -> str:
-        """
-        Store a conversation turn across working + episodic + archival tiers.
-        Returns the memory id.
+        """Store a conversation turn across working + episodic + archival tiers.
+
+        Returns:
+            The memory id (``str``). This return type is deliberately kept
+            backwards-compatible: existing callers treat it as a string
+            (gateway ``/api/memory/remember`` returns ``{"memory_id": mid}``
+            and broadcasts it, the CLI shell prints it, tests compare
+            ``r.id == str(mid)``). Changing it to a dict would break them.
+
+        Honest-outcome semantics (failures surface, never fake success):
+            * The **primary episodic SQLite tier** decides whether the turn
+              counts as stored. ``stats["stored"]`` is incremented *only*
+              when that insert actually commits; on failure it is left
+              unchanged and ``stats["remember_failed"]`` is incremented.
+            * Every call records its per-tier outcome in
+              ``self.last_remember_result`` (also exposed, copy-snapped, as
+              ``health()["last_remember"]``)::
+
+                  {"memory_id": str, "stored": bool,
+                   "primary_tier": "episodic",
+                   "tiers_succeeded": ["working", "episodic", ...],
+                   "errors": {"episodic": "unable to open database file", ...},
+                   "facts_stored": int, "facts_failed": int}
+
+              ``stored`` is True iff the primary tier persisted.
+            * Best-effort tiers (working, episodic-vector, archival) and
+              individual semantic facts never flip ``stored`` and never
+              abort the call — a mirror failing must not lose the primary
+              record — but their failures are recorded under
+              ``errors[<tier>]`` instead of being swallowed. A semantic
+              ``add_fact`` returning ``False`` (SemanticStore reports DB
+              errors that way instead of raising) also counts as a failure.
+            * This method still does not raise for per-tier failures:
+              gateway chat calls it *after* the reply is generated, so
+              raising would turn a memory hiccup into a failed chat
+              response. Callers that need the failure (retries, alerts,
+              tests) read ``last_remember_result`` / ``health()``.
         """
         memory_id = uuid.uuid4().hex
         ts = self._now()
         meta = metadata or {}
 
+        errors: dict[str, str] = {}
+        tiers_succeeded: list[str] = []
+        facts_stored = 0
+        facts_failed = 0
+        episodic_ok = False
+
+        def _msg(exc: BaseException) -> str:
+            return str(exc) or type(exc).__name__
+
         with self._lock:
-            # 1. Working memory (TTL scratchpad)
+            # 1. Working memory (TTL scratchpad, best-effort)
             try:
-                self.working._items[memory_id] = None  # type: ignore[attr-defined]
-                # WorkingMemory uses WorkingMemoryItem; store a lightweight entry
                 from jarvis_one.memory.working_memory import WorkingMemoryItem
 
                 self.working._items[memory_id] = WorkingMemoryItem(  # type: ignore[attr-defined]
@@ -232,24 +425,32 @@ class MemoryAPI:
                     importance=0.5,
                     task_id=session_id,
                 )
+                tiers_succeeded.append("working")
             except Exception as exc:  # noqa: BLE001
+                errors["working"] = _msg(exc)
                 logger.debug("Working memory write skipped: %s", exc)
 
-            # 2. Episodic (SQLite)
+            # 2. Episodic (SQLite) — PRIMARY tier: decides `stored`.
+            conn: Optional[sqlite3.Connection] = None
             try:
                 conn = sqlite3.connect(str(self.episodic_db))
-                conn.execute(
-                    "INSERT INTO conversations "
-                    "(memory_id, session_id, user_input, assistant_response, timestamp, metadata) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (memory_id, session_id, user_input, assistant_response, ts, json.dumps(meta)),
-                )
-                conn.commit()
-                conn.close()
+                try:
+                    conn.execute(
+                        "INSERT INTO conversations "
+                        "(memory_id, session_id, user_input, assistant_response, timestamp, metadata) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (memory_id, session_id, user_input, assistant_response, ts, json.dumps(meta)),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                episodic_ok = True
+                tiers_succeeded.append("episodic")
             except Exception as exc:  # noqa: BLE001
+                errors["episodic"] = _msg(exc)
                 logger.warning("Episodic SQLite write failed: %s", exc)
 
-            # 2b. Episodic vector (Chroma temporal)
+            # 2b. Episodic vector (Chroma temporal, best-effort mirror)
             if self.episodic_vec is not None:
                 try:
                     self.episodic_vec.store_episode(  # type: ignore[attr-defined]
@@ -258,23 +459,43 @@ class MemoryAPI:
                         metadata={"session_id": session_id, "id": memory_id, **meta},
                         importance=0.5,
                     )
+                    tiers_succeeded.append("episodic_vector")
                 except Exception as exc:  # noqa: BLE001
+                    errors["episodic_vector"] = _msg(exc)
                     logger.debug("Episodic vector write skipped: %s", exc)
 
-            # 3. Semantic facts (if provided)
+            # 3. Semantic facts (if provided; per-fact failures aggregated)
             if facts:
+                fact_errors: list[str] = []
                 for fact in facts:
                     try:
-                        self.semantic.add_fact(  # type: ignore[attr-defined]
+                        if not isinstance(fact, dict) or "key" not in fact or "value" not in fact:
+                            raise ValueError(
+                                f"malformed fact (need dict with 'key' and 'value'): {fact!r}"
+                            )
+                        result = self.semantic.add_fact(  # type: ignore[attr-defined]
                             category=fact.get("category", "general"),
                             key=fact["key"],
                             value=fact["value"],
                             confidence=fact.get("confidence", 1.0),
                         )
+                        if result is False:
+                            # SemanticStore.add_fact swallows DB errors and
+                            # returns False instead of raising.
+                            raise RuntimeError(
+                                f"semantic store rejected fact {fact.get('key')!r}"
+                            )
+                        facts_stored += 1
                     except Exception as exc:  # noqa: BLE001
+                        facts_failed += 1
+                        fact_errors.append(_msg(exc))
                         logger.debug("Semantic fact write skipped: %s", exc)
+                if facts_stored and not fact_errors:
+                    tiers_succeeded.append("semantic")
+                if fact_errors:
+                    errors["semantic"] = "; ".join(fact_errors)
 
-            # 4. Archival (Chroma semantic)
+            # 4. Archival (Chroma semantic, best-effort mirror)
             if self.archival is not None:
                 try:
                     self.archival.store_conversation(  # type: ignore[attr-defined]
@@ -282,23 +503,55 @@ class MemoryAPI:
                         assistant_msg=assistant_response,
                         metadata={"session_id": session_id, "id": memory_id},
                     )
+                    tiers_succeeded.append("archival")
                 except Exception as exc:  # noqa: BLE001
+                    errors["archival"] = _msg(exc)
                     logger.debug("Archival write skipped: %s", exc)
 
-            self._stats["stored"] += 1
+            # Honest counters: only a persisted primary counts as stored.
+            if episodic_ok:
+                self._stats["stored"] += 1
+            else:
+                self._stats["remember_failed"] = (
+                    self._stats.get("remember_failed", 0) + 1
+                )
 
-        logger.debug("remembered %s for session %s", memory_id, session_id)
+            self.last_remember_result = {
+                "memory_id": memory_id,
+                "stored": episodic_ok,
+                "primary_tier": "episodic",
+                "tiers_succeeded": list(tiers_succeeded),
+                "errors": dict(errors),
+                "facts_stored": facts_stored,
+                "facts_failed": facts_failed,
+            }
+
+        if episodic_ok:
+            logger.debug("remembered %s for session %s", memory_id, session_id)
+        else:
+            logger.warning(
+                "remember %s for session %s NOT stored (primary episodic "
+                "failed): %s",
+                memory_id,
+                session_id,
+                errors.get("episodic", "unknown error"),
+            )
         return memory_id
 
-    def recall(
+    def _collect_candidates(
         self,
         session_id: str,
         query: str,
-        top_k: int = 5,
-        tier: str = "all",
+        tier: str,
+        limit: int,
     ) -> list[MemoryItem]:
-        """
-        Retrieve relevant memories for a query across tiers.
+        """Gather dense-order candidates across tiers (the pre-rerank pool).
+
+        This is the original ``recall()`` gathering logic, parameterised
+        by *limit* (how many candidates to pull per tier) instead of
+        ``top_k`` so reranking can over-fetch. Returns items in dense
+        order: relevance descending, then timestamp descending. Session
+        isolation and per-tier best-effort failure handling are unchanged.
         """
         results: list[MemoryItem] = []
         seen_ids: set[str] = set()
@@ -318,7 +571,7 @@ class MemoryAPI:
                         ORDER BY timestamp DESC
                         LIMIT ?
                         """,
-                        (session_id, f"%{query}%", f"%{query}%", top_k),
+                        (session_id, f"%{query}%", f"%{query}%", limit),
                     ).fetchall()
                     conn.close()
                     for r in rows:
@@ -344,7 +597,7 @@ class MemoryAPI:
             if tier in {"all", "episodic"} and self.episodic_vec is not None:
                 try:
                     hits = self.episodic_vec.search_episodes(  # type: ignore[attr-defined]
-                        query=query, limit=max(top_k * 3, top_k)
+                        query=query, limit=max(limit * 3, limit)
                     )
                     added = 0
                     for h in hits:
@@ -373,7 +626,7 @@ class MemoryAPI:
                             )
                         )
                         added += 1
-                        if added >= top_k:
+                        if added >= limit:
                             break
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Episodic vector recall skipped: %s", exc)
@@ -407,7 +660,7 @@ class MemoryAPI:
             if tier in {"all", "semantic"} and self.archival is not None:
                 try:
                     hits = self.archival.retrieve_similar(  # type: ignore[attr-defined]
-                        query=query, top_k=top_k
+                        query=query, top_k=limit
                     )
                     for h in hits:
                         mid = h.id
@@ -437,7 +690,7 @@ class MemoryAPI:
             if tier in {"all", "graph"} and self.graph is not None:
                 try:
                     nodes = self.graph.search_entities(  # type: ignore[attr-defined]
-                        query=query, limit=top_k
+                        query=query, limit=limit
                     )
                     for n in nodes:
                         mid = f"graph:{n.id}"
@@ -482,13 +735,415 @@ class MemoryAPI:
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Core recall skipped: %s", exc)
 
-        # Sort by relevance desc, then timestamp desc
+        # Sort by relevance desc, then timestamp desc (dense order)
         results.sort(key=lambda m: (m.relevance, m.timestamp), reverse=True)
-        self._stats["recalled"] += 1
-        return results[:top_k]
+        return results
+
+    # ── reranking (settings-gated, honest fallback) ────────────────────
+
+    def _rerank_final_n(self, top_k: int) -> int:
+        """Returned-count cap: ``top_k``, further capped by rerank_top_n."""
+        if top_k <= 0:
+            return 0
+        if self._rerank_top_n is None:
+            return top_k
+        return min(top_k, self._rerank_top_n)
+
+    def _rerank_candidate_limit(self, final_n: int, *, overfetch: bool) -> int:
+        """Candidate-pool size: ``ceil(final_n * rerank_overfetch)`` if overfetching."""
+        if final_n <= 0:
+            return 0
+        if not overfetch:
+            return final_n
+        return max(final_n, math.ceil(final_n * self._rerank_overfetch))
+
+    def _load_rerank_plugin(self) -> tuple[Any, Optional[str]]:
+        """Lazily import + construct the rerank plugin (cached on success).
+
+        Returns ``(plugin, None)`` or ``(None, reason)``. Importing the
+        plugin module does not load the CrossEncoder — the plugin loads
+        weights lazily on first use. Caller holds ``_rerank_lock``.
+        """
+        if self._rerank_plugin is not None:
+            return self._rerank_plugin, None
+        try:
+            from jarvis_one.plugins.memory_rerank.plugin import MemoryRerankPlugin
+
+            plugin = MemoryRerankPlugin(model_path=self._rerank_model_path)
+            plugin.allow_model_download = self._rerank_allow_download
+        except Exception as exc:  # noqa: BLE001 - honest reason, dense fallback
+            return None, f"memory_rerank plugin unavailable: {exc or type(exc).__name__}"
+        self._rerank_plugin = plugin
+        return plugin, None
+
+    @staticmethod
+    def _mark_rerank_fallback(items: list[MemoryItem], reason: str) -> None:
+        for item in items:
+            item.rerank_score = None  # no real cross-encoder score exists
+            item.metadata["rerank_applied"] = False
+            item.metadata["rerank_reason"] = reason
+            item.metadata["rerank_score"] = None
+            item.metadata["bm25_score"] = item.bm25_score
+
+    def _apply_rerank(
+        self,
+        query: str,
+        dense_items: list[MemoryItem],
+        final_n: int,
+        *,
+        attempt: bool,
+        pool_limit: Optional[int] = None,
+    ) -> tuple[list[MemoryItem], dict[str, Any]]:
+        """Order *dense_items* (dense order) by hybrid reranking, or fall back.
+
+        When *attempt* is true, the pool (optionally capped to
+        *pool_limit*, the over-fetched head of the dense order) is handed
+        to the plugin's ``hybrid_sync`` as ``dense_results``: it fuses
+        the dense ranking with a BM25 lexical ranking computed over the
+        candidate texts (plugin ``bm25_scores``; also computed here for
+        per-item metadata) via reciprocal-rank fusion, then reranks the
+        fused pool with the real CrossEncoder. Any failure — plugin
+        import, missing model, load error — falls back to dense order
+        with ``rerank_applied: False`` and a ``reason``; rerank scores
+        are left ``None``, never fabricated. ``relevance`` (the dense
+        score) is preserved untouched on every path.
+        """
+        info: dict[str, Any] = {
+            "rerank_enabled": self._rerank_enabled,
+            "rerank_applied": False,
+            "reason": None,
+            "candidate_count": 0,
+            "returned_count": 0,
+            "top_n": final_n,
+            "model_path": None,
+            "bm25_applied": False,
+        }
+        if final_n <= 0:
+            info["reason"] = "top_k must be positive; nothing returned"
+            return [], info
+
+        pool = list(dense_items[:pool_limit]) if pool_limit is not None else list(dense_items)
+        info["candidate_count"] = len(pool)
+
+        def _fallback(
+            reason: str,
+            *,
+            model_path: Optional[str] = None,
+            bm25_applied: bool = False,
+        ) -> tuple[list[MemoryItem], dict[str, Any]]:
+            info["reason"] = reason
+            info["model_path"] = model_path
+            info["bm25_applied"] = bm25_applied
+            info["returned_count"] = min(final_n, len(dense_items))
+            out = list(dense_items[:final_n])
+            self._mark_rerank_fallback(out, reason)
+            return out, info
+
+        if not attempt:
+            return _fallback("reranking disabled (memory.rerank_enabled=false)")
+        if not str(query).strip():
+            return _fallback("query is empty; reranking skipped")
+        if not pool:
+            return _fallback("no candidates to rerank")
+
+        with self._rerank_lock:
+            plugin, import_reason = self._load_rerank_plugin()
+            if plugin is None:
+                return _fallback(import_reason or "memory_rerank plugin unavailable")
+
+            # BM25 lexical scores over the candidate pool (real, computed
+            # here via plugin bm25_scores; hybrid_sync fuses the same
+            # ranking internally and reports per-item bm25 ranks).
+            bm25_applied = False
+            try:
+                from jarvis_one.plugins.memory_rerank.plugin import bm25_scores
+
+                for item, score in zip(pool, bm25_scores(query, [i.content for i in pool])):
+                    item.bm25_score = float(score)
+                bm25_applied = any((i.bm25_score or 0.0) > 0 for i in pool)
+            except Exception as exc:  # noqa: BLE001 - BM25 is metadata here; rerank may still work
+                logger.debug("BM25 scoring in MemoryAPI skipped: %s", exc)
+
+            payload: Optional[dict[str, Any]] = None
+            payload_error: Optional[str] = None
+            try:
+                payload = plugin.hybrid_sync(
+                    query,
+                    dense_results=[
+                        {"id": i.id, "text": i.content, "score": i.relevance} for i in pool
+                    ],
+                    top_n=final_n,
+                )
+            except Exception as exc:  # noqa: BLE001 - honest fallback, never raise
+                payload_error = f"reranking failed: {exc or type(exc).__name__}"
+                logger.warning("Memory reranking failed, using dense order: %s", exc)
+
+        if payload_error:
+            return _fallback(payload_error, bm25_applied=bm25_applied)
+        if not payload or not payload.get("available") or not payload.get("reranked"):
+            reason = (payload or {}).get("reason") or "reranker unavailable"
+            logger.info("Memory reranking unavailable, using dense order: %s", reason)
+            return _fallback(
+                f"reranker unavailable; fell back to dense order: {reason}",
+                model_path=(payload or {}).get("model_path"),
+                bm25_applied=bm25_applied,
+            )
+
+        by_id = {i.id: i for i in pool}
+        dense_rank = {i.id: rank for rank, i in enumerate(pool, start=1)}
+        ordered: list[MemoryItem] = []
+        for result in payload.get("results", []):
+            item = by_id.get(result.get("id"))
+            if item is None:
+                continue
+            score = result.get("score")
+            item.rerank_score = float(score) if score is not None else None
+            if item.bm25_score is None and result.get("bm25_score") is not None:
+                item.bm25_score = float(result["bm25_score"])
+            item.metadata.update(
+                {
+                    "rerank_applied": True,
+                    "rerank_reason": None,
+                    "rerank_score": item.rerank_score,
+                    "bm25_score": item.bm25_score,
+                    "bm25_rank": result.get("bm25_rank"),
+                    "dense_rank": dense_rank.get(item.id),
+                    "fusion_rank": result.get("fusion_rank"),
+                    "rrf_score": result.get("rrf_score"),
+                }
+            )
+            ordered.append(item)
+        if not ordered:
+            return _fallback(
+                "reranker returned no usable results; fell back to dense order",
+                model_path=payload.get("model_path"),
+                bm25_applied=bm25_applied,
+            )
+        info["rerank_applied"] = True
+        info["reason"] = None
+        info["model_path"] = payload.get("model_path")
+        info["bm25_applied"] = bm25_applied
+        info["returned_count"] = len(ordered)
+        return ordered, info
+
+    def _record_recall(self, info: dict[str, Any], *, attempted: bool) -> None:
+        with self._lock:
+            self._stats["recalled"] += 1
+            if info.get("rerank_applied"):
+                self._stats["reranked_recalls"] += 1
+            elif attempted:
+                self._stats["rerank_fallbacks"] += 1
+            self.last_recall_result = dict(info)
+
+    def recall(
+        self,
+        session_id: str,
+        query: str,
+        top_k: int = 5,
+        tier: str = "all",
+    ) -> list[MemoryItem]:
+        """Retrieve relevant memories for a query across tiers.
+
+        Return shape is unchanged (``list[MemoryItem]``); reranking is
+        additive only — ``MemoryItem.rerank_score``/``bm25_score`` fields
+        and ``rerank_*``/``bm25_*`` metadata keys, plus
+        ``last_recall_result`` / ``health()["last_recall"]``.
+
+        When ``memory.rerank_enabled`` is true, recall over-fetches
+        dense candidates from the tiers (pool = ``ceil(final_n *
+        memory.rerank_overfetch)`` per bounded tier, then densely sorted
+        and capped to that pool), fuses them with a BM25 lexical ranking
+        (plugin ``hybrid_sync``), and reranks with the real local
+        CrossEncoder, returning at most ``min(top_k,
+        memory.rerank_top_n)`` items (``rerank_top_n`` unset -> ``top_k``).
+        If the plugin/model is unavailable, the dense order is returned
+        unchanged with ``rerank_applied: False`` + ``reason`` recorded —
+        no scores are fabricated. When disabled (the default), behaviour
+        is exactly the pre-rerank dense recall.
+        """
+        top_k_int = _cfg_int(top_k, 5)
+        if top_k_int is None:
+            top_k_int = 5
+        enabled = self._rerank_enabled
+        final_n = self._rerank_final_n(top_k_int) if enabled else max(0, top_k_int)
+        if final_n <= 0:
+            _, info = self._apply_rerank(query, [], 0, attempt=enabled)
+            self._record_recall(info, attempted=False)
+            return []
+        candidate_n = self._rerank_candidate_limit(final_n, overfetch=True) if enabled else final_n
+        with self._lock:
+            dense = self._collect_candidates(session_id, query, tier, candidate_n)
+        items, info = self._apply_rerank(
+            query,
+            dense,
+            final_n,
+            attempt=enabled,
+            pool_limit=candidate_n if enabled else None,
+        )
+        self._record_recall(info, attempted=enabled)
+        return items
+
+    def _items_from_dense_results(
+        self, session_id: str, dense_results: Any
+    ) -> list[MemoryItem]:
+        """Normalise caller-supplied dense results to MemoryItems (dense order kept).
+
+        Accepts ``MemoryItem`` instances (copied, stale rerank scores
+        cleared, other sessions' items dropped), dicts
+        ``{id, text|content, score|relevance, tier?, timestamp?,
+        metadata?}``, ``(id, text)`` pairs, and objects with ``id`` +
+        ``text``/``content`` attributes — mirroring the plugin's entry
+        normalisation. Duplicate ids keep the first (best-ranked) entry.
+        """
+        out: list[MemoryItem] = []
+        seen: set[str] = set()
+        for idx, entry in enumerate(list(dense_results or [])):
+            if isinstance(entry, MemoryItem):
+                if entry.session_id and entry.session_id != session_id:
+                    continue
+                item = replace(
+                    entry,
+                    metadata=dict(entry.metadata or {}),
+                    rerank_score=None,
+                    bm25_score=None,
+                )
+            elif isinstance(entry, dict):
+                doc_id = entry.get("id", entry.get("doc_id", entry.get("corpus_id")))
+                if doc_id is None:
+                    doc_id = f"dense:{idx}"
+                text = str(entry.get("text", entry.get("content", entry.get("document", ""))))
+                item = MemoryItem(
+                    id=str(doc_id),
+                    tier=str(entry.get("tier") or "episodic"),
+                    content=text,
+                    summary=text[:120],
+                    timestamp=str(entry.get("timestamp") or self._now()),
+                    session_id=session_id,
+                    metadata=dict(entry.get("metadata") or {}),
+                    relevance=_cfg_float(entry.get("score", entry.get("relevance", 0.0)), 0.0),
+                )
+            elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+                item = MemoryItem(
+                    id=str(entry[0]),
+                    tier="episodic",
+                    content=str(entry[1]),
+                    summary=str(entry[1])[:120],
+                    timestamp=self._now(),
+                    session_id=session_id,
+                )
+            else:
+                doc_id = getattr(entry, "id", None)
+                if doc_id is None:
+                    doc_id = f"dense:{idx}"
+                text = str(getattr(entry, "text", getattr(entry, "content", "")))
+                item = MemoryItem(
+                    id=str(doc_id),
+                    tier="episodic",
+                    content=text,
+                    summary=text[:120],
+                    timestamp=self._now(),
+                    session_id=session_id,
+                    relevance=_cfg_float(getattr(entry, "score", 0.0), 0.0),
+                )
+            if item.id in seen:
+                continue
+            seen.add(item.id)
+            out.append(item)
+        return out
+
+    def hybrid_recall(
+        self,
+        session_id: str,
+        query: str,
+        dense_results: Any = None,
+        top_k: int = 5,
+        tier: str = "episodic",
+    ) -> list[MemoryItem]:
+        """Recall via BM25 fusion + cross-encoder reranking (explicit opt-in).
+
+        Unlike :meth:`recall`, calling this method is itself the opt-in:
+        it attempts the hybrid path even when ``memory.rerank_enabled``
+        is false (the outcome is still recorded honestly in
+        ``last_recall_result``). When *dense_results* are given (in dense
+        rank order — MemoryItems, ``{id, text, score?}`` dicts, or
+        ``(id, text)`` pairs), they are the candidate pool; otherwise
+        dense candidates are collected from the tiers with over-fetch.
+        A lexical BM25 ranking is computed over the candidate texts and
+        fused with the dense ranking (RRF) before reranking. Returns at
+        most ``min(top_k, memory.rerank_top_n)`` items; on any
+        plugin/model failure returns the dense order unchanged with
+        ``rerank_applied: False`` + ``reason``.
+        """
+        top_k_int = _cfg_int(top_k, 5)
+        if top_k_int is None:
+            top_k_int = 5
+        final_n = self._rerank_final_n(max(0, top_k_int))
+        if final_n <= 0:
+            _, info = self._apply_rerank(query, [], 0, attempt=True)
+            self._record_recall(info, attempted=False)
+            return []
+        if dense_results is not None:
+            dense = self._items_from_dense_results(session_id, dense_results)
+            pool_limit: Optional[int] = None
+        else:
+            candidate_n = self._rerank_candidate_limit(final_n, overfetch=True)
+            with self._lock:
+                dense = self._collect_candidates(session_id, query, tier, candidate_n)
+            pool_limit = candidate_n
+        items, info = self._apply_rerank(
+            query, dense, final_n, attempt=True, pool_limit=pool_limit
+        )
+        self._record_recall(info, attempted=True)
+        return items
+
+    def search(
+        self,
+        session_id: str,
+        query: str,
+        top_k: int = 5,
+        tier: str = "all",
+        dense_results: Any = None,
+    ) -> list[MemoryItem]:
+        """Search alias: :meth:`hybrid_recall` when *dense_results* are
+        given, otherwise plain (settings-gated) :meth:`recall`."""
+        if dense_results is not None:
+            return self.hybrid_recall(
+                session_id, query, dense_results=dense_results, top_k=top_k, tier=tier
+            )
+        return self.recall(session_id, query, top_k=top_k, tier=tier)
+
+    @staticmethod
+    def _parse_fact_id(memory_id: str) -> Optional[tuple[str, str]]:
+        """Parse a semantic-fact id of the form ``fact:<category>:<key>``.
+
+        The key may itself contain ``:`` (everything after the first colon
+        following the category is the key), mirroring how ``recall()``
+        builds ids as ``f"fact:{category}:{key}"``. Returns
+        ``(category, key)``, or ``None`` for anything malformed: not a
+        ``fact:`` id, missing the category/key separator, or an empty /
+        whitespace-only category or key (e.g. ``"fact:"``, ``"fact:cat"``,
+        ``"fact::key"``, ``"fact:cat:"``). Never raises.
+        """
+        if not isinstance(memory_id, str) or not memory_id.startswith("fact:"):
+            return None
+        category, sep, key = memory_id[len("fact:"):].partition(":")
+        if not sep or not category.strip() or not key.strip():
+            return None
+        return category, key
 
     def forget(self, session_id: str, memory_id: str) -> bool:
-        """Delete a specific memory across tiers. Returns True if anything removed."""
+        """Delete a specific memory across tiers. Returns True if anything removed.
+
+        Malformed ids (non-string, empty/whitespace-only) are rejected up
+        front with ``False`` and no tier is touched. Malformed ``fact:``
+        ids (see :meth:`_parse_fact_id`) skip only the semantic tier —
+        they never unpack-crash and never call ``delete_fact`` with empty
+        parts — while the episodic/working tiers are still attempted.
+        """
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            logger.debug("forget ignored malformed memory_id: %r", memory_id)
+            return False
+        memory_id = memory_id.strip()
         removed = False
         with self._lock:
             # Episodic SQLite
@@ -521,12 +1176,18 @@ class MemoryAPI:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Working forget skipped: %s", exc)
 
-            # Semantic fact (parse fact:category:key)
+            # Semantic fact (parse fact:category:key — hardened)
             try:
                 if memory_id.startswith("fact:"):
-                    _, category, key = memory_id.split(":", 2)
-                    if self.semantic.delete_fact(category, key):  # type: ignore[attr-defined]
-                        removed = True
+                    parsed = self._parse_fact_id(memory_id)
+                    if parsed is None:
+                        logger.debug(
+                            "forget ignored malformed fact id: %r", memory_id
+                        )
+                    else:
+                        category, key = parsed
+                        if self.semantic.delete_fact(category, key):  # type: ignore[attr-defined]
+                            removed = True
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Semantic forget skipped: %s", exc)
 
@@ -548,6 +1209,7 @@ class MemoryAPI:
 
         with self._lock:
             # Pull recent turns for this session
+            conn = None
             try:
                 conn = sqlite3.connect(str(self.episodic_db))
                 conn.row_factory = sqlite3.Row
@@ -561,10 +1223,12 @@ class MemoryAPI:
                     """,
                     (session_id,),
                 ).fetchall()
-                conn.close()
             except Exception as exc:  # noqa: BLE001
                 summary["errors"].append(f"episodic read: {exc}")
                 return summary
+            finally:
+                if conn is not None:
+                    conn.close()
 
             turns = [
                 f"USER: {r['user_input']}\nASSISTANT: {r['assistant_response']}"
@@ -586,17 +1250,23 @@ class MemoryAPI:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.debug("LLM fact extraction failed, using heuristics: %s", exc)
+                # Surface the degradation instead of silently pretending
+                # LLM extraction succeeded; heuristics below still run.
+                summary["errors"].append(f"fact extraction fallback: {exc}")
                 extracted = self._heuristic_facts(combined)
 
             # Persist extracted facts
             for fact in extracted:
                 try:
-                    self.semantic.add_fact(  # type: ignore[attr-defined]
+                    result = self.semantic.add_fact(  # type: ignore[attr-defined]
                         category=fact.category,
                         key=fact.key,
                         value=fact.value,
                         confidence=fact.confidence,
                     )
+                    if result is False:
+                        # SemanticStore reports DB errors via False, not raise.
+                        raise RuntimeError("semantic store rejected fact")
                     summary["facts_extracted"] += 1
                 except Exception as exc:  # noqa: BLE001
                     summary["errors"].append(f"fact persist {fact.key}: {exc}")
@@ -623,13 +1293,25 @@ class MemoryAPI:
         return summary
 
     def profile(self, user_id: str = "default_user") -> dict[str, Any]:
-        """Return the user profile: core facts + preferences + graph entities."""
+        """Return the user profile: core facts + preferences + graph entities.
+
+        Best-effort per tier: a failing tier never raises out of here and
+        never blanks the other tiers. Failures keep the legacy sentinel
+        shapes (``core={"_error": ...}``, ``facts/entities=[{"_error":
+        ...}]``) for backwards compatibility *and* are additionally
+        recorded under the new top-level ``"errors": {tier: message}``
+        key. A graph tier that is simply unavailable (``self.graph is
+        None``, e.g. it failed to initialise) yields ``entities=[]`` plus
+        ``errors["graph"]`` rather than a misleading AttributeError
+        sentinel.
+        """
         profile: dict[str, Any] = {
             "user_id": user_id,
             "core": {},
             "facts": [],
             "entities": [],
             "stats": dict(self._stats),
+            "errors": {},
         }
 
         with self._lock:
@@ -639,19 +1321,26 @@ class MemoryAPI:
                 profile["core"] = dict(core)
             except Exception as exc:  # noqa: BLE001
                 profile["core"] = {"_error": str(exc)}
+                profile["errors"]["core"] = str(exc)
 
             # Semantic facts
             try:
                 profile["facts"] = self.semantic.get_facts()  # type: ignore[attr-defined]
             except Exception as exc:  # noqa: BLE001
                 profile["facts"] = [{"_error": str(exc)}]
+                profile["errors"]["semantic"] = str(exc)
 
             # Graph entities
-            try:
-                kg_entities = self.graph.query("", limit=50)  # type: ignore[attr-defined]
-                profile["entities"] = [asdict(e) for e in kg_entities]
-            except Exception as exc:  # noqa: BLE001
-                profile["entities"] = [{"_error": str(exc)}]
+            if self.graph is None:
+                profile["entities"] = []
+                profile["errors"]["graph"] = "graph tier unavailable"
+            else:
+                try:
+                    kg_entities = self.graph.query("", limit=50)  # type: ignore[attr-defined]
+                    profile["entities"] = [asdict(e) for e in kg_entities]
+                except Exception as exc:  # noqa: BLE001
+                    profile["entities"] = [{"_error": str(exc)}]
+                    profile["errors"]["graph"] = str(exc)
 
         return profile
 
@@ -690,14 +1379,66 @@ class MemoryAPI:
 
     # ── introspection ─────────────────────────────────────────────────────
 
+    def _rerank_status(self) -> dict[str, Any]:
+        """Rerank config/availability for health(). Never loads the model."""
+        status: dict[str, Any] = {
+            "enabled": self._rerank_enabled,
+            "top_n": self._rerank_top_n,
+            "overfetch": self._rerank_overfetch,
+            "configured_model_path": self._rerank_model_path,
+            "available": False,
+            "reason": "reranking disabled (memory.rerank_enabled=false)"
+            if not self._rerank_enabled
+            else None,
+            "model_path": None,
+            "model_loaded": False,
+        }
+        try:
+            plugin = self._rerank_plugin
+            if plugin is None:
+                from jarvis_one.plugins.memory_rerank.plugin import MemoryRerankPlugin
+
+                plugin = MemoryRerankPlugin(model_path=self._rerank_model_path)
+                plugin.allow_model_download = self._rerank_allow_download
+            plugin_status = plugin.model_status()
+            status["available"] = bool(plugin_status.get("available"))
+            status["reason"] = plugin_status.get("reason")
+            status["model_path"] = plugin_status.get("model_path")
+            status["model_loaded"] = bool(plugin_status.get("model_loaded"))
+        except Exception as exc:  # noqa: BLE001 - health must never raise
+            status["reason"] = f"memory_rerank plugin unavailable: {exc}"
+        return status
+
     def health(self) -> dict[str, Any]:
-        """Return per-tier health for diagnostics."""
+        """Return per-tier health for diagnostics.
+
+        Includes ``stats`` (with the honest ``stored`` /
+        ``remember_failed`` counters) and ``last_remember`` — a snapshot
+        copy of the most recent :meth:`remember` outcome, including its
+        per-tier ``errors`` — so callers that only receive the plain
+        ``str`` memory id can still surface a primary-tier failure.
+        Also includes ``rerank`` (config + model availability, without
+        loading the model) and ``last_recall`` — a snapshot copy of the
+        most recent recall's rerank outcome (``rerank_applied`` +
+        ``reason``), so a rerank fallback is visible to callers that
+        only see the returned items.
+        """
+        last = getattr(self, "last_remember_result", {}) or {}
+        last_snapshot = {
+            **last,
+            "tiers_succeeded": list(last.get("tiers_succeeded", [])),
+            "errors": dict(last.get("errors", {})),
+        }
+        last_recall = dict(getattr(self, "last_recall_result", {}) or {})
         return {
             "working": "ok",
-            "episodic_sqlite": self.episodic_db.exists(),
+            "episodic_sqlite": Path(self.episodic_db).exists(),
             "episodic_vector": self.episodic_vec is not None,
             "semantic_sqlite": True,
             "archival_vector": self.archival is not None,
             "graph": self.graph is not None,
             "stats": dict(self._stats),
+            "last_remember": last_snapshot,
+            "rerank": self._rerank_status(),
+            "last_recall": last_recall,
         }

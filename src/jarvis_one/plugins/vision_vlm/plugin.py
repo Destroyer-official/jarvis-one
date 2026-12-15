@@ -1,0 +1,683 @@
+"""
+Vision-language (VLM) plugin — Qwen3-VL-2B-Instruct GGUF via llama-cpp-python.
+
+Local-first and lazy: weights are loaded from
+``models/vision/qwen3-vl-2b`` on first use only, and are never downloaded by
+this plugin. When the GGUF model, its ``mmproj`` projector, or the
+``llama_cpp`` runtime is missing, the plugin reports ``available: false``
+with a concrete ``reason`` instead of crashing the kernel.
+
+Verified against llama-cpp-python 0.3.38: multimodal inference uses a chat
+handler constructed with ``clip_model_path=<mmproj>`` passed to
+``Llama(chat_handler=...)``, followed by an OpenAI-style chat completion
+whose user message carries ``{"type": "image_url", "image_url": {"url":
+"data:image/...;base64,..."}}`` content. The primary handler for Qwen3-VL
+is ``MTMDChatHandler`` (the modern llama.cpp ``mtmd`` path, as used by
+``llama-mtmd-cli``); ``Qwen25VLChatHandler`` is kept as an automatic
+fallback when ``vision_vlm.chat_handler`` is ``"auto"`` (the default).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import importlib.util
+import io
+import logging
+import time
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from jarvis_one.platform.paths import MODELS_DIR, REPO_ROOT
+from jarvis_one.platform.plugin import JarvisPlugin, PluginContext, ToolSpec
+
+logger = logging.getLogger("jarvis_one.plugins.vision_vlm")
+
+#: Official HuggingFace repo the default weights come from.
+SOURCE_REPO = "Qwen/Qwen3-VL-2B-Instruct-GGUF"
+MODEL_FILENAME = "Qwen3VL-2B-Instruct-Q4_K_M.gguf"
+MMPROJ_FILENAME = "mmproj-Qwen3VL-2B-Instruct-F16.gguf"
+DEFAULT_MODEL_DIR = MODELS_DIR / "vision" / "qwen3-vl-2b"
+MODEL_DISPLAY_NAME = "Qwen3-VL-2B-Instruct (GGUF Q4_K_M)"
+
+DEFAULT_DESCRIBE_PROMPT = (
+    "Describe this image in detail. Mention any visible text exactly as "
+    "written, the main objects or subjects, their colours and positions, "
+    "and the overall scene."
+)
+DEFAULT_OCR_PROMPT = (
+    "Extract all visible text from this image exactly as written. Output "
+    "only the extracted text, preserving line breaks and reading order. "
+    "If there is no visible text, output nothing."
+)
+SYSTEM_PROMPT = "You are a helpful assistant."
+
+#: Handler kinds in preference order for ``chat_handler="auto"``.
+_AUTO_HANDLER_ORDER = ("mtmd", "qwen25vl", "llava15")
+
+
+def _resolve(path_value: str | Path) -> Path:
+    path = Path(path_value)
+    if path.is_absolute():
+        return path
+    candidate = REPO_ROOT / path
+    if candidate.exists():
+        return candidate
+    under_models = MODELS_DIR / path
+    if under_models.exists():
+        return under_models
+    return candidate
+
+
+def _file_info(path: Optional[Path]) -> dict[str, Any]:
+    if path is None:
+        return {"path": None, "filename": None, "exists": False, "size_bytes": None}
+    exists = path.is_file()
+    return {
+        "path": str(path),
+        "filename": path.name,
+        "exists": exists,
+        "size_bytes": path.stat().st_size if exists else None,
+    }
+
+
+def decode_image_bytes(image_b64: str) -> tuple[bytes, str]:
+    """Decode a raw-base64 or ``data:`` URL image into ``(bytes, mime)``.
+
+    Raises ``ValueError`` for empty/invalid payloads so tool handlers can
+    report ``available: false`` with an ``invalid image`` reason.
+    """
+    if not image_b64 or not isinstance(image_b64, str):
+        raise ValueError("empty image payload")
+    text = image_b64.strip()
+    mime = "image/png"
+    if text.startswith("data:"):
+        header, _, encoded = text.partition(",")
+        if not encoded:
+            raise ValueError("empty data URL payload")
+        mime = header[5:].split(";")[0] or mime
+        text = encoded
+    compact = "".join(text.split())
+    if not compact:
+        raise ValueError("empty image payload")
+    # Tolerate missing padding; reject anything that is not base64.
+    compact += "=" * (-len(compact) % 4)
+    try:
+        raw = base64.b64decode(compact, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"invalid base64 image: {exc}") from exc
+    if not raw:
+        raise ValueError("empty image payload")
+    return raw, mime
+
+
+def sniff_mime(raw: bytes, fallback: str = "image/png") -> str:
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if raw.startswith(b"BM"):
+        return "image/bmp"
+    return fallback
+
+
+def prepare_image(raw: bytes, mime: str, max_side: int) -> tuple[str, dict[str, Any]]:
+    """Return ``(data_url, info)`` for the vision model.
+
+    When Pillow is available the image is decoded, converted to RGB,
+    thumbnailed to ``max_side`` (CPU inference stays tractable) and
+    re-encoded as PNG; that also *validates* the payload is a real image.
+    Without Pillow the original bytes are passed through unchanged.
+    """
+    info: dict[str, Any] = {"width": None, "height": None, "resized": False}
+    try:
+        from PIL import Image  # noqa: PLC0415 - optional but normally present
+    except ImportError:
+        sniffed = sniff_mime(raw, mime)
+        url = f"data:{sniffed};base64," + base64.b64encode(raw).decode("ascii")
+        return url, info
+
+    with Image.open(io.BytesIO(raw)) as img:
+        img.load()
+        info["width"], info["height"] = img.size
+        converted = img.convert("RGB")
+        if max_side and max(converted.size) > max_side:
+            converted.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            info["resized"] = True
+            info["width"], info["height"] = converted.size
+        buffer = io.BytesIO()
+        converted.save(buffer, format="PNG")
+    png = buffer.getvalue()
+    url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    return url, info
+
+
+def extract_chat_content(response: Any) -> str:
+    """Pull the assistant text out of a chat-completion response.
+
+    Handles the llama-cpp-python dict shape, plain strings, OpenAI-style
+    content-part lists, and attribute-style response objects.
+    """
+    if response is None:
+        return ""
+    if isinstance(response, str):
+        return response.strip()
+    choices = response.get("choices") if isinstance(response, dict) else getattr(response, "choices", None)
+    if not choices:
+        return ""
+    choice = choices[0]
+    message = choice.get("message") if isinstance(choice, dict) else getattr(choice, "message", None)
+    if message is None and isinstance(choice, dict):
+        # Completion-style fallback: {"choices": [{"text": ...}]}
+        return str(choice.get("text") or "").strip()
+    content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, (list, tuple)):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                parts.append(str(part.get("text") or ""))
+            else:
+                parts.append(str(getattr(part, "text", "") or ""))
+        return "".join(parts).strip()
+    return str(content or "").strip()
+
+
+class VLMVisionPlugin(JarvisPlugin):
+    """Qwen3-VL image description / OCR exposed as ``vlm.*`` tools."""
+
+    name = "vision_vlm"
+    version = "1.0.0"
+    capabilities = ("vision", "vision_language", "ocr", "image_description")
+
+    def __init__(
+        self,
+        loader: Any = None,
+        handler_factory: Optional[Callable[..., Any]] = None,
+        model_path: Optional[str] = None,
+        mmproj_path: Optional[str] = None,
+        model_dir: Optional[str] = None,
+    ) -> None:
+        # Injectable seams for tests (mirrors GGUFChatBackend._loader).
+        self._loader = loader
+        self._handler_factory = handler_factory
+        self.model_path = model_path
+        self.mmproj_path = mmproj_path
+        self.model_dir = model_dir
+        self.n_ctx = 4096
+        self.n_threads = 0  # 0 = llama.cpp default
+        self.n_gpu_layers = 0  # CPU inference by default (slow but honest)
+        self.max_tokens = 512
+        self.temperature = 0.2
+        self.chat_handler = "auto"
+        self.max_image_side = 1024
+        self.model: Any = None
+        self._active_handler: Optional[str] = None
+        self._forced_handler: Optional[str] = None
+        self.error: Optional[str] = None
+        self._load_lock: Optional[asyncio.Lock] = None
+        self._ctx: Optional[PluginContext] = None
+
+    # ── lifecycle ──────────────────────────────────────────────────────
+
+    async def setup(self, context: PluginContext) -> None:
+        self._ctx = context
+        self._load_lock = asyncio.Lock()
+        settings = context.settings or {}
+        cfg: dict[str, Any] = {}
+        for key in ("vision_vlm", "vlm"):
+            value = settings.get(key)
+            if isinstance(value, dict):
+                cfg.update(value)
+        if self.model_path is None:
+            self.model_path = cfg.get("model_path") or cfg.get("path") or cfg.get("model")
+        if self.mmproj_path is None:
+            self.mmproj_path = (
+                cfg.get("mmproj_path")
+                or cfg.get("mmproj")
+                or cfg.get("projector")
+                or cfg.get("clip_model_path")
+            )
+        if self.model_dir is None:
+            self.model_dir = cfg.get("model_dir") or cfg.get("dir")
+        self.n_ctx = int(cfg.get("n_ctx", self.n_ctx))
+        self.n_threads = int(cfg.get("n_threads", self.n_threads))
+        self.n_gpu_layers = int(cfg.get("n_gpu_layers", cfg.get("gpu_layers", self.n_gpu_layers)))
+        self.max_tokens = int(cfg.get("max_tokens", self.max_tokens))
+        self.temperature = float(cfg.get("temperature", self.temperature))
+        self.chat_handler = str(cfg.get("chat_handler") or cfg.get("handler") or self.chat_handler)
+        self.max_image_side = int(cfg.get("max_image_side", self.max_image_side))
+        logger.info(
+            "VLM plugin ready: handler=%s n_ctx=%s n_gpu_layers=%s (lazy load)",
+            self.chat_handler, self.n_ctx, self.n_gpu_layers,
+        )
+
+    async def teardown(self) -> None:
+        self.model = None
+        self._active_handler = None
+
+    # ── file / runtime resolution ──────────────────────────────────────
+
+    def _default_dir(self) -> Path:
+        if self.model_dir:
+            return _resolve(self.model_dir)
+        return DEFAULT_MODEL_DIR
+
+    def _find_in(self, directory: Path, exact: str, pattern: str, exclude_mmproj: bool) -> Optional[Path]:
+        exact_path = directory / exact
+        if exact_path.is_file():
+            return exact_path
+        if not directory.is_dir():
+            return None
+        candidates = sorted(directory.glob(pattern))
+        if exclude_mmproj:
+            candidates = [c for c in candidates if not c.name.startswith("mmproj")]
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def _resolve_files(self) -> tuple[Optional[Path], Optional[Path], Path, Optional[Path], Optional[Path]]:
+        """Return (model, mmproj, default_dir, configured_model, configured_mmproj)."""
+        directory = self._default_dir()
+        configured_model: Optional[Path] = None
+        configured_mmproj: Optional[Path] = None
+
+        if self.model_path:
+            resolved = _resolve(self.model_path)
+            if resolved.is_file():
+                configured_model = resolved
+            elif resolved.is_dir():
+                directory = resolved
+        if self.mmproj_path:
+            resolved = _resolve(self.mmproj_path)
+            if resolved.is_file():
+                configured_mmproj = resolved
+
+        model = configured_model or self._find_in(
+            directory, MODEL_FILENAME, "Qwen3VL-2B-Instruct-*.gguf", exclude_mmproj=True
+        ) or self._find_in(directory, MODEL_FILENAME, "*.gguf", exclude_mmproj=True)
+        search_dir = model.parent if model is not None else directory
+        mmproj = configured_mmproj or self._find_in(
+            search_dir, MMPROJ_FILENAME, "mmproj-*.gguf", exclude_mmproj=False
+        )
+        return model, mmproj, directory, configured_model, configured_mmproj
+
+    def _runtime_installed(self) -> bool:
+        return self._loader is not None or importlib.util.find_spec("llama_cpp") is not None
+
+    def _handler_order(self) -> tuple[str, ...]:
+        if self._forced_handler:
+            return (self._forced_handler,)
+        requested = str(self.chat_handler or "auto").lower()
+        if requested == "auto":
+            return _AUTO_HANDLER_ORDER
+        if requested in ("qwen2vl", "qwen25-vl", "qwen25vl"):
+            return ("qwen25vl",)
+        if requested in ("llava", "llava15", "llava-1.5"):
+            return ("llava15",)
+        if requested in ("mtmd", "multimodal"):
+            return ("mtmd",)
+        return (requested,)
+
+    def model_status(self) -> dict[str, Any]:
+        model, mmproj, directory, _, _ = self._resolve_files()
+        has_runtime = self._runtime_installed()
+        model_present = model is not None and model.is_file()
+        mmproj_present = mmproj is not None and mmproj.is_file()
+        available = has_runtime and model_present and mmproj_present
+        if available:
+            reason = (
+                "Qwen3-VL GGUF model and mmproj projector are present; "
+                "the model loads lazily on first use"
+            )
+        else:
+            missing: list[str] = []
+            if not model_present:
+                missing.append(
+                    f"GGUF model not found in {directory} "
+                    f"(expected {MODEL_FILENAME} from {SOURCE_REPO})"
+                )
+            if not mmproj_present:
+                missing.append(
+                    f"mmproj projector not found in {directory} "
+                    f"(expected {MMPROJ_FILENAME} from {SOURCE_REPO})"
+                )
+            if not has_runtime:
+                missing.append(
+                    "llama-cpp-python is not installed; "
+                    "install requirements/models.txt (Vulkan wheel on Windows)"
+                )
+            reason = "; ".join(missing)
+        return {
+            "plugin": self.name,
+            "available": available,
+            "reason": reason,
+            "error": self.error,
+            "model": MODEL_DISPLAY_NAME,
+            "model_filename": model.name if model else MODEL_FILENAME,
+            "loaded": self.model is not None,
+            "model_path": str(model) if model else None,
+            "mmproj_path": str(mmproj) if mmproj else None,
+            "model_dir": str(directory),
+            "runtime_installed": has_runtime,
+            "model_present": model_present,
+            "mmproj_present": mmproj_present,
+            "source_repo": SOURCE_REPO,
+            "files": [_file_info(model), _file_info(mmproj)],
+            "chat_handler": self.chat_handler,
+            "active_handler": self._active_handler,
+            "n_ctx": self.n_ctx,
+            "n_threads": self.n_threads,
+            "n_gpu_layers": self.n_gpu_layers,
+            "max_tokens": self.max_tokens,
+            "temperature": self.temperature,
+            "backend": "llama-cpp-python",
+        }
+
+    # ── loading / inference (sync parts run in an executor) ────────────
+
+    def _make_handler(self, kind: str, mmproj: Path) -> Any:
+        if self._handler_factory is not None:
+            return self._handler_factory(clip_model_path=str(mmproj))
+        from llama_cpp.llama_chat_format import (  # noqa: PLC0415 - optional dependency
+            Llava15ChatHandler,
+            MTMDChatHandler,
+            Qwen25VLChatHandler,
+        )
+
+        if kind == "mtmd":
+            return MTMDChatHandler(
+                clip_model_path=str(mmproj),
+                verbose=False,
+                use_gpu=bool(self.n_gpu_layers),
+            )
+        if kind == "qwen25vl":
+            return Qwen25VLChatHandler(clip_model_path=str(mmproj), verbose=False)
+        if kind == "llava15":
+            return Llava15ChatHandler(clip_model_path=str(mmproj), verbose=False)
+        raise ValueError(f"unknown chat handler {kind!r}")
+
+    def _load_llama_class(self) -> Any:
+        if self._loader is not None:
+            return self._loader
+        from llama_cpp import Llama  # noqa: PLC0415 - optional dependency
+
+        return Llama
+
+    def _load_sync(self, handler_kind: str) -> Any:
+        model, mmproj, directory, _, _ = self._resolve_files()
+        if model is None:
+            raise FileNotFoundError(f"GGUF model not found in {directory}")
+        if mmproj is None:
+            raise FileNotFoundError(f"mmproj projector not found in {directory}")
+        llama_cls = self._load_llama_class()
+        handler = self._make_handler(handler_kind, mmproj)
+        kwargs: dict[str, Any] = {
+            "model_path": str(model),
+            "chat_handler": handler,
+            "n_ctx": int(self.n_ctx),
+            "n_gpu_layers": int(self.n_gpu_layers),
+            "verbose": False,
+        }
+        if self.n_threads:
+            kwargs["n_threads"] = int(self.n_threads)
+        logger.info("Loading VLM %s via %s handler (mmproj=%s)", model.name, handler_kind, mmproj.name)
+        return llama_cls(**kwargs)
+
+    async def _ensure_model(self) -> bool:
+        """Load the model on first use. Returns True when ready. Never raises."""
+        if self.model is not None:
+            return True
+        if self._load_lock is None:
+            self._load_lock = asyncio.Lock()
+        async with self._load_lock:
+            if self.model is not None:
+                return True
+            status = self.model_status()
+            if not status["available"]:
+                self.error = status["reason"]
+                return False
+            loop = asyncio.get_running_loop()
+            last_error: Optional[Exception] = None
+            for kind in self._handler_order():
+                try:
+                    self.model = await loop.run_in_executor(None, self._load_sync, kind)
+                    self._active_handler = kind
+                    self.error = None
+                    logger.info("VLM model loaded with %s handler", kind)
+                    return True
+                except Exception as exc:  # noqa: BLE001 - try next handler / report honestly
+                    last_error = exc
+                    self.model = None
+                    if self._handler_factory is not None or self._loader is not None:
+                        break  # injected seam: a single attempt keeps tests deterministic
+                    logger.warning("VLM load via %s handler failed: %s", kind, exc)
+            self.error = f"model load failed: {last_error}"
+            logger.warning("VLM model unavailable: %s", last_error)
+            return False
+
+    def _chat_sync(self, data_url: str, prompt: str, max_tokens: int, temperature: float) -> str:
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                ],
+            },
+        ]
+        response = self.model.create_chat_completion(
+            messages=messages,
+            max_tokens=int(max_tokens),
+            temperature=float(temperature),
+        )
+        return extract_chat_content(response)
+
+    async def _run_vision(
+        self,
+        image_b64: str,
+        prompt: str,
+        *,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> dict[str, Any]:
+        try:
+            raw, mime = decode_image_bytes(image_b64)
+            data_url, info = prepare_image(raw, mime, self.max_image_side)
+        except Exception as exc:  # noqa: BLE001
+            return {"available": False, "error": f"invalid image: {exc}", "reason": f"invalid image: {exc}", "text": ""}
+
+        if not await self._ensure_model():
+            reason = self.error or self.model_status()["reason"]
+            return {"available": False, "error": reason, "reason": reason, "text": ""}
+
+        tokens = int(max_tokens or self.max_tokens)
+        temp = float(self.temperature if temperature is None else temperature)
+        loop = asyncio.get_running_loop()
+        start = time.perf_counter()
+        try:
+            text = await loop.run_in_executor(None, self._chat_sync, data_url, prompt, tokens, temp)
+        except Exception as exc:  # noqa: BLE001
+            # One automatic retry with the next handler (auto mode only):
+            # e.g. an mtmd-incompatible projector may still work via the
+            # legacy CLIP handler and vice versa.
+            order = self._handler_order()
+            idx = order.index(self._active_handler) if self._active_handler in order else -1
+            if self._handler_factory is not None or self._loader is not None or idx < 0 or idx + 1 >= len(order):
+                reason = f"inference failed: {exc}"
+                self.error = reason
+                return {"available": False, "error": reason, "reason": reason, "text": ""}
+            self._forced_handler = order[idx + 1]
+            self.model = None
+            self._active_handler = None
+            try:
+                if not await self._ensure_model():
+                    reason = self.error or f"inference failed: {exc}"
+                    return {"available": False, "error": reason, "reason": reason, "text": ""}
+                text = await loop.run_in_executor(None, self._chat_sync, data_url, prompt, tokens, temp)
+            except Exception as retry_exc:  # noqa: BLE001
+                reason = f"inference failed: {exc}; fallback handler also failed: {retry_exc}"
+                self.error = reason
+                return {"available": False, "error": reason, "reason": reason, "text": ""}
+            finally:
+                self._forced_handler = None
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        _, mmproj, _, _, _ = self._resolve_files()
+        return {
+            "available": True,
+            "error": None,
+            "reason": None,
+            "text": text,
+            "content": text,
+            "prompt": prompt,
+            "model": MODEL_DISPLAY_NAME,
+            "handler": self._active_handler,
+            "inference_ms": elapsed_ms,
+            "image": {**info, "mime": "image/png", "size_bytes": len(raw)},
+            "mmproj": mmproj.name if mmproj else None,
+        }
+
+    # ── public helpers ─────────────────────────────────────────────────
+
+    async def describe(
+        self,
+        image_b64: str,
+        prompt: Optional[str] = None,
+        *,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> dict[str, Any]:
+        result = await self._run_vision(
+            image_b64, prompt or DEFAULT_DESCRIBE_PROMPT,
+            max_tokens=max_tokens, temperature=temperature,
+        )
+        result.setdefault("description", result.get("text", ""))
+        if result.get("available"):
+            result["description"] = result["text"]
+        return result
+
+    async def ocr(
+        self,
+        image_b64: str,
+        prompt: Optional[str] = None,
+        *,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> dict[str, Any]:
+        # OCR defaults to a tight token budget: at 512 the model loops the
+        # extracted line to the cap on simple images (verified live).
+        result = await self._run_vision(
+            image_b64, prompt or DEFAULT_OCR_PROMPT,
+            max_tokens=max_tokens if max_tokens is not None else 128,
+            temperature=temperature,
+        )
+        result.setdefault("ocr_text", result.get("text", ""))
+        if result.get("available"):
+            result["ocr_text"] = result["text"]
+        return result
+
+    # ── tools ──────────────────────────────────────────────────────────
+
+    def tools(self) -> list[ToolSpec]:
+        return [
+            ToolSpec(
+                name="vlm.status",
+                description=(
+                    "Report Qwen3-VL backend status: whether the llama_cpp "
+                    "runtime, GGUF model and mmproj projector are present, "
+                    "with a concrete reason when unavailable."
+                ),
+                handler=self._tool_status,
+                parameters={"type": "object", "properties": {}, "required": []},
+                safety="safe",
+                category="vision",
+            ),
+            ToolSpec(
+                name="vlm.describe",
+                description=(
+                    "Describe a base64-encoded image (JPEG/PNG) with the local "
+                    "Qwen3-VL model, answering the given prompt about the image."
+                ),
+                handler=self._tool_describe,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "image_b64": {
+                            "type": "string",
+                            "description": "Base64-encoded (or data URL) JPEG/PNG image bytes",
+                        },
+                        "prompt": {
+                            "type": "string",
+                            "description": "Question/instruction about the image (default: detailed description)",
+                        },
+                        "max_tokens": {"type": "integer"},
+                        "temperature": {"type": "number"},
+                    },
+                    "required": ["image_b64"],
+                },
+                safety="safe",
+                category="vision",
+            ),
+            ToolSpec(
+                name="vlm.ocr",
+                description="Extract all visible text from a base64-encoded image with Qwen3-VL.",
+                handler=self._tool_ocr,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "image_b64": {
+                            "type": "string",
+                            "description": "Base64-encoded (or data URL) JPEG/PNG image bytes",
+                        },
+                        "prompt": {
+                            "type": "string",
+                            "description": "Optional OCR instruction override",
+                        },
+                        "max_tokens": {"type": "integer"},
+                        "temperature": {"type": "number"},
+                    },
+                    "required": ["image_b64"],
+                },
+                safety="safe",
+                category="vision",
+            ),
+        ]
+
+    async def _tool_status(self) -> dict[str, Any]:
+        return self.model_status()
+
+    async def _tool_describe(
+        self,
+        image_b64: str,
+        prompt: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> dict[str, Any]:
+        return await self.describe(
+            image_b64, prompt=prompt, max_tokens=max_tokens, temperature=temperature
+        )
+
+    async def _tool_ocr(
+        self,
+        image_b64: str,
+        prompt: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> dict[str, Any]:
+        return await self.ocr(
+            image_b64, prompt=prompt, max_tokens=max_tokens, temperature=temperature
+        )
+
+
+# Export the plugin class for discovery
+Plugin = VLMVisionPlugin

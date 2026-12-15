@@ -103,3 +103,23 @@ plugins:
     enabled: false          # self-created; enable deliberately
     category: voice
     safety: safe
+  memory_rerank:
+    enabled: true
+    category: memory
+    safety: safe
+  vision_vlm:
+    enabled: false
+    category: vision
+    safety: caution
+  stt_sherpa:
+    enabled: false
+    category: voice
+    safety: caution
+  vision_rfdetr:
+    enabled: false
+    category: vision
+    safety: caution
+  tts_qwen3:
+    enabled: false
+    category: voice
+    safety: caution

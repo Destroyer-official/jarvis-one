@@ -787,3 +787,74 @@ llama.cpp grammars (§17.4). Queued with evidence, not yet built: local
 cross-encoder reranker + BM25 hybrid memory retrieval, MCP 2025-11-25
 elicitation/sampling, Qwen3-VL screenshot plugin, sherpa-onnx STT,
 offline eval harness. Each is offline-feasible; none is claimed shipped.
+
+## 18. Post-1.0 follow-up 10 — research wave built for real (10-agent parallel build)
+
+Every item below was built by parallel agents with real downloads and
+real-execution proofs (no simulated/demo outputs); the parent re-verified
+the headline tests independently.
+
+- **Reranker + hybrid memory**: Qwen3-Reranker-0.6B downloaded (1.21 GB);
+  `memory_rerank` plugin (rank/hybrid/status, BM25-Okapi + RRF + real
+  CrossEncoder) and MemoryAPI integration (`memory.rerank_enabled: true`,
+  overfetch ×3, honest dense fallback with `rerank_applied:false` + reason,
+  `last_recall` in health). Real scores verified (relevant +7.6 vs −11).
+- **MCP 2025-11-25**: per-tool `outputSchema` (permissive derived; strict
+  for built-in sampling tools), `structuredContent`, local sampling tool
+  (`mcp.sampling.complete` → GGUF/Ollama, proven live), true wire sampling
+  (`mcp.sampling.ask_client`, capability-gated), caution-tool elicitation.
+  MCP Tasks proven unsupported by SDK 2.3.0 at wire level (no fake task
+  store; honest `mcp_tasks_unsupported` refusal, tool never executed).
+- **Qwen3-VL vision plugin**: Qwen3-VL-2B GGUF + mmproj (1.93 GB) downloaded;
+  `vlm.describe`/`vlm.ocr` real inference verified (description pixel-accurate;
+  OCR token budget tightened after a proven repetition loop).
+- **sherpa-onnx STT**: Moonshine-tiny int8 (124 MB) transcribed synthesized
+  SAPI speech word-perfect. Parakeet-TDT v2/v3 int8 crash *every*
+  sherpa-onnx release 1.8.11–2.0.4 at load (int8 decoder lacks
+  `vocab_size` metadata) — proven across 7 versions, quarantined weights
+  deleted; Moonshine remains.
+- **Qwen3-TTS plugin**: llama.cpp nightly Windows binaries + official
+  12Hz-1.7B-Base GGUF pair (no official 0.6B GGUF exists); synthesized
+  speech transcribed back word-perfect by sherpa (8/8 words).
+- **Ollama structured outputs**: `format` JSON-Schema POST + subset
+  validator + router pass-through; proven live (Paris/Tokyo JSON).
+- **Qwen3-1.7B default**: A/B (gguf suite tie 4/4; plain prompts 3/3 vs
+  2/3 after the chat-template fix) promoted Qwen3 to `gguf-local`
+  (Unsloth Q4_K_M — official repo ships Q8_0 only, hash verified);
+  Qwen2.5 kept as `gguf-qwen25`. Backend now uses chat template,
+  qwen3 `/no_think`, think-stripping, presence penalty.
+- **RF-DETR vision plugin**: ORT-direct nano detector; weights from
+  Roboflow's official CDN (MD5 verified), exported ONNX (114 MB); real
+  COCO-photo detections identical to torch path (cats 0.96).
+- **Offline eval harness** (`scripts/eval/`): 11/11 deterministic cases
+  pass for real (GGUF grammar tool-calls, memory recall incl. session
+  isolation, backend-status vs raw `/api/tags` ground truth).
+- **Hardening from audits**: gateway exception contract (503/400/500 JSON,
+  no stack leaks, streaming-safe) + 61 contract tests proving zero
+  kwarg drift; memory tier-failure honesty (`last_remember_result`,
+  `remember_failed` counter, malformed `fact:` rejected); scope scan now
+  flags bare hosts under any key (benign-corpus guarded) and redaction
+  strips padded sensitive keys (a live ` Cookie` leak is fixed); forge
+  scan denylist for dangerous platform submodules + alias/reference bans
+  (28-row adversarial corpus; residual bypasses documented honestly);
+  MCP client lifecycle fixes (mid-call disconnect, connect coalescing,
+  timeout cancellation; coverage 53%→84%); CLI shell crash-proofing and
+  settings coercion fixes (127 tests).
+- **BGE-M3 evaluated, not adopted**: accuracy tied with incumbent
+  nomic-bert at ceiling, 3.5× slower batch, 4.2× disk, incompatible
+  dims — download deleted, no code change (evidence in artifacts).
+
+### Verification (§18)
+
+| Check | Result |
+|---|---|
+| Unit suite | **791 passed**, 1 skipped (TTS real smoke is opt-in; verified separately with `JARVIS_QWEN3_TTS_REAL=1`) |
+| Integration suite | **86 passed** |
+| Real-model smokes | reranker, VLM describe, sherpa transcribe, RF-DETR detect, Qwen3-TTS→sherpa round-trip, Ollama structured, GGUF grammar + plain A/B — all executed live |
+| Coverage (unit suite) | **65.8% modern / 27.7% overall** — full-suite coverage run crashes natively in the torch embedder under tracing on this host (pre-existing flake; last full measurement §17: 65.2% / 24.4%) |
+
+Operational note: C: filled to 0 bytes twice during this work (Docker
+build cache in the WSL VHDX). The WSL distro was deleted by owner decision
+after compaction (57 GB free on C: afterwards); recreating it restores the
+Docker path from `docker/README.md`. JARVIS native (Windows Service, venv,
+models on D:) never depended on it.

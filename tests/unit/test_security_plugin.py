@@ -12,7 +12,7 @@ from jarvis_one.platform.auditlog import SecurityAuditLog
 from jarvis_one.platform.events import EventBus
 from jarvis_one.platform.mcp_client import MCPCallError
 from jarvis_one.platform.plugin import PluginContext
-from jarvis_one.platform.redaction import REDACTED, redact
+from jarvis_one.platform.redaction import REDACTED, UNREDACTABLE, redact
 from jarvis_one.platform.registry import PluginRegistry
 from jarvis_one.platform.security_scope import ScopePolicy
 from jarvis_one.plugins.security_burp.plugin import BurpSecurityPlugin, classify_tool
@@ -115,6 +115,113 @@ def test_redact_caps_large_values():
     assert len(cleaned["items"]) == 11
     assert cleaned["items"][-1].startswith("[TRUNCATED")
     assert len(cleaned["text"]) <= 100
+
+
+def test_redact_whitespace_padded_sensitive_keys():
+    payload = {
+        " Authorization ": "Bearer padded-token",
+        " Cookie\n": "sid=padded",
+        "\tX-API-Key ": "key-1",
+        "access_token ": "tok-1",
+        "PASSWORD\t": "hunter2",
+        b"client_secret": "shh",
+        " Authorization2": "not-a-sensitive-key",
+        "safe": "hello",
+    }
+    cleaned = redact(payload)
+    # Original key text is preserved; only the value is replaced.
+    assert cleaned[" Authorization "] == REDACTED
+    assert cleaned[" Cookie\n"] == REDACTED
+    assert cleaned["\tX-API-Key "] == REDACTED
+    assert cleaned["access_token "] == REDACTED
+    assert cleaned["PASSWORD\t"] == REDACTED
+    assert cleaned["client_secret"] == REDACTED
+    assert cleaned[" Authorization2"] == "not-a-sensitive-key"
+    assert cleaned["safe"] == "hello"
+    assert "padded-token" not in json.dumps(cleaned)
+    assert "sid=padded" not in json.dumps(cleaned)
+
+
+def test_redact_depth_truncation_caps_nesting_and_cycles():
+    deep = {"l1": {"l2": {"l3": {"l4": {"password": "deep-secret"}}}}}
+    cleaned = redact(deep, max_depth=2)
+    assert cleaned["l1"]["l2"]["l3"] == "[TRUNCATED: depth]"
+    assert "deep-secret" not in json.dumps(cleaned)
+
+    assert redact([[["x"]]], max_depth=1) == [["[TRUNCATED: depth]"]]
+
+    cyclic: dict = {"password": "cycle-secret"}
+    cyclic["self"] = cyclic
+    cleaned_cycle = redact(cyclic, max_depth=4)
+    assert "cycle-secret" not in json.dumps(cleaned_cycle)
+    assert "[TRUNCATED: depth]" in json.dumps(cleaned_cycle)
+
+
+def test_redact_model_dump_objects():
+    class GoodModel:
+        def model_dump(self):
+            return {"Authorization": "Bearer dump-token", "ok": 1, "nested": {"Cookie": "sid=1"}}
+
+    assert redact(GoodModel()) == {
+        "Authorization": REDACTED,
+        "ok": 1,
+        "nested": {"Cookie": REDACTED},
+    }
+
+    class ChainModel:
+        def model_dump(self):
+            return GoodModel()
+
+    assert redact(ChainModel())["Authorization"] == REDACTED
+
+
+def test_redact_raising_model_dump_falls_back_to_str():
+    class BadDump:
+        def model_dump(self):
+            raise RuntimeError("boom")
+
+        def __str__(self):
+            return "Bearer abc123"
+
+    assert redact(BadDump()) == "Bearer [REDACTED]"
+
+    class RaisingProperty:
+        @property
+        def model_dump(self):
+            raise RuntimeError("boom")
+
+        def __str__(self):
+            return "prop-str"
+
+    assert redact(RaisingProperty()) == "prop-str"
+
+    class NonCallableDump:
+        model_dump = "not-callable"
+
+        def __str__(self):
+            return "plain"
+
+    assert redact(NonCallableDump()) == "plain"
+
+
+def test_redact_unredactable_and_self_referential_model_dump():
+    class BothBad:
+        def model_dump(self):
+            raise RuntimeError("boom")
+
+        def __str__(self):
+            raise RuntimeError("no str")
+
+    assert redact(BothBad()) == UNREDACTABLE
+
+    class SelfDump:
+        def model_dump(self):
+            return self
+
+        def __str__(self):
+            return "self-str"
+
+    assert redact(SelfDump()) == "self-str"
 
 
 # ── scope policy ────────────────────────────────────────────────────────────
@@ -241,6 +348,19 @@ def test_call_blocks_out_of_scope_before_contacting_burp(tmp_path):
     plugin.client_factory = lambda: fake
 
     result = asyncio.run(plugin._tool_call("proxy_http_history", {"url": "https://evil.example.com/"}))
+    assert result["allowed"] is False
+    assert result["decision"] == "blocked_scope"
+    assert fake.calls == []
+
+
+def test_call_blocks_bare_host_under_arbitrary_key(tmp_path):
+    # Regression: a bare host under a non-target key ("callback") previously
+    # produced no scope decision and sailed through the Burp call path.
+    plugin = make_plugin(tmp_path)
+    fake = FakeClient()
+    plugin.client_factory = lambda: fake
+
+    result = asyncio.run(plugin._tool_call("site_map", {"callback": "evil.com"}))
     assert result["allowed"] is False
     assert result["decision"] == "blocked_scope"
     assert fake.calls == []

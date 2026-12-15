@@ -22,8 +22,11 @@ The project follows a phase-based delivery plan; versions are dated.
   requires `JARVIS_BURP_MCP_URL` and skips otherwise.
 - **Coverage measurement** (`scripts/dev/coverage_report.py`): runs the branch
   coverage suite, prints a grouped summary, and enforces a 55% floor on
-  `platform` + `plugins` + `gateway`. Current: **65.2%** modern layers,
-  **24.4%** overall (legacy modules included, reported honestly).
+  `platform` + `plugins` + `gateway`. Current: **65.8%** modern layers,
+  **27.7%** overall (unit-suite measurement; full-suite coverage run crashes
+  natively in the torch embedder under tracing on this host — last full
+  measurement 65.2%/24.4%). Legacy modules are included in the overall
+  number, reported honestly.
 - **System / OS level** (`platform/system_ops.py`, `plugins/system_os`):
   read-only views (system info, processes, disks, network, user, installed
   and running apps, home-confined file listing, autostart status) work while
@@ -182,6 +185,16 @@ The project follows a phase-based delivery plan; versions are dated.
   `doctor` accepts a gateway-owned port 8000.
 - **Ollama is real here.** Installed with `qwen2.5:3b` pulled (models on D:
   via `OLLAMA_MODELS`); doctor and backend status are green.
+- **Research wave built for real** (phase-9 §18): Qwen3-Reranker hybrid
+  memory recall (enabled), MCP outputSchema/structuredContent + sampling +
+  elicitation (Tasks proven unsupported by SDK 2.3.0 — honest refusal, no
+  fake store), Qwen3-VL describe/OCR plugin, sherpa-onnx Moonshine STT
+  (Parakeet int8 crashes every sherpa release — documented), Qwen3-TTS via
+  llama-server (round-trip verified), RF-DETR ONNX vision, offline eval
+  harness (11/11), Qwen3-1.7B promoted to default local GGUF after A/B,
+  gateway exception contract + route contract tests, memory/scope/
+  redaction/forge-scan/MCP-client hardening from coverage audits. BGE-M3
+  benched and rejected on evidence (tie accuracy, slower, larger).
 
 ### Changed
 
@@ -210,7 +223,7 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **398** unit/integration tests (64 new since the 334-test snapshot),
+- **877** unit/integration tests (791 unit + 86 integration; 1 opt-in skip),
   gateway e2e **50/50**,
   `jarvis smoke` green with 13/13 modules (legacy ambient audio deliberately
   skipped), 17 plugins and 114 API routes.
@@ -237,7 +250,9 @@ The project follows a phase-based delivery plan; versions are dated.
   (`JARVISOneGateway`, `jarvis service install --winservice`) is implemented
   and verified live: RUNNING under LocalSystem, healthy on :8000, clean
   stop/start cycle.
-- Coverage: **65.2%** modern layers, **24.4%** overall.
+- Coverage: **65.8%** modern layers, **27.7%** overall (unit-suite
+  measurement; full-suite coverage run crashes natively in the torch
+  embedder under tracing on this host — last full measurement 65.2%/24.4%).
 - Container assets: static validation **PASS** plus a real
   `docker compose config` and build/run acceptance
   (`scripts/acceptance/test_containers_real.py`).

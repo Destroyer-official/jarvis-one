@@ -101,6 +101,7 @@ class ModelRouter:
         max_tokens: int = 512,
         backend: Optional[str] = None,
         fallback: Optional[bool] = None,
+        json_schema: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Generate with the first backend that answers.
 
@@ -124,6 +125,7 @@ class ModelRouter:
                     system=system,
                     temperature=float(temperature),
                     max_tokens=int(max_tokens),
+                    json_schema=json_schema,
                 )
             except ChatBackendError as exc:
                 attempts.append({"backend": name, "error": str(exc)})
@@ -153,6 +155,7 @@ class ModelRouter:
         max_tokens: int = 512,
         backend: Optional[str] = None,
         fallback: Optional[bool] = None,
+        json_schema: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Flatten a role/content conversation into a prompt and generate."""
         system_parts: list[str] = [system] if system else []
@@ -179,6 +182,7 @@ class ModelRouter:
             max_tokens=max_tokens,
             backend=backend,
             fallback=fallback,
+            json_schema=json_schema,
         )
 
     def chat_silent(self, history=None, *, messages=None, **kwargs: Any) -> str:

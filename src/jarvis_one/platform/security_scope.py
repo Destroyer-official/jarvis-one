@@ -53,12 +53,54 @@ _TARGET_KEYS = frozenset(
     }
 )
 
+# ── bare-value heuristic for non-target keys ─────────────────────────────
+# A whole string value under ANY key is treated as a host/URL target (and so
+# gets a ScopeDecision) only when it confidently looks like one:
+#   * ``scheme://host...`` (any valid scheme token of length >= 2), or
+#   * ``//host...`` (scheme-relative) with a confident host part, or
+#   * bare ``host[:port][/path][?query]`` whose host part is a valid IPv4/IPv6
+#     literal, ``localhost``/``*.localhost``, or a dotted DNS name with valid
+#     labels and an alphabetic TLD of length >= 2.
+# Everything else yields no decision: prose (whitespace anywhere), e-mail
+# shaped values (``@`` without a scheme), file paths (leading ``/``, ``.`` or
+# ``~``; drive ``C:...``; any backslash), single words, version/decimal
+# numbers (numeric final label), and names with characters outside DNS
+# labels (``_``, leading ``-``, ...). A purely bare ``name.<ext>`` token
+# whose final label is a common file extension (e.g. ``report.pdf``) is
+# treated as a filename, not a host, unless a scheme, port or path
+# disambiguates it (``evil.pdf:8443`` / ``evil.pdf/x`` are still flagged).
+# See tests/unit/test_security_scope_scan.py for the adversarial/benign
+# corpora that pin this heuristic down.
+_HOST_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*$")
+_FILE_EXTENSIONS = frozenset(
+    {
+        "7z", "a", "avi", "bak", "bash", "bin", "bmp", "bz2", "c", "cfg",
+        "class", "conf", "cpp", "crt", "css", "csv", "dat", "db", "deb",
+        "dll", "dmg", "doc", "docx", "elf", "env", "exe", "flac", "gif",
+        "go", "gz", "h", "hpp", "htm", "html", "ico", "ini", "iso", "jar",
+        "java", "jpeg", "jpg", "js", "json", "jsx", "key", "log", "md",
+        "mkv", "mjs", "mov", "mp3", "mp4", "o", "ogg", "pdf", "pem", "png",
+        "ppt", "pptx", "py", "pyc", "rar", "rb", "rs", "rst", "sh", "so",
+        "sql", "sqlite", "svg", "tar", "temp", "text", "tif", "tiff", "tmp",
+        "ts", "tsx", "txt", "wav", "webm", "webp", "xls", "xlsx", "xml",
+        "xz", "yaml", "yml", "zip", "zsh",
+    }
+)
+_MAX_SCAN_DEPTH = 32
+
 
 def _normalize_host(host: str) -> str:
     """Lowercase a host, strip brackets and an optional numeric port."""
     value = (host or "").strip().lower().rstrip(".")
     if value.startswith("[") and "]" in value:
-        return value[1 : value.index("]")]
+        end = value.index("]")
+        rest = value[end + 1 :]
+        if not rest or (rest.startswith(":") and rest[1:].isdigit()):
+            return value[1:end]
+        # Malformed bracketed host ("[::1]junk"): keep as-is so it cannot
+        # accidentally match an allowlisted literal such as "::1".
+        return value
     if value.count(":") == 1:
         candidate, port = value.rsplit(":", 1)
         if port.isdigit():
@@ -203,11 +245,12 @@ class ScopePolicy:
             return self.check_host(raw, scheme="https")
         try:
             parts = urlsplit(raw)
+            hostname = parts.hostname
         except ValueError as exc:
             return ScopeDecision(False, f"malformed URL: {exc}")
-        if not parts.hostname:
+        if not hostname:
             return ScopeDecision(False, "URL has no hostname")
-        return self.check_host(parts.hostname, scheme=parts.scheme or "https")
+        return self.check_host(hostname, scheme=parts.scheme or "https")
 
     def check_text(self, value: str) -> Optional[ScopeDecision]:
         """Check a string that may be a URL or bare host; None if it is neither."""
@@ -237,10 +280,110 @@ class ScopePolicy:
             unique.append(decision)
         return unique
 
-    def _scan(self, value: Any, out: list[ScopeDecision]) -> None:
+    @staticmethod
+    def _is_confident_host(host: str, *, allow_file_extension: bool) -> bool:
+        """True iff ``host`` confidently looks like an IP literal or DNS name.
+
+        ``allow_file_extension`` is False for a purely bare token (no scheme,
+        port or path), where ``report.pdf`` is more likely a filename than a
+        host; callers that already have a port/path/scheme pass True.
+        """
+        normalized = _normalize_host(host)
+        if not normalized or len(normalized) > 253:
+            return False
+        try:
+            ipaddress.ip_address(normalized)
+            return True
+        except ValueError:
+            pass
+        if normalized == "localhost" or normalized.endswith(".localhost"):
+            return True
+        if "." not in normalized:
+            return False
+        labels = normalized.split(".")
+        if any(not _HOST_LABEL_RE.match(label) for label in labels):
+            return False
+        tld = labels[-1]
+        if len(tld) < 2 or not tld.isalpha():
+            return False
+        return allow_file_extension or tld not in _FILE_EXTENSIONS
+
+    def _confident_value_decision(self, value: str) -> Optional[ScopeDecision]:
+        """Scope decision for a whole string value, or None if not host-like.
+
+        Implements the bare-value heuristic documented at ``_FILE_EXTENSIONS``.
+        Target-like keys keep the looser ``check_text`` path in ``_scan``; this
+        is the stricter path applied to string values under any other key.
+        """
+        candidate = (value or "").strip()
+        if not candidate or any(ch.isspace() for ch in candidate):
+            return None  # prose / free text (URL regex handles embedded URLs)
+        if "\\" in candidate:
+            return None  # Windows paths, regex patterns, escapes
+        if "://" in candidate:
+            scheme = candidate.split("://", 1)[0].lower()
+            if len(scheme) < 2 or not _SCHEME_RE.match(scheme):
+                return None
+            return self.check_url(candidate)
+        if candidate.startswith("//"):
+            # Scheme-relative URL. urlsplit strips userinfo/port/brackets;
+            # only flag confident host shapes ("//intranet/share" is not one).
+            decision = self.check_url("https:" + candidate)
+            if decision.host is not None and self._is_confident_host(
+                decision.host, allow_file_extension=True
+            ):
+                return decision
+            return None
+        if "@" in candidate:
+            return None  # e-mail / bare userinfo is ambiguous; not a host value
+        if candidate[0] in "/.~":
+            return None  # absolute/relative/home file paths
+        if (
+            len(candidate) >= 2
+            and candidate[1] == ":"
+            and candidate[0].isalpha()
+            and (len(candidate) == 2 or candidate[2] == "/")
+        ):
+            return None  # Windows drive path ("C:", "C:/...")
+        hostpart = re.split(r"[/?#]", candidate, maxsplit=1)[0]
+        if not hostpart:
+            return None
+        has_path = len(hostpart) < len(candidate)
+        if hostpart.startswith("["):
+            match = re.fullmatch(r"\[([^\]]+)\](?::(\d{1,5}))?", hostpart)
+            if not match:
+                return None
+            try:
+                ipaddress.IPv6Address(match.group(1))
+            except ValueError:
+                return None
+            return self.check_host(match.group(1))
+        if hostpart.count(":") >= 2:
+            # Bare IPv6 literal; a port cannot be disambiguated in this form.
+            try:
+                ipaddress.IPv6Address(hostpart)
+            except ValueError:
+                return None
+            return self.check_host(hostpart)
+        host = hostpart
+        has_port = False
+        if ":" in hostpart:
+            host, port = hostpart.rsplit(":", 1)
+            if not port.isdigit() or len(port) > 5:
+                return None
+            has_port = True
+        if not self._is_confident_host(
+            host, allow_file_extension=has_port or has_path
+        ):
+            return None
+        return self.check_host(host)
+
+    def _scan(self, value: Any, out: list[ScopeDecision], depth: int = 0) -> None:
+        if depth > _MAX_SCAN_DEPTH:
+            return  # cyclic / pathological nesting: stop rather than recurse forever
         if isinstance(value, Mapping):
             for key, item in value.items():
-                if str(key).lower() in _TARGET_KEYS:
+                if str(key).strip().lower() in _TARGET_KEYS:
                     if isinstance(item, str):
                         decision = self.check_text(item)
                         if decision is not None:
@@ -251,12 +394,16 @@ class ScopePolicy:
                                 decision = self.check_text(entry)
                                 if decision is not None:
                                     out.append(decision)
-                self._scan(item, out)
+                self._scan(item, out, depth + 1)
         elif isinstance(value, (list, tuple, set)):
             for item in value:
-                self._scan(item, out)
+                self._scan(item, out, depth + 1)
         elif isinstance(value, str):
-            # Raw request bodies / history entries contain absolute URLs.
+            # Any-key bare hosts/URLs (e.g. {"callback": "evil.com"}), then
+            # absolute URLs embedded in free text / raw request bodies.
+            decision = self._confident_value_decision(value)
+            if decision is not None:
+                out.append(decision)
             for candidate in _URL_RE.findall(value):
                 out.append(self.check_url(candidate))
 

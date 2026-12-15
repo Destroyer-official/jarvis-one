@@ -64,6 +64,35 @@ def test_gguf_generate_without_schema_passes_no_grammar(tmp_path):
     assert FakeLlama.last_grammar is None
 
 
+class _ChatFakeLlama(FakeLlama):
+    seen: dict = {}
+
+    def create_chat_completion(self, messages, **kwargs):
+        _ChatFakeLlama.seen = {"messages": messages, "kwargs": kwargs}
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": "<think>internal reasoning</think>\nClean answer."
+                    }
+                }
+            ]
+        }
+
+
+def test_gguf_generate_uses_chat_template_and_strips_think(tmp_path):
+    model = tmp_path / "tiny.gguf"
+    model.write_bytes(b"GGUF-fake")
+    backend = GGUFChatBackend(name="gguf-chat", path=str(model), _loader=_ChatFakeLlama)
+    result = asyncio.run(backend.generate("hello?", system="be brief"))
+    assert result["content"] == "Clean answer."
+    seen = _ChatFakeLlama.seen
+    assert seen["messages"][0] == {"role": "system", "content": "be brief"}
+    assert seen["messages"][1] == {"role": "user", "content": "hello?"}
+    assert seen["kwargs"]["presence_penalty"] == 1.5
+    assert seen["kwargs"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
 def test_gguf_missing_file_reason(tmp_path):
     backend = GGUFChatBackend(name="gguf-x", path=str(tmp_path / "absent.gguf"), _loader=FakeLlama)
     status = asyncio.run(backend.status())

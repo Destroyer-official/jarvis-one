@@ -10,15 +10,18 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+import re
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from jarvis_one import __version__
+from jarvis_one.platform.chat_backends import ChatBackendError
 from jarvis_one.platform.memory_api import MemoryAPI
 from jarvis_one.platform.events import EventBus
-from jarvis_one.platform.model_router import ModelRouter
+from jarvis_one.platform.model_router import ModelRouter, ModelRouterError
 from jarvis_one.platform.settings import load_settings
 from jarvis_one.platform.paths import ensure_runtime_dirs, LOG_DIR
 from jarvis_one.core.final_integration import FinalSystemIntegration
@@ -97,6 +100,127 @@ app = FastAPI(
     version=__version__,
     lifespan=lifespan,
 )
+
+
+# ── Exception contract ───────────────────────────────────────────────────────
+# Every error raised by a route handler is mapped to one JSON shape:
+#
+#     {"detail": <safe human-readable message>, "error_type": <exc class name>}
+#
+#   ChatBackendError / ModelRouterError  -> 503 (a backend could not answer)
+#   KeyError (unknown plugin tool)       -> 503 (the tool is unavailable)
+#   ValueError                           -> 400 (the caller sent a bad value)
+#   TypeError from signature mismatch    -> 400 (route/plugin kwarg drift:
+#       the handler was called with arguments it does not accept)
+#   any other Exception                  -> 500, generic detail, full
+#       traceback logged server-side only — no message, internals or stack
+#       in the response body.
+#
+# These are Starlette exception handlers, not middleware: they only run when
+# a handler raises before a response is sent. Successful responses pass
+# through untouched, so StreamingResponse bodies (e.g. SSE chat) are never
+# buffered or wrapped; if a stream fails after its first byte Starlette
+# keeps the partial body and re-raises instead of replacing it with JSON.
+# FastAPI's own HTTPException (401/503 in routes) and RequestValidationError
+# (422) handlers keep precedence — they are more specific registrations.
+
+
+def _error_response(status_code: int, detail: str, error_type: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"detail": detail, "error_type": error_type},
+    )
+
+
+async def _backend_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
+    """ChatBackendError / ModelRouterError: no backend could answer."""
+    logger.warning(
+        "Backend unavailable on %s %s: %s: %s",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+        exc,
+    )
+    fallback = (
+        "chat backend unavailable"
+        if isinstance(exc, ChatBackendError)
+        else "model router unavailable"
+    )
+    return _error_response(503, str(exc) or fallback, type(exc).__name__)
+
+
+async def _key_error_handler(request: Request, exc: KeyError) -> JSONResponse:
+    """KeyError from the plugin registry: the requested tool does not exist."""
+    key = exc.args[0] if exc.args else "unknown"
+    logger.warning(
+        "Unknown plugin tool on %s %s: %r",
+        request.method,
+        request.url.path,
+        key,
+    )
+    return _error_response(503, f"unknown tool: {key}", type(exc).__name__)
+
+
+async def _value_error_handler(request: Request, exc: ValueError) -> JSONResponse:
+    """ValueError raised by a handler for a bad caller-supplied value."""
+    logger.warning(
+        "Invalid value on %s %s: %s",
+        request.method,
+        request.url.path,
+        exc,
+    )
+    return _error_response(400, str(exc) or "invalid request", type(exc).__name__)
+
+
+# CPython messages for calling a handler with the wrong arguments, e.g.
+# "f() got an unexpected keyword argument 'confidence'" when a forwarding
+# route and a plugin handler drift apart. Those are caller-visible contract
+# mismatches (400); any other TypeError is a bug in our code (500 below).
+_SIGNATURE_MISMATCH_RE = re.compile(
+    r"unexpected keyword argument"
+    r"|multiple values for argument"
+    r"|got multiple values"
+    r"|missing .*argument"
+    r"|takes .* positional arguments? but .* (?:was|were) given",
+    re.IGNORECASE,
+)
+
+
+async def _type_error_handler(request: Request, exc: TypeError) -> JSONResponse:
+    if _SIGNATURE_MISMATCH_RE.search(str(exc)):
+        logger.warning(
+            "Handler signature mismatch on %s %s: %s",
+            request.method,
+            request.url.path,
+            exc,
+        )
+        return _error_response(400, str(exc) or "invalid request", type(exc).__name__)
+    logger.error(
+        "Unhandled TypeError on %s %s",
+        request.method,
+        request.url.path,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    return _error_response(500, "internal server error", type(exc).__name__)
+
+
+async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Generic fallback: log the traceback, never leak it in the body."""
+    logger.error(
+        "Unhandled exception on %s %s",
+        request.method,
+        request.url.path,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    return _error_response(500, "internal server error", type(exc).__name__)
+
+
+app.add_exception_handler(ChatBackendError, _backend_unavailable_handler)
+app.add_exception_handler(ModelRouterError, _backend_unavailable_handler)
+app.add_exception_handler(KeyError, _key_error_handler)
+app.add_exception_handler(ValueError, _value_error_handler)
+app.add_exception_handler(TypeError, _type_error_handler)
+app.add_exception_handler(Exception, _unhandled_exception_handler)
 
 # The gateway is a loopback tool by default. CORS is restricted to loopback
 # origins (the bundled console is same-origin). Optional bearer-token auth

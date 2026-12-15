@@ -1,0 +1,3 @@
+{"id": "status.dead_host_unavailable", "host": "http://127.0.0.1:9", "model": "qwen2.5:3b", "expect_available": false, "expect_reason_nonempty": true}
+{"id": "status.live_host_matches_tags", "model": "qwen2.5:3b", "match_tags": true}
+{"id": "status.live_host_unknown_model", "model": "jarvis-eval-definitely-not-pulled:latest", "match_tags": true}
