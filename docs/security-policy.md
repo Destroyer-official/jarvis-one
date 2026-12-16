@@ -64,6 +64,40 @@ Never expose the gateway to an untrusted network with automation enabled.
   (`voice.microphone_enabled: false`, `vision` capture is per-call).
 - Backups contain `configs/` and `data/`; keep them somewhere private.
 
+## 5b. WhatsApp remote control channel
+
+- **PC is the server.** A local Node/Baileys linked-device bridge
+  (`integrations/whatsapp-bridge/`) POSTs to the loopback gateway; no public
+  listener, no cloud hosting. Linked-device session files live under
+  `artifacts/whatsapp/auth` (gitignored) - treat them like an SSH key.
+- **Fail-closed token:** bridge refuses to POST unless `JARVIS_GATEWAY_TOKEN`
+  is >=32 chars; the plugin refuses inbound when no gateway token is
+  configured. Recommended: a dedicated bot number; self-chat off by default.
+- **Allowlist only:** exact digits-only E.164 match (`whatsapp.allow_from` +
+  `JARVIS_WHATSAPP_ALLOW`); empty denies everyone; non-allowlisted senders
+  get no reply. Groups off by default and never honour approvals; forwarded
+  or quoted messages are chat data only; `@lid`-only senders are denied.
+- **Chat cannot act.** Free text uses the local model with no tool access and
+  is not persisted to long-term memory unless `whatsapp.persist_chat: true`.
+- **Approval codes only:** `/run` accepts safe/caution tools only (dangerous,
+  forge, Burp, desktop automation, clipboard, file trash/move, env/registry,
+  autostart are refused). Caution tools mint an 8-char Crockford base32 code
+  (180 s TTL, SHA-256 hash stored, single-use, sender+chat+args bound, 1
+  pending per sender, burned after 5 wrong attempts). Actions are refused in
+  groups. An `approved` field on the wire is ignored.
+- **Limits and audit:** 10 inbound/min/sender, message-id dedup (bridge 10
+  min + gateway 600 s), body-free `SecurityAuditLog` at
+  `data/logs/whatsapp_audit.jsonl` (hashed sender/chat/message ids, lengths,
+  decisions, approval ids). Logs never contain message bodies or codes.
+- **Kill switches / revocation:** `JARVIS_WHATSAPP_DISABLE=1` (or bridge
+  stop), disable the plugin, clear the allowlist; revoke server-side on the
+  phone (Linked devices -> Log out) before deleting local auth files.
+  Optional shared secret for the loopback control API:
+  `JARVIS_WHATSAPP_BRIDGE_TOKEN` / `whatsapp.bridge_token`.
+- **Risk note:** Baileys is an unofficial WhatsApp Web client; account
+  ban/ToS risk exists - use a dedicated bot number, never your primary
+  account.
+
 ## 6. Logs
 
 | Log | Contents |
@@ -72,6 +106,7 @@ Never expose the gateway to an untrusted network with automation enabled.
 | `data/logs/audit.jsonl` | General tool audit |
 | `data/logs/security_audit.jsonl` | Security tool calls, scope decisions, hashes |
 | `data/logs/automation_audit.jsonl` | Desktop actions, approval decisions, durations |
+| `data/logs/whatsapp_audit.jsonl` | WhatsApp inbound/send decisions, approval ids, hashed ids, lengths (never bodies) |
 
 Logs are append-only JSONL. Rotate or delete them yourself; they are excluded
 from backups.

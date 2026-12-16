@@ -145,5 +145,25 @@ automation_desktop:
 plugins:
   config: configs/plugins.yaml
 
+# WhatsApp remote control (phone -> Baileys linked-device bridge -> this gateway).
+# Plugin refuses every inbound fail-closed unless JARVIS_GATEWAY_TOKEN (or
+# gateway.auth_token) is set. Empty allow_from = deny everyone. Put your own
+# phone number (digits only, E.164 without '+') here AND in the bridge env
+# JARVIS_WHATSAPP_ALLOW. See integrations/whatsapp-bridge/README.md.
+whatsapp:
+  enabled: true
+  allow_from: []            # e.g. ["447911123456"] - owner's personal number
+  self_number: ""           # bot number (digits only); exempts whatsapp.send to self
+  bridge_url: http://127.0.0.1:18082
+  bridge_token: ""          # optional; must match JARVIS_WHATSAPP_BRIDGE_TOKEN
+  allow_groups: false       # groups never honour approvals
+  persist_chat: false       # WhatsApp chat is not written to long-term memory
+  require_approval: true
+  rate_limit_per_minute: 10
+  pending_ttl_seconds: 180
+  max_wrong_attempts: 5
+  dedup_window_seconds: 600
+  audit_log: data/logs/whatsapp_audit.jsonl
+
 logging:
   config: configs/logging.yaml

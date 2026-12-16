@@ -7,6 +7,31 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Added
 
+- **WhatsApp phone-to-PC control** (`whatsapp_bridge` plugin +
+  `integrations/whatsapp-bridge/` Node/Baileys sidecar + `POST
+  /api/whatsapp/inbound`, 25th plugin, 131 plugin tools, 115 routes). The PC
+  is the server: the bridge links a WhatsApp number as a linked device (QR
+  pairing, no VPS/cloud hosting) and POSTs allowlisted messages to the local
+  gateway with the bearer token. Security: allowlist exact digits-only E.164
+  with empty = deny-all, fail-closed unless a gateway token is configured,
+  forwarded/quoted messages chat-only, groups off (and never approve),
+  `/run` refuses `plugin_forge.*`/Burp/desktop automation/clipboard/file
+  trash-move/env-registry/autostart and every `dangerous` tool, safe/caution
+  tools gated by 8-char Crockford base32 approval codes (secrets.choice,
+  180 s TTL, SHA-256 hash only, single-use, sender+chat+args bound, burned
+  after 5 wrong attempts), rate limit 10/min/sender, server-side message-id
+  dedup, body-free `SecurityAuditLog` audit (`data/logs/whatsapp_audit.jsonl`),
+  chat has no tool access and is not persisted to memory by default. Node
+  bridge: linked-device pre-filter, replay dedup, loopback control API with
+  optional `JARVIS_WHATSAPP_BRIDGE_TOKEN`, reconnect backoff + 10-in-10min
+  circuit breaker, `JARVIS_WHATSAPP_DISABLE` kill switch, raw phones/auth
+  excluded from git. Start/stop helper scripts under `scripts/dev/`.
+  Operator setup: `integrations/whatsapp-bridge/README.md`; region: `configs/jarvis.yaml` `whatsapp:`.
+- **Test isolation**: `tests/conftest.py` clears `JARVIS_GATEWAY_TOKEN` /
+  `JARVIS__GATEWAY__AUTH_TOKEN` for the test session, so configuring the
+  real gateway token on the host (required for WhatsApp) no longer makes
+  gateway tests see 401 unexpectedly. Total collected: 1202 tests (1111 unit
+  + 91 integration).
 - **Built-in web console** at `GET /` (assets under `/ui/*`): plain HTML/CSS/JS
   served by the gateway, no Node build. It provides a backend picker from
   `/api/models/backends`, chat through `/api/chat` with backend/model/

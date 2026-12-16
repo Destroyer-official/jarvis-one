@@ -460,3 +460,60 @@ Real media check (on-disk YOLO weights + locally cached Whisper):
 $env:JARVIS_ACCEPT_MEDIA = "1"
 artifacts\venv\Scripts\python.exe scripts\acceptance\test_media_real.py
 ```
+
+## 12. WhatsApp phone control (optional, local only)
+
+The PC is the server: a local Node/Baileys sidecar links a WhatsApp number as
+a linked device (no VPS, no Cloud API webhook, no public port). Full operator
+guide: [`integrations/whatsapp-bridge/README.md`](../integrations/whatsapp-bridge/README.md).
+
+1. **Token (mandatory, fail-closed):** generate a >=32-char random token and
+   set it as `JARVIS_GATEWAY_TOKEN` for the gateway (System env for the
+   Windows service, or `gateway.auth_token` in `configs/jarvis.yaml`) and for
+   the bridge. The plugin refuses inbound and the bridge refuses to POST when
+   it is missing.
+2. **Allowlist:** put your personal number (digits only, E.164 without `+`)
+   in `configs/jarvis.yaml` under `whatsapp.allow_from` AND in the user
+   environment variable `JARVIS_WHATSAPP_ALLOW` (the bridge pre-filter reads
+   it). Empty allowlist = deny-all; strangers get no reply.
+3. **(Recommended) dedicated bot number** with its own WhatsApp account; set
+   `whatsapp.self_number` and `JARVIS_WHATSAPP_SELFCHAT` stays off. Self-chat
+   on your personal account is unsupported by default (documented risks).
+4. **Optional control-API secret:** set the same value in
+   `JARVIS_WHATSAPP_BRIDGE_TOKEN` (bridge env) and `whatsapp.bridge_token`
+   (gateway config) so local processes need the token for `GET /status` and
+   `POST /send` on `127.0.0.1:18082`.
+5. Restart the gateway, then start the bridge hidden:
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev\start-whatsapp-bridge.ps1
+   Get-Content artifacts\whatsapp\bridge.log -Tail 10
+   ```
+
+   To auto-start the bridge at user logon, run an elevated PowerShell:
+   `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev\register-whatsapp-task.ps1`
+   (removes with `schtasks.exe /Delete /TN "JARVIS WhatsApp Bridge" /F`).
+   The bridge reads `JARVIS_GATEWAY_TOKEN`/`JARVIS_WHATSAPP_ALLOW` from the
+   User or Machine environment at launch, so set them with `setx` before
+   relying on the logon task.
+
+6. On the **bot** phone: WhatsApp -> Settings -> Linked devices -> Link a
+   device -> scan `artifacts\whatsapp\qr.png` (treat the PNG as a credential;
+   deleted after pairing). Verify:
+   `curl.exe http://127.0.0.1:18082/status`.
+7. From your personal phone DM the bot number:
+   `/help`, `/status`, `/schedules`, `/memory <query>`,
+   `/run system.info {}`; caution tools reply with a one-time code and you
+   confirm with `YES <code>` within 3 minutes (`/cancel` discards).
+   Free text is chat only (no tool access, not saved to long-term memory by
+   default). Dangerous tools (shell/power/plugin forge/Burp/desktop
+   automation/clipboard/file trash-move/env/registry/autostart) are refused
+   on this channel.
+8. **Revoke / stop:** phone Linked devices -> Log out (server-side
+   revocation) *first*, then
+   `scripts\dev\stop-whatsapp-bridge.ps1`, then delete
+   `artifacts\whatsapp\auth`. Kill switch: `JARVIS_WHATSAPP_DISABLE=1` before
+   starting the bridge makes it refuse connections and `/send` return 503.
+   Audit trail: `data/logs/whatsapp_audit.jsonl` (hashed ids/lengths only).
+   The bridge uses the unofficial Baileys linked-device protocol (ToS/ban
+   risk) - use a dedicated bot number.

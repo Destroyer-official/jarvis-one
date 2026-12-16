@@ -965,3 +965,94 @@ Known flakes (documented, not hidden): torch/safetensors embedder load
 intermittently aborts natively under memory pressure in long single-process
 runs (passes on retry/isolation); PaddleOCR/VLM real smokes can fail under
 extreme parallel-agent RAM contention and pass standalone.
+
+## 21. Post-1.0 follow-up 13 - WhatsApp phone-to-PC control (own build, informed by Hermes Agent + OpenClaw)
+
+The user asked for an own implementation combining the useful ideas from
+Nous Research Hermes Agent and OpenClaw for phone -> PC control over WhatsApp,
+with no own server. Both repos were shallow-cloned (MIT) outside this repo and
+analysed read-only; reports are in `artifacts/hermes-analysis.md` and
+`artifacts/openclaw-whatsapp-analysis.md` (gitignored). Their designs agree on
+the architecture we built: a **linked-device Baileys sidecar** on the PC, a
+strict allowlist pre-filter, no group approvals, a pairing/approval workflow,
+and fail-closed token handling. Their pitfalls (pairing != privileges,
+self-chat loops, reaction-approval spoofing, stale replay, LID identity
+spoofing, secrets in logs, reconnect storms) are addressed in the security
+plan and implementation.
+
+### What was built
+
+- **Node sidecar** `integrations/whatsapp-bridge/` (`@whiskeysockets/baileys
+  7.2.3`, pinned lockfile): QR pairing (console + PNG at
+  `artifacts/whatsapp/qr.png`), creds in `artifacts/whatsapp/auth`,
+  allowlist pre-filter (exact digits-only E.164, empty = deny-all, self-chat
+  opt-in only, groups opt-in only, `@lid`-only dropped, forwarded/quoted
+  flagged as data), replay dedup (10 min / 1000 ids), body >4096 dropped,
+  text-only (media dropped), loopback-only gateway URL
+  (`http://127.0.0.1:8000/api/whatsapp/inbound` with Bearer token, fail-closed
+  unless >=32-char `JARVIS_GATEWAY_TOKEN`, redirects rejected, 5 s timeout),
+  exponential reconnect backoff with jitter + circuit breaker (10 failures
+  in 10 min), kill switch `JARVIS_WHATSAPP_DISABLE=1`, hashed/truncated
+  logging only (no bodies/numbers/QR/token), loopback control server
+  `GET /status` / `POST /send` on 127.0.0.1:18082 with optional constant-time
+  `JARVIS_WHATSAPP_BRIDGE_TOKEN` auth, graceful shutdown.
+- **Python plugin** `whatsapp_bridge` (25th plugin, 3 tools: `whatsapp.status`,
+  `whatsapp.send`, `whatsapp.inbound`; 131 plugin tools): fail-closed gateway
+  token check, allowlist/groups/forwarded gates, `/help` `/status`
+  `/schedules` `/memory` `/run` `/cancel`, free chat with recall but no tool
+  access and memory persistence off by default, rate limit 10/min/sender,
+  message-id dedup (600 s), 8-char Crockford base32 approval codes
+  (`secrets.choice`, SHA-256 hash-only storage, 180 s TTL, single-use atomic
+  consume, sender+chat+args-hash bound, max 1 pending/sender, burned after 5
+  wrong attempts), never-via-WhatsApp denylist (plugin forge, Burp/security,
+  desktop automation, clipboard, file trash/move, env/registry, autostart,
+  any dangerous tool), body-free `SecurityAuditLog` audit.
+- **Gateway route** `POST /api/whatsapp/inbound` (115th route): accepts the
+  bridge payload (`from`, `chatId`, `text`, `messageId`, `forwarded`,
+  `quoted`), never reads an `approved` flag from the wire, guarantees
+  `{reply: string}`. Covered by the existing gateway bearer-token gate.
+- **Config**: `configs/jarvis.yaml` `whatsapp:` section (enabled, empty
+  `allow_from` = deny-all until owner sets their number), bridge token,
+  limits; `configs/plugins.yaml` registers `whatsapp_bridge` (enabled,
+  messaging, dangerous, require_approval).
+- **Scripts**: `scripts/dev/start-whatsapp-bridge.ps1` (hidden launch, log
+  redirection, PID file, env inheritance from Machine/User scopes) and
+  `scripts/dev/stop-whatsapp-bridge.ps1`.
+- **Tests**: `tests/unit/test_whatsapp_bridge_plugin.py` (61 tests: helper
+  normalisation, code format, denylist, allowlist, token refusal, LID,
+  groups, forwarded, denylist refusals, dangerous tier, code format/hash-only
+  storage/TTL, end-to-end confirm + replay, expired, wrong sender/chat,
+  burn-after-5, replacement, args tamper, cancel, rate limit, chat/no
+  persist + opt-in persist, unavailable paths, audit minimisation, status/send
+  MockTransport, server-side message-id dedup) and
+  `tests/integration/test_whatsapp_inbound.py` (3 tests through the real app
+  lifespan: 401 without bearer, `/help`, silent stranger deny, chat, denylist,
+  approval round-trip executed once, fail-closed token refusal, 422, 503 when
+  plugin missing).
+
+### Verification (A-21)
+
+| Check | Result |
+|---|---|
+| WhatsApp unit + integration | `test_whatsapp_bridge_plugin.py` (61) + `test_whatsapp_inbound.py` (3) + `test_gateway_auth.py` (10) = **74 passed** |
+| Tests collected | **1202** (1111 unit + 91 integration; previously 1138) |
+| Node bridge | `node --check bridge.mjs` clean; live boot: QR PNG (7.3 KB) generated at `artifacts/whatsapp/qr.png`, `/status` answers, gateway token configured true; fail-closed token refusal + kill-switch verified in earlier boot proof; control token live: no header -> 401 on `/status` and `/send`, with `Authorization: Bearer` -> 200 `/status` and 503 `not_connected` on `/send` (unpaired) |
+| Service | `JARVISOneGateway` RUNNING with `JARVIS_GATEWAY_TOKEN` (system env), health OK 13/13, anonymous `/api/status` -> 401, anonymous `/api/whatsapp/inbound` -> 401 |
+| Live gateway flow | With the final empty allowlist: bearer POST -> `{"reply":"","allowed":false,"decision":"blocked_not_allowlisted"}` + body-free audit row. With a temporary test number (reverted to `[]` afterwards): `/help`; `/run system.info {}` returned real host info; `/run whatsapp.send {...}` minted an 8-char code, `YES <code>` executed exactly once (honest bridge 401 error because the plugin had no bridge token while the bridge test token was set), replay of the same code was refused; `/run system.shell` refused; free chat via the real model router replied `PONG`; `whatsapp_audit.jsonl` rows contained hashed ids/lengths/approval-id only, never the body |
+| Smoke | doctor 0 required failures, kernel 13/13, **25 plugins, 131 plugin tools, 115 routes** |
+
+Operator pairing (owner action, no phone action was taken by the agent):
+set `whatsapp.allow_from` in `configs/jarvis.yaml` (and
+`JARVIS_WHATSAPP_ALLOW` env for the bridge), restart the gateway, start the
+bridge with the provided script, scan `artifacts/whatsapp/qr.png` from the
+bot account's phone (Settings -> Linked devices). Exact steps:
+`integrations/whatsapp-bridge/README.md`.
+
+Residual caveats (honest): the bridge has not been paired to a real WhatsApp
+number by the agent (requires a phone scan); the linked-device approach uses
+Baileys (unofficial WhatsApp Web protocol) which carries a ToS/ban risk for
+the bot account - use a dedicated bot number; the local control API is
+loopback-only but unprotected unless `JARVIS_WHATSAPP_BRIDGE_TOKEN` is set;
+connection/creds persistence is per-user under `artifacts/whatsapp/` (move to
+a non-synced directory with owner-only ACLs for production); no media or
+reaction approvals in v1; cross-platform hardening remains a deferred wave.

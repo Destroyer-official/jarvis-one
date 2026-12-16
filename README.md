@@ -33,8 +33,8 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 
 | Area | What works | Default |
 |---|---|---|
-| Kernel | Plugin discovery (24 plugins, 128 plugin tools), lazy per-tool setup, events, safety levels | on |
-| Gateway | FastAPI REST + WebSocket + SSE, built-in console at `/`, OpenAPI docs (114 routes) | on |
+| Kernel | Plugin discovery (25 plugins, 131 plugin tools), lazy per-tool setup, events, safety levels | on |
+| Gateway | FastAPI REST + WebSocket + SSE, built-in console at `/`, OpenAPI docs (115 routes) | on |
 | Memory | Five-tier memory, 2,035 migrated turns, backup/restore; cross-encoder reranking (BM25+RRF fusion, then Qwen3-Reranker-0.6B) | on (rerank on; lazy, local weights) |
 | Chat | Kernel router over local Ollama / legacy HF backends; streaming | on (needs a backend) |
 | Voice | Whisper STT, sherpa-onnx STT, Kokoro TTS, Spark-TTS adapter, Qwen3-TTS (llama-server), wake word, VAD | off |
@@ -46,6 +46,7 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 | System | OS info, processes, disks, network, user files, file ops (copy/move/trash/archive), clipboard (gated), notifications, wallpaper/appearance/volume, app inventory; shell/launch/terminate/power/autostart gated | most reads on; mutations gated |
 | Monitor / Watcher | Metrics polling with threshold alerts; folder file-event watching | off |
 | Scheduler | Interval/daily/one-shot jobs that run safe and caution tools unattended (dangerous refused) | off |
+| Messaging (WhatsApp) | Phone -> PC control over WhatsApp via a local Node/Baileys linked-device bridge (no server, no cloud hosting): allowlisted sender only, free chat cannot run tools, `/run` safe/caution tools gated by single-use approval codes, dangerous/forge/Burp/desktop tools refused, body-free audit; fail-closed without gateway token | plugin on (deny-all until `whatsapp.allow_from` + bridge pairing) |
 | Self-create | Forge creates/validates/enables/removes new plugins (template, custom, or LLM-drafted); self-audit + config sync | off |
 | MCP server | All plugin tools over MCP (`jarvis mcp`, stdio/HTTP) plus the MCP Apps dashboard (`mcp.dashboard` tool + `ui://jarvis/dashboard` resource, rendered at read time); dangerous tools refused unless explicitly opted in | on demand |
 
@@ -62,7 +63,46 @@ reranking also runs inside memory recall. OmniParser grounding is
 detector-only in this environment (its Florence-2 captioner is blocked by
 transformers 5.x, so captions are empty and labelled unavailable), and
 PaddleOCR-VL runs in an isolated `artifacts/paddle-env` subprocess with slow
-CPU inference. They add no new gateway REST routes (smoke still reports 114).
+CPU inference. The WhatsApp bridge (`whatsapp_bridge` plugin + local Node
+sidecar under `integrations/whatsapp-bridge/`) adds one REST route
+(`POST /api/whatsapp/inbound`); smoke reports 115 routes.
+
+### Phone control over WhatsApp (no server)
+
+The PC is the server: a local Baileys sidecar links a WhatsApp number as a
+**linked device** (Settings -> Linked devices -> Link a device, QR scan) and
+POSTs allowlisted inbound messages to `http://127.0.0.1:8000/api/whatsapp/inbound`
+with the gateway bearer token. Replies return on WhatsApp. Setup, pairing,
+environment variables, revocation and security model are in
+[`integrations/whatsapp-bridge/README.md`](integrations/whatsapp-bridge/README.md).
+Summary of the security posture:
+
+- **Dedicated bot number recommended**; self-chat mode is off by default and
+  carries documented risks.
+- **Allowlist exact digits-only E.164** in both bridge (`JARVIS_WHATSAPP_ALLOW`)
+  and gateway (`whatsapp.allow_from`); empty = deny-all, strangers get no reply.
+- **Fail-closed**: bridge needs a >=32-char `JARVIS_GATEWAY_TOKEN`; the plugin
+  refuses inbound when no gateway token is configured. Loopback bind only.
+- **No action from chat**: free text is LLM chat with no tool access and no
+  long-term memory persistence by default (`whatsapp.persist_chat: false`).
+- **Commands**: `/help`, `/status`, `/schedules`, `/memory <q>`,
+  `/run <tool.name> <json-args>`, `YES <code>` / `/approve <code>`, `/cancel`.
+  Approval codes are 8-char Crockford base32, 180 s TTL, stored hash-only,
+  single-use, sender+chat+args bound, burned after 5 wrong attempts.
+- **Never via WhatsApp**: `plugin_forge.*`, Burp/security active calls,
+  desktop automation, clipboard, file trash/move, env/registry writes,
+  autostart, and any `dangerous` tool. Groups are dropped unless explicitly
+  enabled and never honour approvals; forwarded/quoted messages are chat-only.
+- **Audit**: `data/logs/whatsapp_audit.jsonl` via `SecurityAuditLog` with
+  hashed sender/chat/message ids and lengths only — never message bodies.
+- **Kill switches**: `JARVIS_WHATSAPP_DISABLE=1` (bridge refuses connection,
+  `/send` 503), stop the bridge, or clear the allowlist. Revoke on the phone
+  (Linked devices -> Log out) before deleting local auth.
+- **Node sidecar hardening**: replay dedup, message-id server dedup, rate
+  limit (10/min/sender), loopback control API with optional
+  `JARVIS_WHATSAPP_BRIDGE_TOKEN`, reconnect backoff + circuit breaker,
+  body-free logs. Start/stop scripts: `scripts/dev/start-whatsapp-bridge.ps1`
+  and `scripts/dev/stop-whatsapp-bridge.ps1`.
 
 ---
 
@@ -111,7 +151,7 @@ src/jarvis_one/
                 research_avis, research_papers, research_deep,
                 security_burp, model_backends, automation_desktop,
                 system_os, system_scheduler, system_monitor, system_watcher,
-                plugin_forge
+                whatsapp_bridge, plugin_forge
   safety/       policy engine
   skills/       desktop control and automation helpers
   tools/        tool registry
@@ -121,6 +161,7 @@ requirements/   split dependency sets (core, voice, vision, cloud, dev, spark, m
 tests/          unit, integration and e2e tests
 docs/           plan, ADRs, phase reports, guides
 docker/         Dockerfile and Compose notes
+integrations/   Burp MCP extension + WhatsApp Baileys bridge sidecar
 legacy/         original projects, preserved without import side effects
 vendor/         third-party source (Spark-TTS)
 archive/        frozen heavy assets (git-ignored)

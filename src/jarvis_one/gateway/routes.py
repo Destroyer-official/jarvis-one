@@ -13,7 +13,7 @@ from typing import Any, Optional
 import numpy as np
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from jarvis_one.gateway.state import (
     bearer_token,
@@ -1499,6 +1499,49 @@ async def forge_sync_config(req: ApprovalRequest):
 async def forge_create_tests(req: ForgeNameRequest):
     """Generate + run a smoke test for an existing plugin (approval; rolled back on failure)."""
     return await (await _forge_tool("forge.create_tests")).handler(name=req.name, approved=req.approved)
+
+
+# ── WhatsApp bridge (Baileys POSTs inbound messages here) ───────────────────
+#
+# The Node bridge POSTs {from, chatId, text, messageId} (plus optional
+# forwarded/quoted markers) and expects {reply: string}. Any approved flag in
+# the payload is deliberately not modelled here: approval codes consumed
+# inside the whatsapp plugin are the only source of approved=True. The
+# gateway bearer-token gate already covers /api/* when a token is configured,
+# and the plugin additionally refuses fail-closed when no token is set.
+
+class WhatsAppInboundRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    sender: str = Field(default="", alias="from")
+    chat_id: str = Field(default="", alias="chatId")
+    text: str = ""
+    message_id: str = Field(default="", alias="messageId")
+    forwarded: bool = False
+    quoted: bool = False
+    is_forwarded: bool = Field(default=False, alias="isForwarded")
+
+
+@router.post("/api/whatsapp/inbound")
+async def whatsapp_inbound(req: WhatsAppInboundRequest):
+    """Handle one inbound WhatsApp message via the whatsapp bridge plugin."""
+    tool = await _get_plugin_tool("whatsapp.inbound")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="WhatsApp bridge plugin not available")
+    result = await tool.handler(
+        sender=req.sender,
+        text=req.text,
+        chat_id=req.chat_id,
+        message_id=req.message_id,
+        forwarded=bool(req.forwarded or req.is_forwarded),
+        quoted=req.quoted,
+    )
+    if isinstance(result, dict):
+        reply = result.get("reply")
+        if not isinstance(reply, str):
+            result = {**result, "reply": "" if reply is None else str(reply)}
+        return result
+    return {"reply": "" if result is None else str(result)}
 
 
 # ── WebSocket ────────────────────────────────────────────────────────────────

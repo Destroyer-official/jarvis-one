@@ -131,3 +131,8 @@ plugins:
     enabled: false
     category: documents
     safety: safe
+  whatsapp_bridge:
+    enabled: true           # deny-all until whatsapp.allow_from is set; token-gated fail-closed
+    category: messaging
+    safety: dangerous
+    require_approval: true
