@@ -63,7 +63,10 @@ const portOk = Number.isInteger(CONTROL_PORT) && CONTROL_PORT >= 1 && CONTROL_PO
 
 const MAX_INBOUND_CHARS = 4096;
 const MAX_SEND_CHUNK = 4000;
-const GATEWAY_TIMEOUT_MS = 5000;
+const GATEWAY_TIMEOUT_MS = (() => {
+  const raw = Number.parseInt(process.env.JARVIS_WHATSAPP_GATEWAY_TIMEOUT_MS || '', 10);
+  return Number.isInteger(raw) && raw > 0 ? raw : 30000;
+})();
 const DEDUP_WINDOW_MS = 10 * 60 * 1000;
 const DEDUP_MAX = 1000;
 const CIRCUIT_MAX_FAILURES = 10;

@@ -138,6 +138,7 @@ local files alone does not invalidate copied credentials.
 | `JARVIS_WHATSAPP_AUTH_DIR` | `<repo>/artifacts/whatsapp/auth` | Baileys `useMultiFileAuthState` dir. **This is the bot account — treat like an SSH key.** |
 | `JARVIS_WHATSAPP_QR_PNG` | `artifacts/whatsapp/qr.png` (next to auth dir) | Where the pairing QR PNG is written. |
 | `JARVIS_WHATSAPP_GATEWAY_URL` | `http://127.0.0.1:8000/api/whatsapp/inbound` | Must be loopback `http/https` or inbound POSTs are refused (§2.2/§2.4). Redirects are never followed. |
+| `JARVIS_WHATSAPP_GATEWAY_TIMEOUT_MS` | `30000` | Timeout in ms for the gateway inbound POST. Chat/model replies can be slow; the old 5000 ms default dropped them. |
 | `JARVIS_GATEWAY_TOKEN` | *(unset)* | **Mandatory, ≥ 32 chars.** Unset/short ⇒ bridge refuses every inbound POST (fail-closed, §2.4) while still serving `/status`. Never logged. |
 | `JARVIS_WHATSAPP_ALLOW` | *(empty)* | Comma-separated MSISDNs, digits-only E.164 (no `+`). Exact match only — no wildcards/prefixes. **Empty = drop everything** except explicit self-chat (below). |
 | `JARVIS_WHATSAPP_GROUPS` | off | Set `1` to forward group messages at all. Default: all `@g.us` dropped. Gateway must still never honour approvals in groups. |
