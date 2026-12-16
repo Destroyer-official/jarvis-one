@@ -96,6 +96,7 @@ bot number obtainable in WhatsApp on some phone, personal phone ready.
    `JARVIS_WHATSAPP_QR_PNG`). Treat that PNG like a credential until it is
    scanned or expires — anyone who scans it owns the bot number. Never share
    a photo/screenshot of it. (It is deleted automatically once connected.)
+   For a live auto-refreshing QR window, run `scripts\dev\show-whatsapp-qr.ps1`.
 
 4. On the phone holding the **bot** account: WhatsApp → Settings →
    **Linked devices** → **Link a device** → scan the QR.
@@ -143,7 +144,7 @@ local files alone does not invalidate copied credentials.
 | `JARVIS_WHATSAPP_SELFCHAT` | off | Set `1` to accept owner self-chat (`fromMe` to own number) even with an empty allowlist. See risks above. |
 | `JARVIS_WHATSAPP_DISABLE` | off | Kill switch (§2.6): `1` ⇒ bridge refuses WhatsApp connections entirely and `/send` returns `503 whatsapp_disabled`. `JARVIS_WHATSAPP_ENABLED=false` does the same. Restart to re-enable. |
 | `JARVIS_WHATSAPP_BRIDGE_PORT` | `18082` | Control server port, bound to `127.0.0.1` only. |
-| `JARVIS_WHATSAPP_BRIDGE_TOKEN` | *(unset)* | Optional shared secret for the loopback control API. When set, `GET /status` and `POST /send` require `Authorization: Bearer <token>` (constant-time compare, 401 otherwise). Set the same value as `whatsapp.bridge_token` in the gateway config. |
+| `JARVIS_WHATSAPP_BRIDGE_TOKEN` | *(unset)* | Optional shared secret for the loopback control API. When set, `GET /status` and `POST /send` require `Authorization: Bearer <token>` (constant-time compare, 401 otherwise). Set the same value as the gateway plugin's `whatsapp.bridge_token` (config value or the `JARVIS__WHATSAPP__BRIDGE_TOKEN` env override). |
 
 ## Inbound pre-filter (order matters)
 
@@ -218,9 +219,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev\register-whatsap
 # remove: schtasks.exe /Delete /TN "JARVIS WhatsApp Bridge" /F
 ```
 
-If `JARVIS_WHATSAPP_BRIDGE_TOKEN` is set for the bridge, put the same value in
-`configs/jarvis.yaml` under `whatsapp.bridge_token`; otherwise the gateway
-plugin's `/status` probe and `/send` calls get HTTP 401.
+If `JARVIS_WHATSAPP_BRIDGE_TOKEN` is set for the bridge, the gateway plugin
+must know the same value: set `whatsapp.bridge_token` in
+`configs/jarvis.yaml` or export `JARVIS__WHATSAPP__BRIDGE_TOKEN` in the
+service environment (the gateway runs as LocalSystem, so set it in the
+Machine environment). Otherwise the plugin's `/status` probe and `/send`
+calls get HTTP 401.
 
 ## Reconnect, circuit breaker, shutdown
 

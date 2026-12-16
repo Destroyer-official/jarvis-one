@@ -152,8 +152,8 @@ plugins:
 # JARVIS_WHATSAPP_ALLOW. See integrations/whatsapp-bridge/README.md.
 whatsapp:
   enabled: true
-  allow_from: []            # e.g. ["447911123456"] - owner's personal number
-  self_number: ""           # bot number (digits only); exempts whatsapp.send to self
+  allow_from: ["919064140129"]  # owner's personal number (digits only)
+  self_number: "918016423198"  # dedicated bot number (WhatsApp account linked by the bridge)
   bridge_url: http://127.0.0.1:18082
   bridge_token: ""          # optional; must match JARVIS_WHATSAPP_BRIDGE_TOKEN
   allow_groups: false       # groups never honour approvals

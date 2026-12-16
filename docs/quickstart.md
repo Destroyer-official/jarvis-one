@@ -498,8 +498,9 @@ guide: [`integrations/whatsapp-bridge/README.md`](../integrations/whatsapp-bridg
    relying on the logon task.
 
 6. On the **bot** phone: WhatsApp -> Settings -> Linked devices -> Link a
-   device -> scan `artifacts\whatsapp\qr.png` (treat the PNG as a credential;
-   deleted after pairing). Verify:
+   device -> scan the QR (use `scripts\dev\show-whatsapp-qr.ps1` for an
+   always-on-top auto-refreshing window instead of a stale screenshot;
+   treat the QR as a credential; deleted after pairing). Verify:
    `curl.exe http://127.0.0.1:18082/status`.
 7. From your personal phone DM the bot number:
    `/help`, `/status`, `/schedules`, `/memory <query>`,
