@@ -1,0 +1,3 @@
+{"id": "stt.quick_brown_fox", "audio": "audio/stt_quick_brown_fox.wav", "reference_text": "The quick brown fox jumps over the lazy dog", "reuse_existing": "../../../artifacts/sherpa_proof/sapi_phrase.wav", "max_wer": 0.25, "engines": ["sherpa", "whisper"]}
+{"id": "stt.reminder_time", "audio": "audio/stt_reminder_time.wav", "reference_text": "Please set a reminder for eight thirty in the morning", "max_wer": 0.25, "engines": ["sherpa", "whisper"]}
+{"id": "stt.colleague_name_city", "audio": "audio/stt_colleague_name_city.wav", "reference_text": "My colleague Sarah Mitchell lives in Lisbon", "max_wer": 0.25, "engines": ["sherpa", "whisper"]}

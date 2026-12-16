@@ -77,9 +77,11 @@ With an editable install, the same commands are `jarvis doctor`, `jarvis up`,
 
 ## 5. Enable a capability
 
-Plugins are **disabled by default** unless they are safe and offline (AVIS is
-on). Note the registry discovers every plugin package; each plugin then
-enforces its own `enabled`/approval gates in setup and tool handlers, and a
+Plugins are **disabled by default** unless they are safe and offline (AVIS
+and `memory_rerank` are on — reranking also needs `memory.rerank_enabled:
+true` in `configs/jarvis.yaml`, which ships on). Note the registry discovers
+every plugin package; each plugin then enforces its own
+`enabled`/approval gates in setup and tool handlers, and a
 few (e.g. `system_os` read views, `vad`, `wake_word`) answer some tools
 while disabled — check each plugin's status instead of assuming. Edit [`configs/plugins.yaml`](../configs/plugins.yaml):
 
@@ -99,6 +101,58 @@ kernel; that plugin simply reports why it is unavailable.
 Model weights stay offline-first. Place them under `models/` (for example
 `models/vision/yolov8n.pt`) or point a config `path` at a local directory.
 Nothing is downloaded automatically.
+
+### New local capabilities
+
+Five plugins were added after the Docker images were built. None adds a new
+REST route — call them as tools (`rerank.*`, `vlm.*`, `stt_sherpa.*`,
+`rfdetr.*`, `tts_qwen3.*`) via the registry/MCP. Reranking additionally runs
+automatically inside memory recall (`POST /api/memory/recall`). Enable the
+four off-by-default ones in `configs/plugins.yaml` as above; each loads its
+model lazily and reports `available: false` when its weights/runtime are
+missing.
+
+- **Memory reranking (`memory_rerank`, enabled by default).** Config lives
+  in the `memory:` section of `configs/jarvis.yaml`: `rerank_enabled: true`
+  (shipped on), `rerank_overfetch: 3`, and optional `rerank_top_n`,
+  `rerank_model_path`/`rerank_model`, `rerank_allow_model_download`. The
+  plugin itself also reads a `memory_rerank:` section / `JARVIS_RERANKER_MODEL`.
+  Default local weights: `models/reranker/qwen3-reranker-0.6b` (fallback
+  `models/reranker/bge-reranker-v2-m3`); downloads only if
+  `allow_model_download` is set. If the model is unavailable, recall falls
+  back to dense order (`rerank_applied: false`, score `None` — never faked).
+- **Vision-language (`vision_vlm`, off).** `vlm.describe` / `vlm.ocr` /
+  `vlm.status` over a base64 image, using Qwen3-VL-2B GGUF in
+  `models/vision/qwen3-vl-2b` (`Qwen3VL-2B-Instruct-Q4_K_M.gguf` plus the
+  `mmproj-Qwen3VL-2B-Instruct-F16.gguf` projector). Needs `llama-cpp-python`
+  (`requirements/models.txt`); CPU inference by default.
+- **sherpa-onnx STT (`stt_sherpa`, off).** `stt_sherpa.transcribe` /
+  `stt_sherpa.status`; `sherpa-onnx` ships in `requirements/voice.txt`.
+  Models auto-detect under `models/audio/sherpa/` in the order Moonshine
+  base int8, then Moonshine tiny int8 (override with
+  `JARVIS_SHERPA_MODEL_DIR` or `stt_sherpa.model_dir`). **Parakeet crash
+  note:** the Parakeet-TDT int8 v2/v3 exports abort natively in
+  sherpa-onnx 2.0.4 at load (`vocab_size` missing — process abort), so they
+  are quarantined as `DISABLED-*` dirs and never auto-selected; use
+  Moonshine.
+- **RF-DETR detection (`vision_rfdetr`, off).** `rfdetr.detect` /
+  `rfdetr.status` via ONNX Runtime only (no `rfdetr`/`torch` import at
+  inference). Default weights: `models/vision/rf-detr-nano.onnx` (Nano,
+  384×384) — see
+  `src/jarvis_one/plugins/vision_rfdetr/README.md` to export your own.
+- **Qwen3-TTS (`tts_qwen3`, off).** `tts_qwen3.synthesize` / `.status`.
+  Weights in `models/audio/qwen3-tts` (talker GGUF + `mmproj`). The
+  `llama-server` binary is searched under `D:\llama-server` (`vulkan\`
+  first, then `cpu\`; override with `JARVIS_LLAMA_SERVER_EXE` or
+  `tts_qwen3.llama_server_exe`). Lifecycle is plugin-spawned: `setup` and
+  `tts_qwen3.status` start nothing; the first `synthesize` spawns
+  `llama-server` on `127.0.0.1:18081` (default), waits for `/health`, reuses
+  it for later calls, and `teardown` stops it — no separate service to run.
+
+Containers follow the same rule as before: images built before these plugins
+need a rebuild to include them, and a non-loopback container bind still
+requires `JARVIS_GATEWAY_TOKEN` (see [`docker/README.md`](../docker/README.md) —
+unchanged).
 
 ## 6. Talk to it
 

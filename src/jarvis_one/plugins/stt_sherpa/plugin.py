@@ -6,15 +6,26 @@ the faster-whisper plugin. Models live under ``models/audio/sherpa/`` and
 are auto-detected in priority order: Moonshine base int8, then Moonshine
 tiny int8 (the model actually present and verified here).
 
-Parakeet-TDT int8 note: both the v2 and v3 int8 exports
-(``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v{2,3}-int8``) abort
-natively in sherpa-onnx 2.0.4 — ``InitDecoder: 'vocab_size' does not exist
-in the metadata`` followed by a process abort (exit -1) even on a minimal
-direct ``from_transducer`` load. They are therefore quarantined on disk as
-``DISABLED-...-crashes-sherpa2.0.4`` and are never auto-selected (the scan
-skips ``DISABLED*`` directories); point ``JARVIS_SHERPA_MODEL_DIR`` at one
-explicitly only with a sherpa-onnx version known to load it. The transducer
-code path is retained for that case and for other sherpa transducer models.
+Parakeet-TDT note (proven with sherpa-onnx 2.0.4): the v3 exports
+(``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3`` fp32 and ``...-v3-int8``)
+abort natively when loaded through the *generic* transducer path —
+``InitDecoder: 'vocab_size' does not exist in the metadata`` followed by a
+process abort (exit -1). Neither the fp32 nor the int8 decoder carries
+``vocab_size`` (fp32 decoder metadata is empty; int8 only ``onnx.infer``).
+Patching the int8 decoder's metadata with ``vocab_size=8193`` alone only
+moves the abort to the next missing key (``context_size``), and adding that
+too lets the generic path load but decoding then fails (the NeMo encoder
+expects 128-dim features and the NeMo decoder takes LSTM state inputs the
+generic decoder never supplies). The working path is sherpa-onnx's NeMo
+transducer implementation (``model_type="nemo_transducer"``), which reads
+``vocab_size``/``pred_rnn_layers``/``feat_dim`` from the *encoder* metadata
+(``vocab_size=8192`` + blank = 8193 tokens, TDT detected from the encoder
+``url``) and needs no decoder metadata. Both fp32 and int8 v3 transcribe
+the SAPI proof phrase exactly through that path. The kept on-disk model is
+``parakeet-v3-patched`` (int8 package whose decoder additionally carries
+the ``vocab_size=8193`` patch — harmless under the NeMo path, documented in
+that directory's README); a downloaded ``parakeet-v3-float`` fp32 package is
+likewise auto-detected and routed through the NeMo path.
 
 Model directory resolution (first hit wins):
 
@@ -22,8 +33,8 @@ Model directory resolution (first hit wins):
 2. ``stt_sherpa.model_dir`` / ``stt_sherpa.sherpa_model_dir`` setting
 3. ``voice.sherpa_model_dir`` setting
 4. first complete candidate under ``<repo>/models/audio/sherpa/`` in the
-   priority order Moonshine-base-int8, Moonshine-tiny-int8 (Parakeet-TDT
-   int8 exports are excluded — they abort in sherpa-onnx 2.0.4, see above)
+   priority order Parakeet-v3-patched (int8, proven), Parakeet-v3-float
+   (fp32, proven), Moonshine-base-int8, Moonshine-tiny-int8
 5. first complete model directory found under ``<repo>/models/audio/sherpa/``
    (directories starting with ``DISABLED`` are skipped)
 
@@ -68,12 +79,13 @@ from jarvis_one.platform.plugin import PluginContext, ToolSpec
 
 logger = logging.getLogger("jarvis_one.plugins.stt_sherpa")
 
-# Priority order for auto-detection. Moonshine is the verified-working
-# model with sherpa-onnx 2.0.4. Parakeet-TDT v2/v3 int8 exports are NOT
-# candidates: both abort natively in sherpa-onnx 2.0.4 (decoder missing
-# `vocab_size` metadata; see module docstring) and are quarantined as
-# DISABLED-* directories on disk.
+# Priority order for auto-detection. Parakeet-TDT v3 (patched int8, then
+# fp32) is proven working with sherpa-onnx 2.0.4 *via the NeMo transducer
+# path* (see module docstring); the generic transducer path aborts on it.
+# Moonshine remains the fallback.
 _DEFAULT_MODEL_CANDIDATES = (
+    "parakeet-v3-patched",
+    "parakeet-v3-float",
     "sherpa-onnx-moonshine-base-en-int8",
     "sherpa-onnx-moonshine-tiny-en-int8",
 )
@@ -150,6 +162,29 @@ def _detect_model(directory: Path) -> dict[str, Any]:
         missing = [k for k, v in transducer.items() if v is None] or [k for k, v in moonshine.items() if v is None]
         info["missing"] = sorted(set(info["missing"] + missing))
     return info
+
+
+def _is_nemo_transducer_model(model_dir: Path, encoder_path: str) -> bool:
+    """True if a transducer model must load via sherpa's NeMo path.
+
+    Parakeet-TDT (fp32 and int8) carries its ``vocab_size`` etc. in the
+    *encoder* metadata (``model_type=EncDecRNNTBPEModel``, a ``parakeet-tdt``
+    url) and its decoder takes LSTM-state inputs; the generic transducer
+    path aborts on its missing decoder metadata. The directory-name check
+    runs first so the common case never pays for an ONNX metadata read.
+    """
+    if "parakeet" in model_dir.name.lower():
+        return True
+    try:
+        import onnx
+
+        model = onnx.load(str(encoder_path), load_external_data=False)
+        meta = {kv.key: kv.value for kv in model.metadata_props}
+    except Exception:  # noqa: BLE001 - metadata is a routing hint only
+        return False
+    if str(meta.get("model_type", "")).startswith("EncDecRNNT"):
+        return True
+    return "parakeet-tdt" in str(meta.get("url", "")).lower()
 
 
 def _resample_to_16k(samples: np.ndarray, sample_rate: int) -> np.ndarray:
@@ -352,12 +387,16 @@ class SherpaSTTPlugin(STTProvider):
                     decoding_method="greedy_search",
                     provider="cpu",
                 )
-                bpe_vocab = self.model_dir / "bpe.vocab"
-                if bpe_vocab.is_file():
-                    # Parakeet v3 ships a sentencepiece vocab; some sherpa
-                    # versions need it declared for BPE modeling units.
-                    kwargs["modeling_unit"] = "bpe"
-                    kwargs["bpe_vocab"] = str(bpe_vocab)
+                if _is_nemo_transducer_model(self.model_dir, paths["encoder"]):
+                    # Parakeet-TDT: NeMo path reads vocab_size/feat_dim from
+                    # the encoder metadata; the generic path aborts on the
+                    # decoder's missing metadata (see module docstring).
+                    kwargs["model_type"] = "nemo_transducer"
+                else:
+                    bpe_vocab = self.model_dir / "bpe.vocab"
+                    if bpe_vocab.is_file():
+                        kwargs["modeling_unit"] = "bpe"
+                        kwargs["bpe_vocab"] = str(bpe_vocab)
                 try:
                     recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(**kwargs)
                 except TypeError:

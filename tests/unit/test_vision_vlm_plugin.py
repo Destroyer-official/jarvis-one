@@ -20,6 +20,7 @@ from jarvis_one.platform.events import EventBus
 from jarvis_one.platform.plugin import PluginContext
 from jarvis_one.platform.registry import PluginRegistry
 from jarvis_one.plugins.vision_vlm.plugin import (
+    AUTO_GPU_LAYERS,
     DEFAULT_MODEL_DIR,
     MMPROJ_FILENAME,
     MODEL_FILENAME,
@@ -27,6 +28,7 @@ from jarvis_one.plugins.vision_vlm.plugin import (
     VLMVisionPlugin,
     decode_image_bytes,
     extract_chat_content,
+    parse_n_gpu_layers,
 )
 
 
@@ -83,6 +85,21 @@ class FakeLlama:
 class FakeHandler:
     def __init__(self, clip_model_path):
         self.clip_model_path = clip_model_path
+
+
+class FlakyGpuLlama(FakeLlama):
+    """Fails any GPU-offload load, succeeds on CPU — exercises auto fallback."""
+
+    attempts: list = []
+
+    def __init__(self, model_path=None, chat_handler=None, n_ctx=None, n_gpu_layers=None, verbose=None, **kwargs):
+        type(self).attempts.append(n_gpu_layers)
+        if (n_gpu_layers or 0) > 0:
+            raise RuntimeError("fake vulkan device lost")
+        super().__init__(
+            model_path=model_path, chat_handler=chat_handler, n_ctx=n_ctx,
+            n_gpu_layers=n_gpu_layers, verbose=verbose, **kwargs,
+        )
 
 
 def make_context(**settings) -> PluginContext:
@@ -240,6 +257,90 @@ def test_ocr_with_fake_loader(tmp_path):
     assert result["available"] is True
     assert "Extract all visible text" in result["text"]
     assert result["ocr_text"] == result["text"]
+
+
+# ── n_gpu_layers: parse / auto probe / CPU fallback (fake loaders) ───────────
+
+def test_parse_n_gpu_layers_variants():
+    assert parse_n_gpu_layers(0) == 0
+    assert parse_n_gpu_layers(99) == 99
+    assert parse_n_gpu_layers("42") == 42
+    assert parse_n_gpu_layers("auto") == "auto"
+    assert parse_n_gpu_layers(" AUTO ") == "auto"
+    assert parse_n_gpu_layers(-1) == "auto"
+    for bad in ("fast", -2, True, None, 1.5):
+        with pytest.raises(ValueError):
+            parse_n_gpu_layers(bad)
+
+
+def _gpu_test_plugin(tmp_path, loader, *, n_gpu_layers, gpu_probe):
+    (tmp_path / MODEL_FILENAME).write_bytes(b"GGUF-fake-model")
+    (tmp_path / MMPROJ_FILENAME).write_bytes(b"GGUF-fake-mmproj")
+    return VLMVisionPlugin(
+        loader=loader,
+        handler_factory=lambda clip_model_path: FakeHandler(clip_model_path),
+        model_dir=str(tmp_path),
+        n_gpu_layers=n_gpu_layers,
+        gpu_probe=gpu_probe,
+    )
+
+
+def test_auto_gpu_layers_falls_back_to_cpu_on_gpu_load_failure(tmp_path):
+    FakeLlama.instances.clear()
+    FlakyGpuLlama.attempts.clear()
+    plugin = _gpu_test_plugin(tmp_path, FlakyGpuLlama, n_gpu_layers="auto", gpu_probe=lambda: True)
+    result = asyncio.run(plugin._tool_describe(make_test_image_b64()))
+    assert result["available"] is True
+    assert FlakyGpuLlama.attempts == [AUTO_GPU_LAYERS, 0]  # GPU tried, then CPU
+    assert result["n_gpu_layers"] == 0
+    assert "fell back to CPU" in result["gpu_fallback_reason"]
+    assert "fake vulkan device lost" in result["gpu_fallback_reason"]
+    status = asyncio.run(plugin._tool_status())
+    assert status["gpu_layers_mode"] == "auto"
+    assert status["active_n_gpu_layers"] == 0
+    assert status["gpu_offload_supported"] is True
+
+
+def test_auto_gpu_layers_probe_false_loads_cpu_once(tmp_path):
+    FakeLlama.instances.clear()
+    plugin = _gpu_test_plugin(tmp_path, FakeLlama, n_gpu_layers=-1, gpu_probe=lambda: False)
+    result = asyncio.run(plugin._tool_describe(make_test_image_b64()))
+    assert result["available"] is True
+    assert [i.n_gpu_layers for i in FakeLlama.instances] == [0]
+    assert result["n_gpu_layers"] == 0
+    assert result["gpu_fallback_reason"] is None
+
+
+def test_auto_gpu_layers_success_keeps_offload(tmp_path):
+    FakeLlama.instances.clear()
+    plugin = _gpu_test_plugin(tmp_path, FakeLlama, n_gpu_layers="auto", gpu_probe=lambda: True)
+    result = asyncio.run(plugin._tool_describe(make_test_image_b64()))
+    assert result["available"] is True
+    assert [i.n_gpu_layers for i in FakeLlama.instances] == [AUTO_GPU_LAYERS]
+    assert result["n_gpu_layers"] == AUTO_GPU_LAYERS
+    assert result["gpu_fallback_reason"] is None
+
+
+def test_explicit_gpu_layers_failure_does_not_fall_back(tmp_path):
+    FakeLlama.instances.clear()
+    FlakyGpuLlama.attempts.clear()
+    plugin = _gpu_test_plugin(tmp_path, FlakyGpuLlama, n_gpu_layers=99, gpu_probe=lambda: True)
+    result = asyncio.run(plugin._tool_describe(make_test_image_b64()))
+    assert result["available"] is False
+    assert FlakyGpuLlama.attempts == [99]  # explicit setting honoured: no silent CPU retry
+    assert "model load failed" in result["reason"]
+
+
+def test_setup_auto_n_gpu_layers_and_invalid_value_keeps_prior(tmp_path):
+    plugin = VLMVisionPlugin(loader=FakeLlama, model_dir=str(tmp_path))
+    asyncio.run(plugin.setup(make_context(vision_vlm={"n_gpu_layers": "auto"})))
+    assert plugin.n_gpu_layers == "auto"
+    assert plugin.model is None  # still lazy
+    status = asyncio.run(plugin._tool_status())
+    assert status["n_gpu_layers"] == "auto"
+    assert status["gpu_layers_mode"] == "auto"
+    asyncio.run(plugin.setup(make_context(vision_vlm={"n_gpu_layers": "fast"})))
+    assert plugin.n_gpu_layers == "auto"  # invalid config logged, prior value kept
 
 
 def test_describe_when_model_missing_never_loads(tmp_path):

@@ -858,3 +858,55 @@ build cache in the WSL VHDX). The WSL distro was deleted by owner decision
 after compaction (57 GB free on C: afterwards); recreating it restores the
 Docker path from `docker/README.md`. JARVIS native (Windows Service, venv,
 models on D:) never depended on it.
+
+## 19. Post-1.0 follow-up 11 — wave 3: remaining research built, honestly bounded
+
+Built by 10 parallel agents + foreground integration, each with real proofs:
+
+- **Parakeet STT solved**: the int8 v2/v3 "crash" was the generic
+  transducer path; `model_type="nemo_transducer"` loads and transcribes
+  correctly (word-perfect on SAPI speech). Plugin now prefers
+  `parakeet-v3-patched` → float → Moonshine. Moonshine remains fallback.
+- **OmniParser grounding**: detector real (official weights, hash-verified;
+  Search button 0.939 on generated GUI, 15 elements). Florence captioner is
+  incompatible with transformers 5.27 (three proven routes) — weights
+  deleted, plugin returns honest boxes-only with `best_match: null`.
+- **PaddleOCR-VL proven working** natively on Windows (isolated
+  `artifacts\paddle-env`, main venv untouched via `python -S`): real
+  document→Markdown+table extraction (~2–3 min/page CPU). Plugin
+  `document_paddleocr` wraps it via subprocess worker.
+- **MCP Apps built**: `ui://jarvis/dashboard` live-rendered resource +
+  `mcp.dashboard` tool with `_meta.ui`; proven over stdio (counts change
+  per read). 2025-11-25 sieve drops the extensions capability (documented).
+- **VLM Vulkan verified, CPU default kept**: offload engages (29/29
+  layers, mtmd on Vulkan0) but end-to-end speedup reversed in the
+  uncontended pair (GPU 66s vs CPU 48s) and one run natively aborted
+  under RAM pressure — uncatchable — so `auto` is opt-in, default CPU.
+  OCR budget tightened to 128 after a proven repetition loop.
+- **Eval harness extended**: STT suite (sherpa + whisper, WER 0.000 on
+  all fixtures) and rerank suite (hybrid corrects a BM25-baseline miss);
+  full eval 19/19.
+- **Research-wave acceptance**: one gated script proving 8 live steps
+  (GGUF/Ollama structured, reranked recall, RF-DETR, VLM describe,
+  sherpa transcribe, Qwen3-TTS synth, MCP sampling) — all PASS.
+- **Gateway TrustedHost + docs gating**: DNS-rebinding guard (400 on
+  foreign Host, loopback/testserver/allowlist pass), `/docs`+`/openapi.json`
+  behind the token when configured; full behavior matrix test-pinned.
+- **Coverage round 3**: events semantics characterized (no bug),
+  wake-word sync-callback crash + stop/restart thread-orphan bugs fixed,
+  main-log rotation tests.
+- **BGE-M3 rejected on evidence** (tie accuracy, 3.5× slower, 4.2× size);
+  download deleted, incumbent nomic-bert kept.
+
+### Verification (§19)
+
+| Check | Result |
+|---|---|
+| Unit suite | **927 passed**, 1 skipped (TTS real smoke opt-in; verified separately) |
+| Integration suite | **88 passed** |
+| Real-model proofs | Parakeet transcribe, OmniParser ground, PaddleOCR parse, VLM describe (CPU+Vulkan), MCP Apps round-trip, eval 19/19 — all executed live |
+| Coverage | last clean unit-suite measurement **65.8% modern / 27.7% overall** (§18); fresh full runs crash natively in torch embedder load under coverage tracing on this host (pre-existing flake, also seen uncoverage-traced) — not re-measured this round, stated honestly |
+
+Wave-1 VLM agent's own report was superseded by foreground verification
+(describe pixel-accurate) plus the wave-3 Vulkan agent's work on the same
+plugin; no capability is claimed beyond what was executed.

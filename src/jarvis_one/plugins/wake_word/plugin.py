@@ -12,6 +12,7 @@ otherwise the plugin reports itself as unavailable instead of crashing.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import threading
 import time
@@ -46,6 +47,7 @@ class WakeWordPlugin(WakeWordProvider):
         self.sample_rate = SAMPLE_RATE
         self.chunk_size = 1280  # 80ms at 16kHz
         self._listening = False
+        self._run_token: Optional[object] = None
         self._thread: Optional[threading.Thread] = None
         self._on_wake_word: Optional[callable] = None
         self._ctx: Optional[Any] = None
@@ -156,23 +158,68 @@ class WakeWordPlugin(WakeWordProvider):
         self._on_wake_word = on_wake_word
         self._listening = True
         self._loop = asyncio.get_running_loop()
-        self._thread = threading.Thread(target=self._listen_loop, daemon=True)
+        # Each run gets its own token: a previous loop thread that is still
+        # blocked in stream.read() when stop()/start() happens sees the
+        # token change and exits instead of joining the new run's loop.
+        self._run_token = object()
+        self._thread = threading.Thread(
+            target=self._listen_loop, args=(self._run_token,), daemon=True
+        )
         self._thread.start()
         logger.info("Wake word detection started: %s", self.wake_words)
 
     async def stop(self) -> None:
         self._listening = False
+        self._run_token = None
         if self._thread:
-            self._thread.join(timeout=2.0)
-            self._thread = None
+            thread = self._thread
+            thread.join(timeout=2.0)
+            if not thread.is_alive():
+                self._thread = None
+            # Otherwise keep the reference: the thread is still blocked
+            # (e.g. in stream.read) and a later stop() must be able to
+            # re-join it rather than orphaning it.
         logger.info("Wake word detection stopped")
 
     # ── listen loop ────────────────────────────────────────────────────
 
-    def _listen_loop(self) -> None:
+    def _dispatch_wake_word(self, name: str) -> None:
+        """Invoke the wake callback from the listen thread.
+
+        Supports both sync callbacks (e.g. the no-op passed by
+        ``_tool_start``) and async callbacks (scheduled on the event loop
+        captured by ``start``). A failing callback is logged and isolated
+        so it cannot abort processing of the remaining predictions.
+        """
+        callback = self._on_wake_word
+        if callback is None:
+            return
+        try:
+            result = callback(name)
+        except Exception:  # noqa: BLE001
+            logger.exception("Wake word callback failed for %s", name)
+            return
+        if not inspect.isawaitable(result):
+            return
+        if self._loop is not None and self._loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(result, self._loop)
+                return
+            except Exception:  # noqa: BLE001
+                logger.exception("Wake word callback scheduling failed for %s", name)
+        # Loop gone/unrunnable: close the coroutine so it is not leaked
+        # as a "coroutine was never awaited" warning.
+        close = getattr(result, "close", None)
+        if callable(close):
+            close()
+
+    def _listen_loop(self, run_token: Optional[object] = None) -> None:
+        if run_token is None:
+            run_token = self._run_token
         if sd is None:
             logger.error("sounddevice is not installed; wake word listener cannot start")
-            self._listening = False
+            if self._run_token is run_token:
+                self._listening = False
             return
         try:
             with sd.InputStream(
@@ -181,7 +228,7 @@ class WakeWordPlugin(WakeWordProvider):
                 dtype="float32",
                 blocksize=self.chunk_size,
             ) as stream:
-                while self._listening:
+                while self._listening and self._run_token is run_token:
                     samples, _ = stream.read(self.chunk_size)
                     samples = (samples.flatten() * 32767).astype(np.int16)
                     if self.model is None:
@@ -192,15 +239,13 @@ class WakeWordPlugin(WakeWordProvider):
                         for name, score in predictions.items():
                             if score > self.sensitivity and name in self.wake_words:
                                 logger.info("Wake word detected: %s (score=%.2f)", name, score)
-                                if self._on_wake_word and self._loop:
-                                    asyncio.run_coroutine_threadsafe(
-                                        self._on_wake_word(name), self._loop
-                                    )
+                                self._dispatch_wake_word(name)
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("Wake word predict error: %s", exc)
         except Exception as exc:  # noqa: BLE001
             logger.error("Wake word listen loop failed: %s", exc)
-            self._listening = False
+            if self._run_token is run_token:
+                self._listening = False
 
     # ── Tool handlers ──────────────────────────────────────────────────
 

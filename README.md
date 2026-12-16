@@ -33,12 +33,12 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 
 | Area | What works | Default |
 |---|---|---|
-| Kernel | Plugin discovery, lazy per-tool setup, events, safety levels | on |
-| Gateway | FastAPI REST + WebSocket + SSE, built-in console at `/`, OpenAPI docs | on |
-| Memory | Five-tier memory, 2,035 migrated turns, backup/restore | on |
+| Kernel | Plugin discovery (22 plugins), lazy per-tool setup, events, safety levels | on |
+| Gateway | FastAPI REST + WebSocket + SSE, built-in console at `/`, OpenAPI docs (114 routes) | on |
+| Memory | Five-tier memory, 2,035 migrated turns, backup/restore; cross-encoder reranking (BM25+RRF fusion, then Qwen3-Reranker-0.6B) | on (rerank on; lazy, local weights) |
 | Chat | Kernel router over local Ollama / legacy HF backends; streaming | on (needs a backend) |
-| Voice | Whisper STT, Kokoro TTS, Spark-TTS adapter, wake word, VAD | off |
-| Vision | YOLO detection, screenshot capture, image description | off |
+| Voice | Whisper STT, sherpa-onnx STT, Kokoro TTS, Spark-TTS adapter, Qwen3-TTS (llama-server), wake word, VAD | off |
+| Vision | YOLO and RF-DETR (ONNX) detection, screenshot capture, image description incl. Qwen3-VL describe/OCR | off |
 | Research | AVIS verification, local paper index, deep web research | AVIS on; deep off |
 | Security | Burp MCP client, scope allowlist, approval, audit | off |
 | Models | Selectable Ollama / kernel / legacy HF / local GGUF backends | off |
@@ -52,6 +52,12 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 Every optional capability reports `available: false` with a concrete reason
 when its dependency, model or service is missing. Nothing is downloaded
 implicitly.
+
+The five newest plugins (`memory_rerank` — the only one enabled by default;
+`vision_vlm`, `stt_sherpa`, `vision_rfdetr`, `tts_qwen3` — off) are exposed
+as plugin tools (`rerank.*`, `vlm.*`, `stt_sherpa.*`, `rfdetr.*`,
+`tts_qwen3.*`) via the registry/MCP; reranking also runs inside memory
+recall. They add no new gateway REST routes (smoke still reports 114).
 
 ---
 
@@ -93,8 +99,10 @@ src/jarvis_one/
   memory/       memory tiers
   platform/     plugin SDK, settings, events, voice, vision,
                 chat backends, MCP client, audit, redaction, backup
-  plugins/      tts_kokoro, tts_spark, stt_whisper, wake_word, vad,
-                vision_yolo, research_avis, research_papers, research_deep,
+  plugins/      tts_kokoro, tts_spark, tts_qwen3, stt_whisper, stt_sherpa,
+                wake_word, vad, memory_rerank,
+                vision_yolo, vision_vlm, vision_rfdetr,
+                research_avis, research_papers, research_deep,
                 security_burp, model_backends, automation_desktop,
                 system_os, system_scheduler, system_monitor, system_watcher,
                 plugin_forge

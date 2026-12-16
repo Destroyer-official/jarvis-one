@@ -110,6 +110,38 @@ package and by real `ClientSession` round-trips):
   error *without executing the tool*, and leaves synchronous execution
   (no task metadata) unchanged.
 
+* MCP Apps (SEP-1865 / SEP-2133 extension `io.modelcontextprotocol/ui`):
+  supported by SDK 2.3.0 — verified symbol-by-symbol against the
+  installed package and by real `ClientSession` round-trips (full
+  evidence in `mcp_apps_capability()`). `mcp.server.apps` ships
+  `EXTENSION_ID`/`APP_MIME_TYPE` (`text/html;profile=mcp-app`),
+  an `Apps` extension whose `tool()` decorator stamps
+  `_meta.ui.resourceUri` and whose `add_html_resource()`/
+  `add_resource()` require `ui://` URIs served with exactly that
+  MIME type, plus `client_supports_apps()` (client advertises the
+  extension with that MIME type in `mimeTypes`). The low-level
+  `Server` used here registers core `resources/list`,
+  `resources/templates/list` and `resources/read` handlers and a
+  `ResourcesCapability`, and `types.Tool._meta` / `types.Resource`
+  / `types.TextResourceContents` carry the UI meta/MIME type on
+  the wire at 2025-11-25. This server therefore serves one real UI
+  resource, `ui://jarvis/dashboard` (see `dashboard_html()`),
+  rendered at *read* time from live registry state, and advertises
+  the paired `mcp.dashboard` tool with
+  `_meta.ui.resourceUri` pointing at it (the tool also returns the
+  same live counts as structured text for clients with no UI
+  renderer — SEP-2133 graceful degradation). Nuance, verified by
+  execution: the per-version sieve at 2025-11-25 drops
+  `ServerCapabilities.extensions` (the v2025 capabilities model
+  has no `extensions` field; v2026 does), so the extension id is
+  not visible in the 2025-11-25 `initialize` result, while
+  `resources/list`, `resources/read` and `tools/list` `_meta.ui`
+  round-trip unchanged; at 2026-07-28
+  `capabilities.extensions["io.modelcontextprotocol/ui"]` is
+  retained. `Apps.add_html_resource()` is not used because it
+  captures static HTML at registration, which would freeze the
+  counts at server-build time.
+
 The legacy `tools/mcp_tool_server.py` used the pre-2.0 decorator API and
 is superseded by this module.
 """
@@ -118,12 +150,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import html
 import inspect
 import json
 import logging
 import os
 import sys
 import warnings
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 logger = logging.getLogger("jarvis_one.platform.mcp_server")
@@ -135,8 +169,18 @@ _TRUE = {"1", "true", "yes", "on"}
 # not plugin ToolSpecs, so build_tool_definitions stays registry-pure).
 SAMPLING_LOCAL_TOOL = "mcp.sampling.complete"
 SAMPLING_CLIENT_TOOL = "mcp.sampling.ask_client"
+DASHBOARD_TOOL = "mcp.dashboard"
 
 MCP_TASKS_UNSUPPORTED_DECISION = "mcp_tasks_unsupported"
+
+# MCP Apps (SEP-1865 / SEP-2133): wire constants mirroring
+# `mcp.server.apps.EXTENSION_ID` / `APP_MIME_TYPE` in SDK 2.3.0
+# (asserted equal against the installed SDK in the integration
+# tests; `mcp_apps_capability()` re-checks them at runtime).
+MCP_APPS_EXTENSION_ID = "io.modelcontextprotocol/ui"
+MCP_APP_MIME_TYPE = "text/html;profile=mcp-app"
+DASHBOARD_RESOURCE_URI = "ui://jarvis/dashboard"
+DASHBOARD_RESOURCE_NAME = "jarvis-dashboard"
 
 
 def mcp_tasks_capability() -> dict[str, Any]:
@@ -202,6 +246,132 @@ def mcp_tasks_capability() -> dict[str, Any]:
             "registered.",
         ],
     }
+
+
+def mcp_apps_capability() -> dict[str, Any]:
+    """Documented MCP Apps capability response for this server.
+
+    Unlike MCP Tasks, MCP Apps *is* supported by SDK 2.3.0 (see the
+    module docstring) — this report records the inspected symbols
+    behind that conclusion, what this server advertises/serves, and
+    the one per-version advertisement gap (the 2025-11-25 sieve
+    drops `ServerCapabilities.extensions`). The served dashboard
+    resource is generated at read time (`dashboard_html`), never
+    from static captured HTML.
+    """
+    try:
+        from importlib.metadata import version as _pkg_version
+
+        sdk_version = _pkg_version("mcp")
+    except Exception:  # noqa: BLE001 - report stays useful without metadata
+        sdk_version = "unknown"
+    sdk_constants_match: Optional[bool] = None
+    try:
+        from mcp.server.apps import APP_MIME_TYPE as _sdk_mime_type
+        from mcp.server.apps import EXTENSION_ID as _sdk_extension_id
+
+        sdk_constants_match = (
+            _sdk_mime_type == MCP_APP_MIME_TYPE and _sdk_extension_id == MCP_APPS_EXTENSION_ID
+        )
+    except Exception:  # noqa: BLE001 - SDK absent: constants are still the SEP wire values
+        sdk_constants_match = None
+    return {
+        "supported": True,
+        "protocol": "2025-11-25 core resources + SEP-2133 extension io.modelcontextprotocol/ui (MCP Apps, SEP-1865)",
+        "sdk_version": sdk_version,
+        "sdk_constants_match": sdk_constants_match,
+        "extension_id": MCP_APPS_EXTENSION_ID,
+        "mime_type": MCP_APP_MIME_TYPE,
+        "resource_uri": DASHBOARD_RESOURCE_URI,
+        "tool": DASHBOARD_TOOL,
+        "advertised": {
+            "server_capabilities_resources": (
+                "present (subscribe=False, list_changed=False): set by "
+                "Server.get_capabilities() because a resources/list "
+                "handler is registered and no resources/subscribe handler is"
+            ),
+            "server_capabilities_extensions_ui": (
+                "Server.extensions['io.modelcontextprotocol/ui'] = {} "
+                "(mirrors MCPServer(extensions=[Apps()]) settings()); "
+                "retained at 2026-07-28, dropped by the per-version "
+                "sieve at 2025-11-25 (v2025 ServerCapabilities has no "
+                "extensions field)"
+            ),
+            "tool_meta_ui": {"resourceUri": DASHBOARD_RESOURCE_URI, "visibility": ["model", "app"]},
+            "resource_meta_ui": {
+                "csp": {"connectDomains": [], "resourceDomains": []},
+                "prefersBorder": True,
+            },
+        },
+        "on_read_resource": (
+            "ui://jarvis/dashboard is rendered at read time from live "
+            "registry state (dashboard_html); any other URI raises "
+            "MCPError INVALID_PARAMS (-32602)"
+        ),
+        "evidence": [
+            "mcp.server.apps (SDK 2.3.0): EXTENSION_ID='io.modelcontextprotocol/ui', "
+            "APP_MIME_TYPE='text/html;profile=mcp-app'; Apps.tool() stamps "
+            "_meta.ui.resourceUri (+visibility when given) on the tool; "
+            "Apps.add_html_resource()/add_resource() require the ui:// scheme and "
+            "exactly that MIME type; Apps.tools() raises if a bound resource_uri "
+            "has no registered resource; client_supports_apps(ctx) is True only "
+            "when the client advertised extensions[EXTENSION_ID] with that MIME "
+            "type in its 'mimeTypes' settings.",
+            "mcp.server.lowlevel.Server.__init__ accepts on_list_resources, "
+            "on_list_resource_templates and on_read_resource and registers them "
+            "as resources/list, resources/templates/list and resources/read; "
+            "Server.get_capabilities() sets ServerCapabilities.resources iff a "
+            "resources/list handler exists (subscribe iff resources/subscribe "
+            "exists, listChanged from notification options).",
+            "mcp.types provides Resource{uri, mimeType, _meta}, "
+            "TextResourceContents{uri, mimeType, text, _meta}, "
+            "ResourceTemplate{uriTemplate, mimeType, _meta} and "
+            "Tool{_meta: dict} (field 'meta', alias '_meta'), so a tool can "
+            "declare _meta.ui.resourceUri and a resource _meta.ui.csp etc. "
+            "with no extra SDK surface.",
+            "Per-version sieve verified by execution with "
+            "mcp_types.methods.serialize_server_result: at 2025-11-25, "
+            "tools/list keeps Tool._meta={'ui': {'resourceUri': ...}}, "
+            "resources/list keeps mimeType='text/html;profile=mcp-app' and "
+            "_meta.ui.csp, and resources/read keeps the TextResourceContents; "
+            "the same sieve drops ServerCapabilities.extensions at "
+            "2025-11-25 (mcp_types._v2025_11_25.ServerCapabilities has no "
+            "extensions field) and retains it at 2026-07-28 "
+            "(mcp_types._v2026_07_28.ServerCapabilities does).",
+            "ClientSession (SDK 2.3.0) exposes list_resources(), "
+            "list_resource_templates() and read_resource(uri); passing "
+            "ClientSession(extensions={'io.modelcontextprotocol/ui': "
+            "{'mimeTypes': ['text/html;profile=mcp-app']}}) advertises an "
+            "Apps-capable client in ClientCapabilities.extensions (the exact "
+            "shape client_supports_apps() checks server-side).",
+            "Apps.add_html_resource() captures a static HTML string at "
+            "registration time, which would freeze dashboard counts at "
+            "server-build time; this server therefore uses the low-level "
+            "handlers and renders dashboard_html(registry) per read — same "
+            "wire format (ui:// URI, APP_MIME_TYPE, _meta.ui), live counts.",
+        ],
+        "gaps": [
+            "No in-iframe two-way app bridge: the dashboard page is a "
+            "self-contained, script-free, read-only snapshot rendered "
+            "server-side at read time. The ext-apps postMessage tool-call "
+            "bridge lives in the host/JS app SDK, not in the SDK 2.3.0 "
+            "Python server surface; the paired mcp.dashboard tool stays "
+            "callable via tools/call for clients without a UI renderer.",
+            "resources/subscribe is not registered (subscribe=False) and "
+            "no ResourceTemplates are served (resources/templates/list "
+            "returns an empty list).",
+        ],
+    }
+
+
+def _refresh_discovery(registry: Any) -> None:
+    """Best-effort plugin rediscovery (same guard tools/list uses)."""
+    refresh = getattr(registry, "refresh_discovery", None)
+    if callable(refresh):
+        try:
+            refresh()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("MCP rediscovery failed: %s", exc)
 
 
 def _backend_attempt_schema() -> dict[str, Any]:
@@ -283,6 +453,150 @@ def sampling_ask_client_output_schema() -> dict[str, Any]:
         "required": ["tool", "safety", "sampled"],
         "additionalProperties": False,
     }
+
+
+def dashboard_tool_meta() -> dict[str, Any]:
+    """`_meta` stamped on the dashboard tool (mirrors `Apps.tool()`).
+
+    `mcp.server.apps.Apps.tool(resource_uri=..., visibility=...)`
+    stamps exactly `{"ui": {"resourceUri": ..., "visibility": [...]}}`;
+    the low-level handler stamps the same shape via `types.Tool.meta`.
+    """
+    return {"ui": {"resourceUri": DASHBOARD_RESOURCE_URI, "visibility": ["model", "app"]}}
+
+
+def dashboard_resource_meta() -> dict[str, Any]:
+    """`_meta` stamped on the `ui://` resource (mirrors `add_html_resource`).
+
+    The page is fully self-contained (inline CSS, no scripts, no
+    external fetches), so the CSP requested from the host allows no
+    connect/resource domains.
+    """
+    return {"ui": {"csp": {"connectDomains": [], "resourceDomains": []}, "prefersBorder": True}}
+
+
+def dashboard_output_schema() -> dict[str, Any]:
+    """Strict output schema for `mcp.dashboard`.
+
+    Covers exactly the keys `dashboard_status` emits (including the
+    task-refusal envelope shape is *not* used here: task-mode calls
+    are refused before dispatch with `is_error`, which the SDK
+    client does not schema-validate).
+    """
+    return {
+        "type": "object",
+        "title": f"{DASHBOARD_TOOL} result",
+        "properties": {
+            "tool": {"type": "string", "const": DASHBOARD_TOOL},
+            "safety": {"type": "string", "enum": ["safe"]},
+            "source": {"type": "string", "const": "live-registry"},
+            "resource_uri": {"type": "string", "const": DASHBOARD_RESOURCE_URI},
+            "plugin_count": {"type": "integer"},
+            "plugin_tool_count": {"type": "integer"},
+            "builtin_tool_count": {"type": "integer"},
+            "tool_count": {"type": "integer"},
+            "plugins": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "tool_count": {"type": "integer"},
+                    },
+                    "required": ["name", "tool_count"],
+                    "additionalProperties": False,
+                },
+            },
+            "generated_at": {"type": "string"},
+        },
+        "required": ["tool", "safety", "source", "resource_uri"],
+        "additionalProperties": False,
+    }
+
+
+def dashboard_status(registry: Any) -> dict[str, Any]:
+    """Live registry counts for the dashboard, computed per call.
+
+    Reads `registry.plugins` and each plugin's declared `tools()` at
+    call time (the same no-setup enumeration `build_tool_definitions`
+    uses), so counts reflect the registry as it is when the tool is
+    called / the resource is read — never values captured when the
+    server was built. Plugins whose `tools()` raises are skipped,
+    mirroring `build_tool_definitions`.
+    """
+    try:
+        plugins_map: dict[Any, Any] = dict(getattr(registry, "plugins", {}) or {})
+    except Exception:  # noqa: BLE001 - a hostile registry still yields a page
+        plugins_map = {}
+    rows: list[dict[str, Any]] = []
+    spec_names: set[str] = set()
+    plugin_tool_count = 0
+    for plugin_name in sorted(plugins_map, key=str):
+        plugin = plugins_map[plugin_name]
+        try:
+            specs = list(plugin.tools())
+        except Exception as exc:  # noqa: BLE001 - mirror build_tool_definitions
+            logger.debug("MCP dashboard: could not list tools for %s: %s", plugin_name, exc)
+            continue
+        for spec in specs:
+            name = spec.get("name") if isinstance(spec, dict) else getattr(spec, "name", None)
+            if name:
+                spec_names.add(str(name))
+        plugin_tool_count += len(specs)
+        rows.append({"name": str(plugin_name), "tool_count": len(specs)})
+    builtin = [d for d in _builtin_tool_definitions() if d["name"] not in spec_names]
+    return {
+        "tool": DASHBOARD_TOOL,
+        "safety": "safe",
+        "source": "live-registry",
+        "resource_uri": DASHBOARD_RESOURCE_URI,
+        "plugin_count": len(rows),
+        "plugin_tool_count": plugin_tool_count,
+        "builtin_tool_count": len(builtin),
+        "tool_count": plugin_tool_count + len(builtin),
+        "plugins": rows,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def dashboard_html(registry: Any) -> str:
+    """Self-contained HTML snapshot of `dashboard_status(registry)`.
+
+    Generated fresh on every `resources/read` of
+    `ui://jarvis/dashboard`: no external resources, no scripts — the
+    host renders it in a sandboxed iframe under the resource's
+    `_meta.ui.csp` (no connect/resource domains). Counts are exposed
+    both as visible list items and as `data-field` spans so clients
+    (and tests) can read them without parsing prose.
+    """
+    status = dashboard_status(registry)
+    rows = "\n".join(
+        f"<tr><td>{html.escape(str(row['name']))}</td><td>{int(row['tool_count'])}</td></tr>"
+        for row in status["plugins"]
+    )
+    generated_at = html.escape(str(status["generated_at"]))
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        "<title>JARVIS ONE Dashboard</title>\n"
+        "<style>"
+        "body{font-family:system-ui,sans-serif;margin:1rem;color:#111}"
+        "table{border-collapse:collapse}td,th{border:1px solid #999;padding:.25rem .5rem;text-align:left}"
+        "</style>\n</head>\n<body>\n"
+        f'<main data-resource-uri="{html.escape(DASHBOARD_RESOURCE_URI, quote=True)}">\n'
+        "<h1>JARVIS ONE Dashboard</h1>\n"
+        f'<p>Live server status rendered at read time: '
+        f'<time datetime="{generated_at}">{generated_at}</time></p>\n'
+        "<ul>\n"
+        f'<li>Plugins: <span data-field="plugin_count">{int(status["plugin_count"])}</span></li>\n'
+        f'<li>Plugin tools: <span data-field="plugin_tool_count">{int(status["plugin_tool_count"])}</span></li>\n'
+        f'<li>Built-in tools: <span data-field="builtin_tool_count">{int(status["builtin_tool_count"])}</span></li>\n'
+        f'<li>Advertised tools: <span data-field="tool_count">{int(status["tool_count"])}</span></li>\n'
+        "</ul>\n"
+        "<table><thead><tr><th>Plugin</th><th>Tools</th></tr></thead>"
+        f"<tbody>\n{rows}\n</tbody></table>\n"
+        "</main>\n</body>\n</html>\n"
+    )
 
 
 def _str_or_none(value: Any) -> Optional[str]:
@@ -480,16 +794,20 @@ def build_tool_definitions(registry: Any) -> list[dict[str, Any]]:
 
 
 def _builtin_tool_definitions() -> list[dict[str, Any]]:
-    """Definitions for the two built-in sampling tools (server-level only).
+    """Definitions for the built-in tools (server-level only).
 
-    Both carry the strict output schemas (see
-    `sampling_complete_output_schema` / `sampling_ask_client_output_schema`)
-    and deliberately no `execution` field: MCP Tasks are unsupported by
-    SDK 2.3.0 (see `mcp_tasks_capability`), so no tool advertises
+    The two sampling tools carry strict output schemas (see
+    `sampling_complete_output_schema` / `sampling_ask_client_output_schema`);
+    the dashboard tool carries its own strict schema plus the MCP Apps
+    `_meta.ui.resourceUri` pointing at `ui://jarvis/dashboard` (see
+    `dashboard_tool_meta` / `mcp_apps_capability`). All built-ins
+    deliberately have no `execution` field: MCP Tasks are unsupported
+    by SDK 2.3.0 (see `mcp_tasks_capability`), so no tool advertises
     `execution.taskSupport`.
     """
     complete_out = sampling_complete_output_schema()
     ask_out = sampling_ask_client_output_schema()
+    dashboard_out = dashboard_output_schema()
     return [
         {
             "name": SAMPLING_LOCAL_TOOL,
@@ -537,6 +855,22 @@ def _builtin_tool_definitions() -> list[dict[str, Any]]:
             "outputSchema": ask_out,
             "safety": "safe",
             "plugin": "mcp_server (built-in)",
+        },
+        {
+            "name": DASHBOARD_TOOL,
+            "description": (
+                "Show live JARVIS ONE status (plugin/tool counts). "
+                "UI-capable hosts render ui://jarvis/dashboard; other "
+                "clients receive the same live counts as structured text."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+            },
+            "outputSchema": dashboard_out,
+            "safety": "safe",
+            "plugin": "mcp_server (built-in)",
+            "meta": dashboard_tool_meta(),
         },
     ]
 
@@ -846,12 +1180,7 @@ def build_server(registry: Any, *, allow_dangerous: bool = False) -> Any:
     from mcp.server.lowlevel import Server
 
     async def on_list_tools(ctx: Any, params: Any) -> Any:
-        refresh = getattr(registry, "refresh_discovery", None)
-        if callable(refresh):
-            try:
-                refresh()
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("MCP rediscovery failed: %s", exc)
+        _refresh_discovery(registry)
         definitions = build_tool_definitions(registry)
         known = {d["name"] for d in definitions}
         definitions.extend(b for b in _builtin_tool_definitions() if b["name"] not in known)
@@ -863,8 +1192,55 @@ def build_server(registry: Any, *, allow_dangerous: bool = False) -> Any:
                     description=d["description"],
                     input_schema=d["inputSchema"],
                     output_schema=d.get("outputSchema"),
+                    meta=d.get("meta"),
                 )
                 for d in definitions
+            ]
+        )
+
+    async def on_list_resources(ctx: Any, params: Any) -> Any:
+        # MCP Apps (SEP-1865): one concrete ui:// resource. Registering
+        # this handler is also what makes Server.get_capabilities()
+        # advertise ServerCapabilities.resources (SDK 2.3.0).
+        return types.ListResourcesResult(
+            resources=[
+                types.Resource(
+                    name=DASHBOARD_RESOURCE_NAME,
+                    title="JARVIS ONE Dashboard",
+                    uri=DASHBOARD_RESOURCE_URI,
+                    description=(
+                        "Live JARVIS ONE status page (plugin/tool counts), "
+                        "rendered server-side at read time."
+                    ),
+                    mime_type=MCP_APP_MIME_TYPE,
+                    meta=dashboard_resource_meta(),
+                )
+            ]
+        )
+
+    async def on_list_resource_templates(ctx: Any, params: Any) -> Any:
+        # Honest empty list: the dashboard is a concrete resource URI,
+        # not a template; no uriTemplate is served.
+        return types.ListResourceTemplatesResult(resource_templates=[])
+
+    async def on_read_resource(ctx: Any, params: Any) -> Any:
+        uri = str(getattr(params, "uri", "") or "")
+        if uri != DASHBOARD_RESOURCE_URI:
+            from mcp.shared.exceptions import MCPError
+
+            raise MCPError(
+                code=getattr(types, "INVALID_PARAMS", -32602),
+                message=f"Resource not found: {uri}",
+                data={"uri": uri},
+            )
+        _refresh_discovery(registry)
+        return types.ReadResourceResult(
+            contents=[
+                types.TextResourceContents(
+                    uri=DASHBOARD_RESOURCE_URI,
+                    mime_type=MCP_APP_MIME_TYPE,
+                    text=dashboard_html(registry),
+                )
             ]
         )
 
@@ -886,12 +1262,19 @@ def build_server(registry: Any, *, allow_dangerous: bool = False) -> Any:
                     "without task metadata for synchronous execution"
                 ),
                 "tool": params.name,
-                "safety": "safe" if params.name in (SAMPLING_LOCAL_TOOL, SAMPLING_CLIENT_TOOL) else "unknown",
+                "safety": (
+                    "safe"
+                    if params.name in (SAMPLING_LOCAL_TOOL, SAMPLING_CLIENT_TOOL, DASHBOARD_TOOL)
+                    else "unknown"
+                ),
             }
         elif params.name == SAMPLING_LOCAL_TOOL:
             payload = await complete_via_local_router(registry, arguments)
         elif params.name == SAMPLING_CLIENT_TOOL:
             payload = await request_client_sampling(ctx, arguments)
+        elif params.name == DASHBOARD_TOOL:
+            _refresh_discovery(registry)
+            payload = dashboard_status(registry)
         else:
             payload = None
             spec = None
@@ -938,12 +1321,25 @@ def build_server(registry: Any, *, allow_dangerous: bool = False) -> Any:
 
     from jarvis_one import __version__
 
-    return Server(
+    server = Server(
         "jarvis-one",
         version=__version__,
         on_list_tools=on_list_tools,
         on_call_tool=on_call_tool,
+        on_list_resources=on_list_resources,
+        on_list_resource_templates=on_list_resource_templates,
+        on_read_resource=on_read_resource,
     )
+    # SEP-2133: advertise the MCP Apps extension exactly as
+    # MCPServer(extensions=[Apps()]) would (settings() == {}). At
+    # 2025-11-25 the per-version sieve drops `extensions` from the
+    # initialize result; at 2026-07-28 it is retained. The ui://
+    # resource + tool _meta.ui round-trip at every version.
+    try:
+        server.extensions[MCP_APPS_EXTENSION_ID] = {}
+    except Exception as exc:  # noqa: BLE001 - older SDK without the attribute
+        logger.debug("MCP Apps: server has no extensions dict to advertise on: %s", exc)
+    return server
 
 
 def make_registry() -> Any:

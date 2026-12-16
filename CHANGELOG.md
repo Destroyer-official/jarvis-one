@@ -195,6 +195,16 @@ The project follows a phase-based delivery plan; versions are dated.
   gateway exception contract + route contract tests, memory/scope/
   redaction/forge-scan/MCP-client hardening from coverage audits. BGE-M3
   benched and rejected on evidence (tie accuracy, slower, larger).
+- **Wave 3** (phase-9 §19): Parakeet working via `nemo_transducer` model
+  type; OmniParser grounding (detector real, Florence captioner blocked by
+  transformers 5.x — honest boxes-only); PaddleOCR-VL document parsing
+  proven natively in an isolated env; MCP Apps `ui://jarvis/dashboard`
+  live resource; VLM Vulkan offload verified with CPU default kept
+  (unreliable speedup + native-abort risk documented); eval STT/rerank
+  suites (19/19); research-wave acceptance script (8/8 live steps);
+  TrustedHost DNS-rebinding guard + docs gating; wake-word lifecycle
+  bug fixes. WSL distro deleted by owner decision (C: reclaimed; Docker
+  recreate steps in docker/README.md).
 
 ### Changed
 
@@ -223,8 +233,8 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **877** unit/integration tests (791 unit + 86 integration; 1 opt-in skip),
-  gateway e2e **50/50**,
+- **1015** unit/integration tests (927 unit + 88 integration; 1 opt-in
+  skip), gateway e2e **50/50**,
   `jarvis smoke` green with 13/13 modules (legacy ambient audio deliberately
   skipped), 17 plugins and 114 API routes.
 - Real desktop acceptance **PASS** on Windows (typed and read back a marker in
@@ -250,9 +260,9 @@ The project follows a phase-based delivery plan; versions are dated.
   (`JARVISOneGateway`, `jarvis service install --winservice`) is implemented
   and verified live: RUNNING under LocalSystem, healthy on :8000, clean
   stop/start cycle.
-- Coverage: **65.8%** modern layers, **27.7%** overall (unit-suite
-  measurement; full-suite coverage run crashes natively in the torch
-  embedder under tracing on this host — last full measurement 65.2%/24.4%).
+- Coverage: **65.8%** modern layers, **27.7%** overall (last clean
+  unit-suite measurement, §18; fresh full-suite coverage runs crash
+  natively in the torch embedder under tracing on this host).
 - Container assets: static validation **PASS** plus a real
   `docker compose config` and build/run acceptance
   (`scripts/acceptance/test_containers_real.py`).

@@ -152,6 +152,11 @@ gateway with no build step.
 | [`system_monitor`](../src/jarvis_one/plugins/system_monitor/plugin.py) | Metrics polling loop, bounded history, threshold breaches with cooldown-limited notifications |
 | [`system_watcher`](../src/jarvis_one/plugins/system_watcher/plugin.py) | watchdog folder events into a bounded buffer + event bus, optional debounced notifications |
 | [`plugin_forge`](../src/jarvis_one/plugins/plugin_forge/plugin.py) | Self-creation: template/custom/LLM-drafted plugins, AST scan + subprocess validation, disabled-by-default registration, enable/remove, self-audit + config sync |
+| [`memory_rerank`](../src/jarvis_one/plugins/memory_rerank/plugin.py) | Lazy CrossEncoder (local-only by default); BM25+RRF hybrid fusion returned honestly unreranked (`reranked: false`) when the model is missing |
+| [`vision_vlm`](../src/jarvis_one/plugins/vision_vlm/plugin.py) | Multimodal GGUF + mmproj projector; chat-handler fallback order (mtmd → qwen25vl → llava15), image decode/resize before inference |
+| [`stt_sherpa`](../src/jarvis_one/plugins/stt_sherpa/plugin.py) | sherpa-onnx recognizer with priority model-dir auto-detection; crashing Parakeet exports quarantined as `DISABLED-*` and never auto-selected |
+| [`vision_rfdetr`](../src/jarvis_one/plugins/vision_rfdetr/plugin.py) | ONNX Runtime direct (no torch/rfdetr import at inference); outputs matched by tensor name, DETR-style decode with no NMS |
+| [`tts_qwen3`](../src/jarvis_one/plugins/tts_qwen3/plugin.py) | Plugin-spawned `llama-server` subprocess: lazy spawn on first synthesis, `/health` wait, reuse, stop on teardown; never fabricates audio |
 
 ## Creating plugins with the forge
 

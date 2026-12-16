@@ -4,6 +4,17 @@ The container runs the same `jarvis_one` package as a local install. Feature
 plugins are **not** enabled by an image: they still follow
 `configs/plugins.yaml`.
 
+**Images predate the wave-3 plugins.** Builds made before `memory_rerank`,
+`vision_vlm`, `stt_sherpa`, `vision_rfdetr` and `tts_qwen3` existed do not
+contain them (the Dockerfile copies `src/` at build time) — rebuild the
+profile you use to pick them up (see Validation status). A rebuild brings
+the new code (and, in the voice profile, `sherpa-onnx` via
+`requirements/voice.txt`); runtime dependencies not in an image still report
+`available: false` — e.g. `vision_vlm` needs `llama-cpp-python` (not in the
+vision profile), `vision_rfdetr` needs `onnxruntime`, and `tts_qwen3` a
+reachable `llama-server` binary (`JARVIS_LLAMA_SERVER_EXE`).
+Weights still go in the `jarvis-models` volume; nothing is downloaded.
+
 ## Profiles
 
 | Profile | Extras installed | Host port | Use |
@@ -87,10 +98,14 @@ the console, and voice/vision imports (torch CPU family, cv2, ultralytics,
 faster-whisper, kokoro-onnx, sounddevice, onnxruntime) were verified in-image.
 The `research` and `security` profiles reuse the core image/dependency set
 and were validated by `compose config` plus the static checker, not built as
-separate images this round. (2026-12-15: the WSL distro that hosted the
-engine was deleted by owner decision to reclaim C: space — JARVIS native
-does not need it. To use Docker again: install Ubuntu-24.04 from the Store,
-then Docker Engine + Compose inside it, and rebuild; your first
+separate images this round. Those builds also predate the wave-3 plugins
+(`memory_rerank`, `vision_vlm`, `stt_sherpa`, `vision_rfdetr`, `tts_qwen3`),
+so they are **not** in the existing images — run
+`docker compose --profile <profile> up --build` to rebuild with them.
+(2026-12-15: the WSL distro that hosted the engine was deleted by owner
+decision to reclaim C: space — JARVIS native does not need it. To use Docker
+again, recreate it briefly: install Ubuntu-24.04 from the Store, install
+Docker Engine + Compose inside it, then rebuild; your first
 `docker compose build` repopulates the cache.)
 
 **Auth token required in containers.** Images bind `0.0.0.0`, and the gateway

@@ -10,12 +10,14 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
+import os
 import re
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from jarvis_one import __version__
 from jarvis_one.platform.chat_backends import ChatBackendError
@@ -27,6 +29,7 @@ from jarvis_one.platform.paths import ensure_runtime_dirs, LOG_DIR
 from jarvis_one.core.final_integration import FinalSystemIntegration
 from jarvis_one.platform.registry import PluginRegistry
 from jarvis_one.platform.plugin import PluginContext
+from jarvis_one.gateway import state as _gateway_state
 from jarvis_one.gateway.state import (
     _state,
     bearer_token,
@@ -37,6 +40,148 @@ from jarvis_one.gateway.state import (
 )
 
 logger = logging.getLogger("jarvis_one.gateway")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Trusted hosts (DNS-rebinding guard)
+# ─────────────────────────────────────────────────────────────────────────────
+# Starlette's TrustedHostMiddleware rejects any request whose Host header is
+# not in the allowlist with 400 "Invalid host header". That complements the
+# loopback CORS regex: CORS stops browsers reading cross-origin responses,
+# TrustedHost stops a rebinding attacker DNS name resolving to 127.0.0.1 from
+# reaching the app at all. Loopback names (plus "testserver", the Starlette
+# TestClient default host) are always allowed; operators may add extra hosts
+# (or "*.example.com" wildcards) via settings gateway.allowed_hosts or the
+# JARVIS__GATEWAY__ALLOWED_HOSTS / JARVIS_GATEWAY_ALLOWED_HOSTS env vars
+# (comma/whitespace separated). A bare "*" entry is ignored: explicitly
+# allowing every host would silently disable this guard.
+
+# "::1" and "[::1]" are both listed: Starlette's host parser preserves the
+# brackets around IP literals, so a Host header of "[::1]:8000" parses to
+# "[::1]" and only the bracketed pattern can match it (a bare "::1" Host
+# header is not a valid RFC 7230 host and is rejected as malformed).
+_DEFAULT_TRUSTED_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]", "testserver")
+
+
+def _sanitize_trusted_host(entry: object) -> str | None:
+    """Normalize one configured host pattern, or None to drop it.
+
+    Patterns are bare hosts (Starlette strips any port from the Host header
+    before matching): "example.com:8000" -> "example.com",
+    "[::1]:8000" -> "[::1]" (brackets kept: Starlette's parser preserves
+    them around IP literals), "*.example.com:8000" -> "*.example.com".
+    Anything that is not a plain host or a "*." wildcard is dropped rather
+    than being handed to TrustedHostMiddleware, whose asserts would fail.
+    """
+    value = str(entry or "").strip().lower()
+    if not value or value == "*":
+        return None
+    if value.startswith("*."):
+        value = "*." + value[2:].split(":", 1)[0]
+    elif value.startswith("["):
+        end = value.find("]")
+        if end == -1:
+            return None
+        value = value[: end + 1]
+    elif value.count(":") == 1:
+        # host:port (a bare IPv6 literal has several colons and stays whole)
+        value = value.split(":", 1)[0]
+    if not value or value == "*":
+        return None
+    if "*" in value and not (value.startswith("*.") and value.count("*") == 1):
+        return None
+    return value
+
+
+def _trusted_hosts_from_raw(raw: object) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        entries: list = re.split(r"[,\s]+", raw.strip())
+    else:
+        try:
+            entries = list(raw)  # type: ignore[arg-type]
+        except TypeError:
+            entries = [raw]
+    hosts: list[str] = []
+    for entry in entries:
+        if isinstance(entry, str) and re.search(r"[,\s]", entry.strip()):
+            hosts.extend(_trusted_hosts_from_raw(entry))
+            continue
+        sanitized = _sanitize_trusted_host(entry)
+        if sanitized:
+            hosts.append(sanitized)
+            if sanitized.count(":") >= 2 and not sanitized.startswith("["):
+                # Bare IPv6 literal: also emit the bracketed form, which is
+                # the form Starlette's host parser actually produces.
+                hosts.append(f"[{sanitized}]")
+    return hosts
+
+
+def _extra_trusted_hosts(settings: object) -> list[str]:
+    if not isinstance(settings, dict):
+        return []
+    gateway = settings.get("gateway") or {}
+    if not isinstance(gateway, dict):
+        return []
+    return _trusted_hosts_from_raw(gateway.get("allowed_hosts"))
+
+
+try:
+    _IMPORT_TIME_TRUSTED_HOSTS = _extra_trusted_hosts(load_settings())
+except Exception:  # noqa: BLE001
+    # A malformed config file still surfaces properly at lifespan startup;
+    # importing the app (tests, tooling) must not fail on the allowlist.
+    _IMPORT_TIME_TRUSTED_HOSTS = []
+
+
+def _configured_trusted_hosts() -> list[str]:
+    """Effective TrustedHost allowlist: defaults + every configured extra."""
+    seen: set[str] = set()
+    hosts: list[str] = []
+
+    def _add(entries) -> None:
+        for entry in entries:
+            if entry not in seen:
+                seen.add(entry)
+                hosts.append(entry)
+
+    _add(_DEFAULT_TRUSTED_HOSTS)
+    _add(_IMPORT_TIME_TRUSTED_HOSTS)
+    # Live settings: lifespan stores them in gateway state; read the state
+    # module's current dict (not just the imported alias) so a replaced
+    # _state mapping is honoured as well.
+    live_settings: list[object] = []
+    module_state = getattr(_gateway_state, "_state", None)
+    if isinstance(module_state, dict):
+        live_settings.append(module_state.get("settings"))
+    if isinstance(_state, dict) and _state is not module_state:
+        live_settings.append(_state.get("settings"))
+    for settings in live_settings:
+        _add(_extra_trusted_hosts(settings))
+    for var in ("JARVIS__GATEWAY__ALLOWED_HOSTS", "JARVIS_GATEWAY_ALLOWED_HOSTS"):
+        raw = os.environ.get(var, "").strip()
+        if raw:
+            _add(_trusted_hosts_from_raw(raw))
+    return hosts
+
+
+class _DynamicTrustedHostMiddleware(TrustedHostMiddleware):
+    """TrustedHostMiddleware that refreshes its allowlist per request.
+
+    Starlette captures ``allowed_hosts`` at construction, but gateway
+    settings are only loaded in lifespan (after import), so a purely static
+    list would miss ``gateway.allowed_hosts`` in the common startup path.
+    Matching, www-redirect and the 400 "Invalid host header" response are
+    the parent class's, unchanged; only the (tiny) list is recomputed.
+    """
+
+    async def __call__(self, scope, receive, send):  # type: ignore[override]
+        hosts = _configured_trusted_hosts()
+        if hosts != self.allowed_hosts:
+            self.allowed_hosts = hosts
+            self.allow_any = "*" in hosts
+        return await super().__call__(scope, receive, send)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -73,12 +218,14 @@ async def lifespan(app: FastAPI):
     validate_bind_auth(str(gateway_cfg.get("host", "127.0.0.1")))
 
     logger.info(
-        "Gateway started: integrated=%s modules=%d/%d plugins_discovered=%d auth=%s",
+        "Gateway started: integrated=%s modules=%d/%d plugins_discovered=%d "
+        "auth=%s trusted_hosts=%d",
         status.is_integrated,
         status.integrated_modules,
         status.total_modules,
         len(plugin_registry.plugins),
         "on" if gateway_token() else "off",
+        len(_configured_trusted_hosts()),
     )
 
     yield
@@ -224,8 +371,11 @@ app.add_exception_handler(Exception, _unhandled_exception_handler)
 
 # The gateway is a loopback tool by default. CORS is restricted to loopback
 # origins (the bundled console is same-origin). Optional bearer-token auth
-# (JARVIS_GATEWAY_TOKEN) gates /api/* when configured, and a non-loopback
-# bind without a token refuses to start (see _token_gate / validate_bind_auth).
+# (JARVIS_GATEWAY_TOKEN) gates /api/* plus the API schema docs when
+# configured, and a non-loopback bind without a token refuses to start (see
+# _token_gate / validate_bind_auth). TrustedHostMiddleware (added last, so
+# it runs outermost) rejects non-allowlisted Host headers with 400 before
+# any of that — the DNS-rebinding guard.
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"http://(127\.0\.0\.1|localhost)(:\d+)?$",
@@ -237,28 +387,41 @@ app.add_middleware(
 
 @app.middleware("http")
 async def _token_gate(request, call_next):
-    """Optional bearer-token gate for /api/* (off unless a token is configured).
+    """Optional bearer-token gate (off unless a token is configured).
 
     Configure via JARVIS_GATEWAY_TOKEN env var or gateway.auth_token in
-    settings. /api/health stays open for healthchecks. The bundled console
-    is same-origin static content; its API calls need the token header when
-    auth is enabled.
+    settings. When a token is configured this gates /api/* (except
+    /api/health, which stays open for healthchecks) and the schema/docs
+    surfaces /openapi.json and /docs — the raw schema enumerates every
+    route, so it must not stay public just because the routes are gated.
+    When no token is configured, token_authorized() is True and everything
+    here stays open, exactly as before. The bundled console (/, /ui/*) is
+    same-origin static content and remains open either way; its API calls
+    need the token header when auth is enabled.
+
+    Note: browsers cannot attach an Authorization header to the /docs
+    page's own fetch of /openapi.json, so with auth on, Swagger UI will
+    401 until/unless the caller supplies the bearer token some other way
+    (e.g. curl -H). That is the intended fail-closed trade-off; the
+    console at / is unaffected.
     """
     path = request.url.path
-    if (
-        request.method != "OPTIONS"
-        and path.startswith("/api/")
-        and path != "/api/health"
-    ):
+    is_gated_api = path.startswith("/api/") and path != "/api/health"
+    is_gated_docs = path in ("/docs", "/openapi.json")
+    if request.method != "OPTIONS" and (is_gated_api or is_gated_docs):
         if not token_authorized(bearer_token(request.headers)):
-            from fastapi.responses import JSONResponse
-
             return JSONResponse(
                 {"detail": "unauthorized: valid bearer token required"},
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )
     return await call_next(request)
+
+
+app.add_middleware(
+    _DynamicTrustedHostMiddleware,
+    allowed_hosts=_configured_trusted_hosts(),
+)
 
 
 def main() -> int:

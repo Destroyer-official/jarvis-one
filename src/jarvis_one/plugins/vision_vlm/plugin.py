@@ -15,6 +15,51 @@ whose user message carries ``{"type": "image_url", "image_url": {"url":
 is ``MTMDChatHandler`` (the modern llama.cpp ``mtmd`` path, as used by
 ``llama-mtmd-cli``); ``Qwen25VLChatHandler`` is kept as an automatic
 fallback when ``vision_vlm.chat_handler`` is ``"auto"`` (the default).
+
+GPU offload (``n_gpu_layers``)
+-------------------------------
+Set via the constructor or settings ``vision_vlm.n_gpu_layers``:
+
+* ``0`` (the code default) — CPU inference. Slow but the safe default.
+* ``99`` (or any positive int) — offload that many layers. Verified
+  2026-12-15 on this machine (AMD Radeon Vega 8 iGPU, Vulkan wheel,
+  ``llama_supports_gpu_offload() == True``): offload definitely
+  engages — llama.cpp logs ``offloaded 29/29 layers to GPU``,
+  ``Vulkan0 model buffer size = 1050.43 MiB`` and
+  ``mtmd_backends: using Vulkan0 backend`` (vs ``0/29`` / CPU backend
+  at 0 layers). Describing a generated 640x420 test image
+  (``JARVIS VLM PROOF 42`` + red rectangle + blue oval,
+  ``max_tokens=256``, temperature 0, ``mtmd`` handler), end-to-end
+  plugin ``inference_ms`` was *unstable* across repeated pairs on
+  this shared laptop: CPU 142196 vs GPU-99 77745 in a contended
+  first pair, but CPU 47997 vs GPU-99 66435 vs GPU-14 68407 in a
+  later pair. Internal llama.cpp token rates favoured the GPU
+  (prompt/backend eval ~33/25 tokens/s vs ~12/14 on CPU), yet the
+  plugin wall clock did not reliably follow on this UMA iGPU, so
+  no end-to-end speedup is claimed. Partial offload (14 layers,
+  ``offloaded 14/29``) also engaged Vulkan for the vision encoder.
+* ``"auto"`` (or ``-1``) — probe GPU-offload support
+  (``llama_supports_gpu_offload``, injectable via ``gpu_probe`` for
+  tests); when supported, try 99 layers first and, on a Python-level
+  load failure, retry the same handler on CPU with a warning log.
+  The resolved layer count and any fallback reason are reported in
+  ``model_status()`` / tool results (``active_n_gpu_layers``,
+  ``gpu_fallback_reason``). An explicit ``0``/``99`` is honoured
+  as-is: no silent fallback changes an operator's explicit setting.
+
+The default deliberately stays ``0``: the same machine crashed with a
+native ``GGML_ASSERT`` abort (exit ``0xC0000409`` during
+``sched_reserve``) when several llama contexts were co-resident and RAM
+was exhausted, and a native abort cannot be caught by the Python
+``"auto"`` fallback. Operators who want to try Vulkan offload on this
+machine should set ``vision_vlm.n_gpu_layers: "auto"`` (or ``99``)
+explicitly and compare ``inference_ms`` on their own workload —
+the benchmarks above do not justify changing the safe CPU default.
+
+OCR uses a tight default budget (128 tokens, see :meth:`VLMVisionPlugin.ocr`):
+at 512 the model loops the extracted line to the cap on simple images.
+At 128, on the test image above, OCR returned exactly
+``JARVIS VLM PROOF 42`` plus two short colour words — no looping.
 """
 
 from __future__ import annotations
@@ -55,6 +100,63 @@ SYSTEM_PROMPT = "You are a helpful assistant."
 
 #: Handler kinds in preference order for ``chat_handler="auto"``.
 _AUTO_HANDLER_ORDER = ("mtmd", "qwen25vl", "llava15")
+
+#: ``n_gpu_layers`` value requesting probe-and-fall-back GPU offload.
+GPU_AUTO = "auto"
+#: Layer count tried first in auto mode (llama.cpp caps it at the model depth).
+AUTO_GPU_LAYERS = 99
+
+
+def parse_n_gpu_layers(value: Any) -> int | str:
+    """Normalise an ``n_gpu_layers`` setting to a non-negative int or ``"auto"``.
+
+    Accepts ints, numeric strings, ``"auto"`` and ``-1`` (the llama.cpp
+    convention for "offload everything", here mapped to the auto mode).
+    Raises ``ValueError`` for anything else (including bools).
+    """
+    if isinstance(value, bool):
+        raise ValueError(f"invalid n_gpu_layers {value!r}: expected a non-negative int or 'auto'")
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("auto", "-1"):
+            return GPU_AUTO
+        try:
+            value = int(text)
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid n_gpu_layers {value!r}: expected a non-negative int or 'auto'"
+            ) from exc
+    elif isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError(f"invalid n_gpu_layers {value!r}: expected a non-negative int or 'auto'")
+        value = int(value)
+    else:
+        try:
+            value = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"invalid n_gpu_layers {value!r}: expected a non-negative int or 'auto'"
+            ) from exc
+    if value == -1:
+        return GPU_AUTO
+    if value < 0:
+        raise ValueError(f"invalid n_gpu_layers {value!r}: expected a non-negative int or 'auto'")
+    return int(value)
+
+
+def probe_gpu_offload_supported() -> bool:
+    """True when the installed llama.cpp build can offload layers to a GPU.
+
+    Best-effort and side-effect-light: any import/backend failure is
+    reported as ``False`` so auto mode degrades to CPU instead of raising.
+    """
+    try:
+        from llama_cpp.llama_cpp import llama_supports_gpu_offload  # noqa: PLC0415
+
+        return bool(llama_supports_gpu_offload())
+    except Exception as exc:  # noqa: BLE001 - probe must never break loading
+        logger.warning("GPU offload probe failed (%s); assuming no GPU offload", exc)
+        return False
 
 
 def _resolve(path_value: str | Path) -> Path:
@@ -205,16 +307,24 @@ class VLMVisionPlugin(JarvisPlugin):
         model_path: Optional[str] = None,
         mmproj_path: Optional[str] = None,
         model_dir: Optional[str] = None,
+        n_gpu_layers: Any = 0,
+        gpu_probe: Optional[Callable[[], bool]] = None,
     ) -> None:
         # Injectable seams for tests (mirrors GGUFChatBackend._loader).
         self._loader = loader
         self._handler_factory = handler_factory
+        self._gpu_probe = gpu_probe
         self.model_path = model_path
         self.mmproj_path = mmproj_path
         self.model_dir = model_dir
         self.n_ctx = 4096
         self.n_threads = 0  # 0 = llama.cpp default
-        self.n_gpu_layers = 0  # CPU inference by default (slow but honest)
+        # 0 = CPU by default (slow but honest; see module docstring for the
+        # measured Vulkan numbers behind opting into a positive int / "auto").
+        self.n_gpu_layers: int | str = parse_n_gpu_layers(n_gpu_layers)
+        self._active_n_gpu_layers: Optional[int] = None
+        self._gpu_fallback_reason: Optional[str] = None
+        self._gpu_offload_supported: Optional[bool] = None  # cached probe result
         self.max_tokens = 512
         self.temperature = 0.2
         self.chat_handler = "auto"
@@ -250,7 +360,13 @@ class VLMVisionPlugin(JarvisPlugin):
             self.model_dir = cfg.get("model_dir") or cfg.get("dir")
         self.n_ctx = int(cfg.get("n_ctx", self.n_ctx))
         self.n_threads = int(cfg.get("n_threads", self.n_threads))
-        self.n_gpu_layers = int(cfg.get("n_gpu_layers", cfg.get("gpu_layers", self.n_gpu_layers)))
+        if "n_gpu_layers" in cfg or "gpu_layers" in cfg:
+            raw_gpu_layers = cfg.get("n_gpu_layers", cfg.get("gpu_layers"))
+            try:
+                self.n_gpu_layers = parse_n_gpu_layers(raw_gpu_layers)
+            except ValueError as exc:
+                # Bad user config must not crash the kernel: keep prior value.
+                logger.warning("Ignoring invalid vision_vlm.n_gpu_layers=%r: %s", raw_gpu_layers, exc)
         self.max_tokens = int(cfg.get("max_tokens", self.max_tokens))
         self.temperature = float(cfg.get("temperature", self.temperature))
         self.chat_handler = str(cfg.get("chat_handler") or cfg.get("handler") or self.chat_handler)
@@ -263,6 +379,8 @@ class VLMVisionPlugin(JarvisPlugin):
     async def teardown(self) -> None:
         self.model = None
         self._active_handler = None
+        self._active_n_gpu_layers = None
+        self._gpu_fallback_reason = None
 
     # ── file / runtime resolution ──────────────────────────────────────
 
@@ -378,6 +496,13 @@ class VLMVisionPlugin(JarvisPlugin):
             "n_ctx": self.n_ctx,
             "n_threads": self.n_threads,
             "n_gpu_layers": self.n_gpu_layers,
+            "gpu_layers_mode": (
+                "auto" if self.n_gpu_layers == GPU_AUTO
+                else "offload" if int(self.n_gpu_layers) > 0 else "cpu"
+            ),
+            "active_n_gpu_layers": self._active_n_gpu_layers,
+            "gpu_offload_supported": self._gpu_offload_supported,
+            "gpu_fallback_reason": self._gpu_fallback_reason,
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
             "backend": "llama-cpp-python",
@@ -385,7 +510,35 @@ class VLMVisionPlugin(JarvisPlugin):
 
     # ── loading / inference (sync parts run in an executor) ────────────
 
-    def _make_handler(self, kind: str, mmproj: Path) -> Any:
+    def _gpu_auto_requested(self) -> bool:
+        return self.n_gpu_layers == GPU_AUTO
+
+    def _gpu_supported(self) -> bool:
+        """Cached GPU-offload probe (injectable via ``gpu_probe`` for tests)."""
+        if self._gpu_offload_supported is None:
+            if self._gpu_probe is not None:
+                try:
+                    self._gpu_offload_supported = bool(self._gpu_probe())
+                except Exception as exc:  # noqa: BLE001 - probe must never break loading
+                    logger.warning("GPU offload probe failed (%s); assuming no GPU offload", exc)
+                    self._gpu_offload_supported = False
+            else:
+                self._gpu_offload_supported = probe_gpu_offload_supported()
+        return self._gpu_offload_supported
+
+    def _resolve_n_gpu_layers(self, override: Optional[int] = None) -> int:
+        """Resolve the configured ``n_gpu_layers`` to the int for this load.
+
+        ``"auto"`` resolves to ``AUTO_GPU_LAYERS`` when the probe reports
+        GPU offload support, else ``0``. Explicit values pass through.
+        """
+        if override is not None:
+            return int(override)
+        if self._gpu_auto_requested():
+            return AUTO_GPU_LAYERS if self._gpu_supported() else 0
+        return int(self.n_gpu_layers)
+
+    def _make_handler(self, kind: str, mmproj: Path, n_gpu_layers: int = 0) -> Any:
         if self._handler_factory is not None:
             return self._handler_factory(clip_model_path=str(mmproj))
         from llama_cpp.llama_chat_format import (  # noqa: PLC0415 - optional dependency
@@ -398,7 +551,7 @@ class VLMVisionPlugin(JarvisPlugin):
             return MTMDChatHandler(
                 clip_model_path=str(mmproj),
                 verbose=False,
-                use_gpu=bool(self.n_gpu_layers),
+                use_gpu=bool(n_gpu_layers),
             )
         if kind == "qwen25vl":
             return Qwen25VLChatHandler(clip_model_path=str(mmproj), verbose=False)
@@ -413,24 +566,30 @@ class VLMVisionPlugin(JarvisPlugin):
 
         return Llama
 
-    def _load_sync(self, handler_kind: str) -> Any:
+    def _load_sync(self, handler_kind: str, n_gpu_layers: Optional[int] = None) -> Any:
         model, mmproj, directory, _, _ = self._resolve_files()
         if model is None:
             raise FileNotFoundError(f"GGUF model not found in {directory}")
         if mmproj is None:
             raise FileNotFoundError(f"mmproj projector not found in {directory}")
+        resolved_layers = self._resolve_n_gpu_layers(n_gpu_layers)
         llama_cls = self._load_llama_class()
-        handler = self._make_handler(handler_kind, mmproj)
+        handler = self._make_handler(handler_kind, mmproj, resolved_layers)
         kwargs: dict[str, Any] = {
             "model_path": str(model),
             "chat_handler": handler,
             "n_ctx": int(self.n_ctx),
-            "n_gpu_layers": int(self.n_gpu_layers),
+            "n_gpu_layers": resolved_layers,
             "verbose": False,
         }
         if self.n_threads:
             kwargs["n_threads"] = int(self.n_threads)
-        logger.info("Loading VLM %s via %s handler (mmproj=%s)", model.name, handler_kind, mmproj.name)
+        logger.info(
+            "Loading VLM %s via %s handler n_gpu_layers=%s%s (mmproj=%s)",
+            model.name, handler_kind, resolved_layers,
+            " (auto)" if self._gpu_auto_requested() and n_gpu_layers is None else "",
+            mmproj.name,
+        )
         return llama_cls(**kwargs)
 
     async def _ensure_model(self) -> bool:
@@ -449,18 +608,56 @@ class VLMVisionPlugin(JarvisPlugin):
             loop = asyncio.get_running_loop()
             last_error: Optional[Exception] = None
             for kind in self._handler_order():
+                resolved_layers = self._resolve_n_gpu_layers()
                 try:
-                    self.model = await loop.run_in_executor(None, self._load_sync, kind)
+                    self.model = await loop.run_in_executor(None, self._load_sync, kind, resolved_layers)
                     self._active_handler = kind
+                    self._active_n_gpu_layers = resolved_layers
+                    self._gpu_fallback_reason = None
                     self.error = None
-                    logger.info("VLM model loaded with %s handler", kind)
+                    logger.info(
+                        "VLM model loaded with %s handler (n_gpu_layers=%s)", kind, resolved_layers
+                    )
                     return True
-                except Exception as exc:  # noqa: BLE001 - try next handler / report honestly
+                except Exception as exc:  # noqa: BLE001 - try fallback / next handler / report honestly
                     last_error = exc
                     self.model = None
+                    if self._gpu_auto_requested() and resolved_layers > 0:
+                        # Auto mode only: one CPU retry with the same handler,
+                        # before giving up on this handler. (A native abort
+                        # such as GGML_ASSERT cannot be caught here — see the
+                        # module docstring — this covers Python-level failures.)
+                        logger.warning(
+                            "VLM GPU offload load failed via %s handler "
+                            "(n_gpu_layers=%s): %s; falling back to CPU (n_gpu_layers=0)",
+                            kind, resolved_layers, exc,
+                        )
+                        try:
+                            self.model = await loop.run_in_executor(None, self._load_sync, kind, 0)
+                        except Exception as fallback_exc:  # noqa: BLE001
+                            last_error = fallback_exc
+                            self._gpu_fallback_reason = (
+                                f"GPU offload load failed via {kind} handler "
+                                f"(n_gpu_layers={resolved_layers}): {exc}; "
+                                f"CPU fallback also failed: {fallback_exc}"
+                            )
+                            logger.warning("VLM CPU fallback via %s handler also failed: %s", kind, fallback_exc)
+                            if self._handler_factory is not None or self._loader is not None:
+                                break  # injected seam: stop after the deterministic attempts
+                            continue
+                        self._active_handler = kind
+                        self._active_n_gpu_layers = 0
+                        self._gpu_fallback_reason = (
+                            f"GPU offload load failed via {kind} handler "
+                            f"(n_gpu_layers={resolved_layers}): {exc}; fell back to CPU"
+                        )
+                        self.error = None
+                        logger.info("VLM model loaded with %s handler on CPU (GPU fallback)", kind)
+                        return True
                     if self._handler_factory is not None or self._loader is not None:
                         break  # injected seam: a single attempt keeps tests deterministic
                     logger.warning("VLM load via %s handler failed: %s", kind, exc)
+            self._active_n_gpu_layers = None
             self.error = f"model load failed: {last_error}"
             logger.warning("VLM model unavailable: %s", last_error)
             return False
@@ -520,6 +717,7 @@ class VLMVisionPlugin(JarvisPlugin):
             self._forced_handler = order[idx + 1]
             self.model = None
             self._active_handler = None
+            self._active_n_gpu_layers = None
             try:
                 if not await self._ensure_model():
                     reason = self.error or f"inference failed: {exc}"
@@ -542,6 +740,8 @@ class VLMVisionPlugin(JarvisPlugin):
             "prompt": prompt,
             "model": MODEL_DISPLAY_NAME,
             "handler": self._active_handler,
+            "n_gpu_layers": self._active_n_gpu_layers,
+            "gpu_fallback_reason": self._gpu_fallback_reason,
             "inference_ms": elapsed_ms,
             "image": {**info, "mime": "image/png", "size_bytes": len(raw)},
             "mmproj": mmproj.name if mmproj else None,
