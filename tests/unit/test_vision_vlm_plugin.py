@@ -364,6 +364,161 @@ def test_describe_invalid_image_is_graceful(tmp_path):
     assert "invalid image" in bad_bytes["error"]
 
 
+# ── audit regressions: explicit paths, config guards, budgets, handler chain ──
+
+def test_explicit_missing_model_path_is_not_masked_by_model_dir_files(tmp_path):
+    (tmp_path / MODEL_FILENAME).write_bytes(b"GGUF-fake-model")
+    (tmp_path / MMPROJ_FILENAME).write_bytes(b"GGUF-fake-mmproj")
+    plugin = VLMVisionPlugin(
+        loader=FakeLlama,
+        handler_factory=lambda clip_model_path: FakeHandler(clip_model_path),
+        model_dir=str(tmp_path),
+        model_path=str(tmp_path / "elsewhere" / "custom-missing.gguf"),
+    )
+    status = asyncio.run(plugin._tool_status())
+    assert status["available"] is False
+    assert status["model_present"] is False
+    assert "configured model_path not found" in status["reason"]
+    assert "custom-missing.gguf" in status["reason"]
+    FakeLlama.instances.clear()
+    result = asyncio.run(plugin._tool_describe(make_test_image_b64()))
+    assert result["available"] is False
+    assert FakeLlama.instances == []  # never silently loads the substitute file
+
+
+def test_explicit_missing_mmproj_path_is_not_masked_by_model_dir_files(tmp_path):
+    (tmp_path / MODEL_FILENAME).write_bytes(b"GGUF-fake-model")
+    (tmp_path / MMPROJ_FILENAME).write_bytes(b"GGUF-fake-mmproj")
+    plugin = VLMVisionPlugin(
+        loader=FakeLlama,
+        handler_factory=lambda clip_model_path: FakeHandler(clip_model_path),
+        model_dir=str(tmp_path),
+        mmproj_path=str(tmp_path / "elsewhere" / "missing-projector.gguf"),
+    )
+    status = asyncio.run(plugin._tool_status())
+    assert status["available"] is False
+    assert status["model_present"] is True
+    assert status["mmproj_present"] is False
+    assert "configured mmproj_path not found" in status["reason"]
+    assert "missing-projector.gguf" in status["reason"]
+
+
+def test_explicit_model_path_directory_and_bare_filename_still_resolve(tmp_path):
+    (tmp_path / MODEL_FILENAME).write_bytes(b"GGUF-fake-model")
+    (tmp_path / MMPROJ_FILENAME).write_bytes(b"GGUF-fake-mmproj")
+    factory = lambda clip_model_path: FakeHandler(clip_model_path)  # noqa: E731
+    by_dir = VLMVisionPlugin(
+        loader=FakeLlama, handler_factory=factory,
+        model_dir=str(tmp_path / "nope"), model_path=str(tmp_path),
+    )
+    status = asyncio.run(by_dir._tool_status())
+    assert status["available"] is True
+    assert status["model_path"] == str(tmp_path / MODEL_FILENAME)
+    by_name = VLMVisionPlugin(
+        loader=FakeLlama, handler_factory=factory,
+        model_dir=str(tmp_path), model_path=MODEL_FILENAME,
+    )
+    status = asyncio.run(by_name._tool_status())
+    assert status["available"] is True
+    assert status["model_path"] == str(tmp_path / MODEL_FILENAME)
+
+
+def test_setup_invalid_numeric_config_keeps_prior_values(tmp_path):
+    plugin = VLMVisionPlugin(loader=FakeLlama, model_dir=str(tmp_path))
+    asyncio.run(plugin.setup(make_context(vision_vlm={
+        "n_ctx": "abc", "n_threads": "x", "max_tokens": "lots",
+        "temperature": "hot", "max_image_side": "wide",
+    })))
+    assert (plugin.n_ctx, plugin.n_threads, plugin.max_tokens,
+            plugin.temperature, plugin.max_image_side) == (4096, 0, 512, 0.2, 1024)
+    assert plugin.model is None  # still lazy, setup did not raise
+    # A valid field in the same dict still applies; the invalid one is kept.
+    asyncio.run(plugin.setup(make_context(vision_vlm={"n_ctx": 8192, "temperature": "hot"})))
+    assert plugin.n_ctx == 8192
+    assert plugin.temperature == 0.2
+
+
+def test_nonpositive_token_budgets_fall_back_not_pass_through(tmp_path):
+    plugin = make_plugin(tmp_path)
+    image = make_test_image_b64()
+    asyncio.run(plugin._tool_ocr(image, max_tokens=0))
+    assert FakeLlama.last_max_tokens == 128  # tight OCR budget, never 512
+    asyncio.run(plugin._tool_ocr(image, max_tokens=-5))
+    assert FakeLlama.last_max_tokens == 128  # never negative to llama.cpp
+    asyncio.run(plugin._tool_ocr(image, max_tokens=64))
+    assert FakeLlama.last_max_tokens == 64
+    asyncio.run(plugin._tool_describe(image, max_tokens=-1))
+    assert FakeLlama.last_max_tokens == 512  # plugin default
+    asyncio.run(plugin._tool_describe(image, max_tokens=256))
+    assert FakeLlama.last_max_tokens == 256
+
+
+def test_handler_order_tolerates_whitespace_and_case(tmp_path):
+    plugin = make_plugin(tmp_path)
+    plugin.chat_handler = " AUTO "
+    assert plugin._handler_order() == ("mtmd", "qwen25vl", "llava15")
+    plugin.chat_handler = " MtMd "
+    assert plugin._handler_order() == ("mtmd",)
+
+
+def test_tool_result_reports_active_n_gpu_layers_alias(tmp_path):
+    FakeLlama.instances.clear()
+    plugin = _gpu_test_plugin(tmp_path, FakeLlama, n_gpu_layers="auto", gpu_probe=lambda: True)
+    result = asyncio.run(plugin._tool_describe(make_test_image_b64()))
+    assert result["available"] is True
+    assert result["active_n_gpu_layers"] == AUTO_GPU_LAYERS
+    assert result["n_gpu_layers"] == AUTO_GPU_LAYERS
+
+
+def _inference_chain_plugin(tmp_path, failing):
+    """Plugin with NO constructor seams (so inference fallback is live),
+    but _make_handler/_load_llama_class patched per-instance so no real
+    weights are loaded. Returns (plugin, chat_attempts, load_order)."""
+    (tmp_path / MODEL_FILENAME).write_bytes(b"GGUF-fake-model")
+    (tmp_path / MMPROJ_FILENAME).write_bytes(b"GGUF-fake-mmproj")
+    attempts: list[str] = []
+    load_order: list[str] = []
+
+    class ChainFakeLlama:
+        def __init__(self, model_path=None, chat_handler=None, **kwargs):
+            self.kind = chat_handler[1]
+            load_order.append(self.kind)
+
+        def create_chat_completion(self, messages=None, max_tokens=None, temperature=None):
+            attempts.append(self.kind)
+            if self.kind in failing:
+                raise RuntimeError(f"{self.kind} inference boom")
+            return {"choices": [{"message": {"content": f"{self.kind} worked"}}]}
+
+    plugin = VLMVisionPlugin(model_dir=str(tmp_path))
+    plugin._runtime_installed = lambda: True
+    plugin._make_handler = lambda kind, mmproj, n_gpu_layers=0: ("handler", kind)
+    plugin._load_llama_class = lambda: ChainFakeLlama
+    return plugin, attempts, load_order
+
+
+def test_inference_failure_falls_through_full_handler_chain(tmp_path):
+    plugin, attempts, load_order = _inference_chain_plugin(tmp_path, failing={"mtmd", "qwen25vl"})
+    result = asyncio.run(plugin._tool_describe(make_test_image_b64()))
+    assert result["available"] is True
+    assert result["text"] == "llava15 worked"
+    assert result["handler"] == "llava15"
+    assert attempts == ["mtmd", "qwen25vl", "llava15"]
+    assert load_order == ["mtmd", "qwen25vl", "llava15"]
+
+
+def test_inference_failure_all_handlers_unloads_failing_model(tmp_path):
+    plugin, attempts, _ = _inference_chain_plugin(
+        tmp_path, failing={"mtmd", "qwen25vl", "llava15"}
+    )
+    result = asyncio.run(plugin._tool_describe(make_test_image_b64()))
+    assert result["available"] is False
+    assert "inference failed" in result["reason"]
+    assert attempts == ["mtmd", "qwen25vl", "llava15"]
+    assert plugin.model is None  # broken last handler is not left loaded
+    assert plugin._active_handler is None
+
+
 # ── real-inference smoke (runs when the downloaded weights are present) ─────
 
 _REAL_MODEL = DEFAULT_MODEL_DIR / MODEL_FILENAME

@@ -144,6 +144,51 @@ def parse_n_gpu_layers(value: Any) -> int | str:
     return int(value)
 
 
+def _positive_token_budget(value: Any, default: int) -> int:
+    """Return ``value`` as a token budget, or ``default`` when not positive.
+
+    ``None``/bools/non-numeric values and zero/negative budgets all fall
+    back to ``default`` so an explicit ``max_tokens=0`` (or a negative
+    value passed straight through to llama.cpp) can never silently
+    widen OCR to the describe-sized default or worse.
+    """
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _config_int(cfg: dict[str, Any], key: str, default: int) -> int:
+    """``cfg[key]`` as int, keeping ``default`` (with a warning) if invalid."""
+    if key not in cfg:
+        return default
+    raw = cfg[key]
+    if not isinstance(raw, bool):
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            pass
+    logger.warning("Ignoring invalid vision_vlm.%s=%r; keeping %r", key, raw, default)
+    return default
+
+
+def _config_float(cfg: dict[str, Any], key: str, default: float) -> float:
+    """``cfg[key]`` as float, keeping ``default`` (with a warning) if invalid."""
+    if key not in cfg:
+        return default
+    raw = cfg[key]
+    if not isinstance(raw, bool):
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            pass
+    logger.warning("Ignoring invalid vision_vlm.%s=%r; keeping %r", key, raw, default)
+    return default
+
+
 def probe_gpu_offload_supported() -> bool:
     """True when the installed llama.cpp build can offload layers to a GPU.
 
@@ -358,8 +403,8 @@ class VLMVisionPlugin(JarvisPlugin):
             )
         if self.model_dir is None:
             self.model_dir = cfg.get("model_dir") or cfg.get("dir")
-        self.n_ctx = int(cfg.get("n_ctx", self.n_ctx))
-        self.n_threads = int(cfg.get("n_threads", self.n_threads))
+        self.n_ctx = _config_int(cfg, "n_ctx", self.n_ctx)
+        self.n_threads = _config_int(cfg, "n_threads", self.n_threads)
         if "n_gpu_layers" in cfg or "gpu_layers" in cfg:
             raw_gpu_layers = cfg.get("n_gpu_layers", cfg.get("gpu_layers"))
             try:
@@ -367,10 +412,10 @@ class VLMVisionPlugin(JarvisPlugin):
             except ValueError as exc:
                 # Bad user config must not crash the kernel: keep prior value.
                 logger.warning("Ignoring invalid vision_vlm.n_gpu_layers=%r: %s", raw_gpu_layers, exc)
-        self.max_tokens = int(cfg.get("max_tokens", self.max_tokens))
-        self.temperature = float(cfg.get("temperature", self.temperature))
+        self.max_tokens = _config_int(cfg, "max_tokens", self.max_tokens)
+        self.temperature = _config_float(cfg, "temperature", self.temperature)
         self.chat_handler = str(cfg.get("chat_handler") or cfg.get("handler") or self.chat_handler)
-        self.max_image_side = int(cfg.get("max_image_side", self.max_image_side))
+        self.max_image_side = _config_int(cfg, "max_image_side", self.max_image_side)
         logger.info(
             "VLM plugin ready: handler=%s n_ctx=%s n_gpu_layers=%s (lazy load)",
             self.chat_handler, self.n_ctx, self.n_gpu_layers,
@@ -403,11 +448,23 @@ class VLMVisionPlugin(JarvisPlugin):
                 return candidate
         return None
 
-    def _resolve_files(self) -> tuple[Optional[Path], Optional[Path], Path, Optional[Path], Optional[Path]]:
-        """Return (model, mmproj, default_dir, configured_model, configured_mmproj)."""
+    def _resolve_files(
+        self,
+    ) -> tuple[Optional[Path], Optional[Path], Path, Optional[Path], Optional[Path], Optional[Path], Optional[Path]]:
+        """Return (model, mmproj, dir, configured_model, configured_mmproj,
+        missing_model, missing_mmproj).
+
+        An explicitly configured ``model_path``/``mmproj_path`` that cannot
+        be found is reported via ``missing_*`` and NOT masked by a
+        substitute file discovered in the model dir: silently loading a
+        different GGUF than the operator asked for would be dishonest.
+        A bare filename is also looked up inside the model dir.
+        """
         directory = self._default_dir()
         configured_model: Optional[Path] = None
         configured_mmproj: Optional[Path] = None
+        missing_model: Optional[Path] = None
+        missing_mmproj: Optional[Path] = None
 
         if self.model_path:
             resolved = _resolve(self.model_path)
@@ -415,19 +472,45 @@ class VLMVisionPlugin(JarvisPlugin):
                 configured_model = resolved
             elif resolved.is_dir():
                 directory = resolved
+            else:
+                in_dir = directory / Path(self.model_path).name
+                if in_dir.is_file():
+                    configured_model = in_dir
+                else:
+                    missing_model = resolved
+
+        model = configured_model or (
+            None
+            if missing_model is not None
+            else self._find_in(
+                directory, MODEL_FILENAME, "Qwen3VL-2B-Instruct-*.gguf", exclude_mmproj=True
+            )
+            or self._find_in(directory, MODEL_FILENAME, "*.gguf", exclude_mmproj=True)
+        )
+        search_dir = model.parent if model is not None else directory
+
         if self.mmproj_path:
             resolved = _resolve(self.mmproj_path)
             if resolved.is_file():
                 configured_mmproj = resolved
+            else:
+                in_dir = search_dir / Path(self.mmproj_path).name
+                if in_dir.is_file():
+                    configured_mmproj = in_dir
+                else:
+                    missing_mmproj = resolved
 
-        model = configured_model or self._find_in(
-            directory, MODEL_FILENAME, "Qwen3VL-2B-Instruct-*.gguf", exclude_mmproj=True
-        ) or self._find_in(directory, MODEL_FILENAME, "*.gguf", exclude_mmproj=True)
-        search_dir = model.parent if model is not None else directory
-        mmproj = configured_mmproj or self._find_in(
-            search_dir, MMPROJ_FILENAME, "mmproj-*.gguf", exclude_mmproj=False
+        mmproj = configured_mmproj or (
+            None
+            if missing_mmproj is not None
+            else self._find_in(
+                search_dir, MMPROJ_FILENAME, "mmproj-*.gguf", exclude_mmproj=False
+            )
         )
-        return model, mmproj, directory, configured_model, configured_mmproj
+        return (
+            model, mmproj, directory, configured_model, configured_mmproj,
+            missing_model, missing_mmproj,
+        )
 
     def _runtime_installed(self) -> bool:
         return self._loader is not None or importlib.util.find_spec("llama_cpp") is not None
@@ -435,7 +518,7 @@ class VLMVisionPlugin(JarvisPlugin):
     def _handler_order(self) -> tuple[str, ...]:
         if self._forced_handler:
             return (self._forced_handler,)
-        requested = str(self.chat_handler or "auto").lower()
+        requested = str(self.chat_handler or "auto").strip().lower()
         if requested == "auto":
             return _AUTO_HANDLER_ORDER
         if requested in ("qwen2vl", "qwen25-vl", "qwen25vl"):
@@ -447,7 +530,7 @@ class VLMVisionPlugin(JarvisPlugin):
         return (requested,)
 
     def model_status(self) -> dict[str, Any]:
-        model, mmproj, directory, _, _ = self._resolve_files()
+        model, mmproj, directory, _, _, missing_model, missing_mmproj = self._resolve_files()
         has_runtime = self._runtime_installed()
         model_present = model is not None and model.is_file()
         mmproj_present = mmproj is not None and mmproj.is_file()
@@ -460,15 +543,27 @@ class VLMVisionPlugin(JarvisPlugin):
         else:
             missing: list[str] = []
             if not model_present:
-                missing.append(
-                    f"GGUF model not found in {directory} "
-                    f"(expected {MODEL_FILENAME} from {SOURCE_REPO})"
-                )
+                if missing_model is not None:
+                    missing.append(
+                        f"configured model_path not found: {missing_model} "
+                        f"(explicitly configured; not falling back to a substitute in {directory})"
+                    )
+                else:
+                    missing.append(
+                        f"GGUF model not found in {directory} "
+                        f"(expected {MODEL_FILENAME} from {SOURCE_REPO})"
+                    )
             if not mmproj_present:
-                missing.append(
-                    f"mmproj projector not found in {directory} "
-                    f"(expected {MMPROJ_FILENAME} from {SOURCE_REPO})"
-                )
+                if missing_mmproj is not None:
+                    missing.append(
+                        f"configured mmproj_path not found: {missing_mmproj} "
+                        f"(explicitly configured; not falling back to a substitute in {directory})"
+                    )
+                else:
+                    missing.append(
+                        f"mmproj projector not found in {directory} "
+                        f"(expected {MMPROJ_FILENAME} from {SOURCE_REPO})"
+                    )
             if not has_runtime:
                 missing.append(
                     "llama-cpp-python is not installed; "
@@ -490,7 +585,7 @@ class VLMVisionPlugin(JarvisPlugin):
             "model_present": model_present,
             "mmproj_present": mmproj_present,
             "source_repo": SOURCE_REPO,
-            "files": [_file_info(model), _file_info(mmproj)],
+            "files": [_file_info(model or missing_model), _file_info(mmproj or missing_mmproj)],
             "chat_handler": self.chat_handler,
             "active_handler": self._active_handler,
             "n_ctx": self.n_ctx,
@@ -567,11 +662,13 @@ class VLMVisionPlugin(JarvisPlugin):
         return Llama
 
     def _load_sync(self, handler_kind: str, n_gpu_layers: Optional[int] = None) -> Any:
-        model, mmproj, directory, _, _ = self._resolve_files()
+        model, mmproj, directory, _, _, missing_model, missing_mmproj = self._resolve_files()
         if model is None:
-            raise FileNotFoundError(f"GGUF model not found in {directory}")
+            where = f"configured model_path not found: {missing_model}" if missing_model else f"GGUF model not found in {directory}"
+            raise FileNotFoundError(where)
         if mmproj is None:
-            raise FileNotFoundError(f"mmproj projector not found in {directory}")
+            where = f"configured mmproj_path not found: {missing_mmproj}" if missing_mmproj else f"mmproj projector not found in {directory}"
+            raise FileNotFoundError(where)
         resolved_layers = self._resolve_n_gpu_layers(n_gpu_layers)
         llama_cls = self._load_llama_class()
         handler = self._make_handler(handler_kind, mmproj, resolved_layers)
@@ -698,39 +795,56 @@ class VLMVisionPlugin(JarvisPlugin):
             reason = self.error or self.model_status()["reason"]
             return {"available": False, "error": reason, "reason": reason, "text": ""}
 
-        tokens = int(max_tokens or self.max_tokens)
+        tokens = _positive_token_budget(max_tokens, _positive_token_budget(self.max_tokens, 512))
         temp = float(self.temperature if temperature is None else temperature)
         loop = asyncio.get_running_loop()
         start = time.perf_counter()
         try:
             text = await loop.run_in_executor(None, self._chat_sync, data_url, prompt, tokens, temp)
         except Exception as exc:  # noqa: BLE001
-            # One automatic retry with the next handler (auto mode only):
-            # e.g. an mtmd-incompatible projector may still work via the
-            # legacy CLIP handler and vice versa.
+            # Automatic retries with the remaining handlers (auto mode
+            # only), in order: e.g. an mtmd-incompatible projector may
+            # still work via a legacy CLIP handler and vice versa. Every
+            # remaining kind is tried, not just the next one.
             order = self._handler_order()
             idx = order.index(self._active_handler) if self._active_handler in order else -1
             if self._handler_factory is not None or self._loader is not None or idx < 0 or idx + 1 >= len(order):
                 reason = f"inference failed: {exc}"
                 self.error = reason
                 return {"available": False, "error": reason, "reason": reason, "text": ""}
-            self._forced_handler = order[idx + 1]
-            self.model = None
-            self._active_handler = None
-            self._active_n_gpu_layers = None
+            errors = [f"{self._active_handler}: {exc}"]
+            text = ""
+            succeeded = False
             try:
-                if not await self._ensure_model():
-                    reason = self.error or f"inference failed: {exc}"
-                    return {"available": False, "error": reason, "reason": reason, "text": ""}
-                text = await loop.run_in_executor(None, self._chat_sync, data_url, prompt, tokens, temp)
-            except Exception as retry_exc:  # noqa: BLE001
-                reason = f"inference failed: {exc}; fallback handler also failed: {retry_exc}"
-                self.error = reason
-                return {"available": False, "error": reason, "reason": reason, "text": ""}
+                for next_kind in order[idx + 1:]:
+                    self._forced_handler = next_kind
+                    self.model = None
+                    self._active_handler = None
+                    self._active_n_gpu_layers = None
+                    if not await self._ensure_model():
+                        errors.append(f"{next_kind}: {self.error or 'model load failed'}")
+                        continue
+                    try:
+                        text = await loop.run_in_executor(None, self._chat_sync, data_url, prompt, tokens, temp)
+                        succeeded = True
+                        break
+                    except Exception as retry_exc:  # noqa: BLE001
+                        errors.append(f"{next_kind}: {retry_exc}")
+                        continue
             finally:
                 self._forced_handler = None
+            if not succeeded:
+                reason = "inference failed: " + "; ".join(errors)
+                self.error = reason
+                # No handler could run inference: drop the last-loaded
+                # (failing) model so the next call restarts from the
+                # primary handler instead of reusing a broken one.
+                self.model = None
+                self._active_handler = None
+                self._active_n_gpu_layers = None
+                return {"available": False, "error": reason, "reason": reason, "text": ""}
         elapsed_ms = (time.perf_counter() - start) * 1000.0
-        _, mmproj, _, _, _ = self._resolve_files()
+        _, mmproj, _, _, _, _, _ = self._resolve_files()
         return {
             "available": True,
             "error": None,
@@ -741,6 +855,7 @@ class VLMVisionPlugin(JarvisPlugin):
             "model": MODEL_DISPLAY_NAME,
             "handler": self._active_handler,
             "n_gpu_layers": self._active_n_gpu_layers,
+            "active_n_gpu_layers": self._active_n_gpu_layers,
             "gpu_fallback_reason": self._gpu_fallback_reason,
             "inference_ms": elapsed_ms,
             "image": {**info, "mime": "image/png", "size_bytes": len(raw)},
@@ -778,7 +893,7 @@ class VLMVisionPlugin(JarvisPlugin):
         # extracted line to the cap on simple images (verified live).
         result = await self._run_vision(
             image_b64, prompt or DEFAULT_OCR_PROMPT,
-            max_tokens=max_tokens if max_tokens is not None else 128,
+            max_tokens=_positive_token_budget(max_tokens, 128),
             temperature=temperature,
         )
         result.setdefault("ocr_text", result.get("text", ""))

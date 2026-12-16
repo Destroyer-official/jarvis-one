@@ -56,6 +56,28 @@ archive/
 *.msgpack
 *.zip
 
+# ── Recent-wave artifacts (explicit; also covered by models/ + artifacts/) ────
+# Defense-in-depth if the blanket rules above are ever narrowed.
+models/audio/sherpa/
+models/vision/omniparser/
+models/vision/rf-detr*
+models/audio/qwen3-tts/
+models/reranker/
+artifacts/paddle-env/
+artifacts/paddle-cache/
+artifacts/pytest-tmp*/
+
+# Packaged Java binaries elsewhere. Deliberate exception: the tracked,
+# SHA256-verified Burp extension below (see integrations/burp/AGENTS.md).
+# Whether to keep that ~22 MB jar tracked is a maintainer decision — the
+# negation only preserves the current intentional exception.
+*.jar
+!integrations/burp/Custom-AI-Agent-full-1.0.0.jar
+
+# Intentionally tracked (small, SAPI-synthesized, referenced by
+# scripts/eval/golden/stt_transcription.jsonl) — do NOT ignore:
+#   scripts/eval/golden/audio/*.wav
+
 # ── Runtime state / logs / captures ──────────────────────────────────────────
 **/jarvis_memory/
 **/jarvis_memory.db

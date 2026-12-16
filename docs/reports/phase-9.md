@@ -910,3 +910,58 @@ Built by 10 parallel agents + foreground integration, each with real proofs:
 Wave-1 VLM agent's own report was superseded by foreground verification
 (describe pixel-accurate) plus the wave-3 Vulkan agent's work on the same
 plugin; no capability is claimed beyond what was executed.
+
+## 20. Post-1.0 follow-up 12 — wave 4: Burp live, Parakeet solved, MCP Apps, chunked QA/coverage tooling
+
+- **Burp MCP endpoint LIVE**: official Community jar downloaded/verified,
+  extension pre-registered, GUI driven to enable the MCP server
+  (127.0.0.1:9876, unsafe/external off). Real acceptance PASS: connected,
+  51 tools, scope allow/deny correct, active calls gated. (Endpoint lives
+  while Burp runs; the acceptance script's stale `allowed` key was fixed
+  to the real `in_scope` shape.)
+- **Parakeet solved**: root cause was the generic transducer path, not
+  the model — `model_type="nemo_transducer"` transcribes word-perfect on
+  sherpa-onnx 2.0.4; plugin prefers parakeet-v3-patched → float →
+  Moonshine. (Earlier "crashes on every version" verdict superseded.)
+- **OmniParser**: detector real (hash-verified weights, 16 boxes on
+  generated GUI incl. Search @0.939); Florence captioner incompatible
+  with transformers 5.27 (three proven routes) — honest boxes-only
+  fallback (`best_match: null`), caption weights deleted.
+- **PaddleOCR-VL proven natively**: isolated `artifacts\paddle-env`
+  (main venv untouched), real document→Markdown/table extraction;
+  `document_paddleocr` plugin via subprocess worker (~2–3 min/page CPU).
+- **MCP Apps**: `ui://jarvis/dashboard` live-rendered resource +
+  `mcp.dashboard` tool, proven over stdio (2025 sieve drops the
+  extensions capability — documented).
+- **VLM Vulkan**: offload engages on Vega 8 but end-to-end speedup
+  unreliable (reversed when uncontended) + native-abort risk under RAM
+  pressure → CPU default kept, tested `auto` opt-in. VLM completeness
+  audit fixed 6 bugs (silent model substitution, handler fallback,
+  setup crash on bad numerics, token-budget fallthrough, alias field).
+- **Eval extensions**: STT suite (sherpa+whisper WER 0.000) + rerank
+  suite (hybrid corrects BM25 miss); full eval 19/19.
+- **Gateway**: TrustedHost DNS-rebinding guard + `/docs`/`/redoc`/
+  `/openapi.json` token gating (security re-audit found+fixed the
+  `/redoc` bypass; 113-case matrix). Route contract suite: 61 tests,
+  zero kwarg drift.
+- **Tooling**: chunked test runner (`scripts/dev/run_tests_chunked.ps1`,
+  crash-retry + incremental summary), chunked coverage in
+  `coverage_report.py --chunked` (survives native crashes, explicit
+  INCOMPLETE caveat; measured 66.0%/28.8% over completed chunks),
+  WSL/Docker recreate scripts, Ollama ONLOGON scheduled task.
+- **BGE-M3 rejected on evidence** (tie, slower, larger; download deleted).
+
+### Verification (§20)
+
+| Check | Result |
+|---|---|
+| Tests collected | 1050 unit + 88 integration = **1138** |
+| Executed green | unit chunks 290+162+475, h–o remainder re-run 162, security matrix 113, VLM audit suite, integration 88, e2e 50/50, eval 19/19 (1 opt-in TTS skip; verified separately with env) |
+| Burp acceptance | **PASS** (51 tools, scope, gating) |
+| Smoke | 24 plugins, 114 routes, doctor green |
+| Coverage | chunked run: 66.0% modern / 28.8% overall over completed chunks (unit-h-o excluded after native embedder crash ×2 — explicit INCOMPLETE, not a silent pass) |
+
+Known flakes (documented, not hidden): torch/safetensors embedder load
+intermittently aborts natively under memory pressure in long single-process
+runs (passes on retry/isolation); PaddleOCR/VLM real smokes can fail under
+extreme parallel-agent RAM contention and pass standalone.

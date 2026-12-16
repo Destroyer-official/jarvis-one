@@ -3,8 +3,9 @@ STT Sherpa Plugin — sherpa-onnx speech-to-text.
 
 Real offline inference via ``sherpa-onnx`` (``OfflineRecognizer``), alongside
 the faster-whisper plugin. Models live under ``models/audio/sherpa/`` and
-are auto-detected in priority order: Moonshine base int8, then Moonshine
-tiny int8 (the model actually present and verified here).
+are auto-detected in priority order: Parakeet-v3-patched (int8, proven),
+Parakeet-v3-float (fp32, proven), Moonshine base int8, Moonshine tiny int8
+(see "Model directory resolution" below).
 
 Parakeet-TDT note (proven with sherpa-onnx 2.0.4): the v3 exports
 (``csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3`` fp32 and ``...-v3-int8``)

@@ -9,7 +9,7 @@ the optional Ollama probe and any model you choose to download yourself.
 |---|---|
 | Python **3.12** | `>=3.10,<3.13`. Do **not** use 3.15. |
 | [uv](https://github.com/astral-sh/uv) | Recommended; the repo venv was built with it. |
-| Ollama (optional) | Local model server. |
+| Ollama (optional) | Local model server. On this dev machine it is installed (`ollama.exe`), with models stored on D: via `OLLAMA_MODELS=D:\ollama-models`; `GET http://127.0.0.1:11434/api/tags` lists `qwen2.5:3b` and `jarvis doctor`'s Ollama check is green. |
 | Docker (optional) | See [`docker/README.md`](../docker/README.md); not required. |
 
 ## 2. Install
@@ -104,11 +104,12 @@ Nothing is downloaded automatically.
 
 ### New local capabilities
 
-Five plugins were added after the Docker images were built. None adds a new
+Seven plugins were added after the Docker images were built. None adds a new
 REST route — call them as tools (`rerank.*`, `vlm.*`, `stt_sherpa.*`,
-`rfdetr.*`, `tts_qwen3.*`) via the registry/MCP. Reranking additionally runs
+`rfdetr.*`, `tts_qwen3.*`, `omniparser.*`, `document_paddleocr.*`) via the
+registry/MCP. Reranking additionally runs
 automatically inside memory recall (`POST /api/memory/recall`). Enable the
-four off-by-default ones in `configs/plugins.yaml` as above; each loads its
+off-by-default ones in `configs/plugins.yaml` as above; each loads its
 model lazily and reports `available: false` when its weights/runtime are
 missing.
 
@@ -128,13 +129,18 @@ missing.
   (`requirements/models.txt`); CPU inference by default.
 - **sherpa-onnx STT (`stt_sherpa`, off).** `stt_sherpa.transcribe` /
   `stt_sherpa.status`; `sherpa-onnx` ships in `requirements/voice.txt`.
-  Models auto-detect under `models/audio/sherpa/` in the order Moonshine
-  base int8, then Moonshine tiny int8 (override with
-  `JARVIS_SHERPA_MODEL_DIR` or `stt_sherpa.model_dir`). **Parakeet crash
-  note:** the Parakeet-TDT int8 v2/v3 exports abort natively in
-  sherpa-onnx 2.0.4 at load (`vocab_size` missing — process abort), so they
-  are quarantined as `DISABLED-*` dirs and never auto-selected; use
-  Moonshine.
+  Models auto-detect under `models/audio/sherpa/` in the order
+  `parakeet-v3-patched` (int8), `parakeet-v3-float` (fp32), Moonshine base
+  int8, Moonshine tiny int8 (override with `JARVIS_SHERPA_MODEL_DIR` or
+  `stt_sherpa.model_dir`; `DISABLED-*` quarantine dirs are skipped).
+  **Parakeet note (updated):** the Parakeet-TDT v3 exports abort in
+  sherpa-onnx 2.0.4 on the *generic* transducer path (`vocab_size` missing
+  from the decoder metadata — process abort), but they work through
+  sherpa-onnx's NeMo transducer path: the plugin detects Parakeet models
+  and loads them with `model_type="nemo_transducer"`, which reads
+  `vocab_size`/`feat_dim` from the *encoder* metadata. Both the fp32 and
+  int8 v3 exports transcribe correctly that way; `parakeet-v3-patched` is
+  the preferred on-disk model (Moonshine remains the fallback).
 - **RF-DETR detection (`vision_rfdetr`, off).** `rfdetr.detect` /
   `rfdetr.status` via ONNX Runtime only (no `rfdetr`/`torch` import at
   inference). Default weights: `models/vision/rf-detr-nano.onnx` (Nano,
@@ -148,6 +154,28 @@ missing.
   `tts_qwen3.status` start nothing; the first `synthesize` spawns
   `llama-server` on `127.0.0.1:18081` (default), waits for `/health`, reuses
   it for later calls, and `teardown` stops it — no separate service to run.
+- **OmniParser GUI grounding (`vision_omniparser`, off).**
+  `omniparser.ground` / `omniparser.status` over a base64 screenshot, using
+  the OmniParser v2 icon detector (`icon_detect/model.pt`, Ultralytics
+  `YOLO`) under `models/vision/omniparser/`. **Honest caveat:
+  detector-only in this environment.** Its Florence-2 captioner checkpoint
+  is a remote-code checkpoint that transformers 5.x cannot load (native
+  processor/model paths fail or would silently mismatch weights; upstream
+  remote code crashes on 5.x), so captions come back empty and labelled
+  `caption_source: "unavailable"`, and no query match is claimed
+  (`best_match: null`) without a caption signal. Boxes are real detector
+  output; nothing is fabricated. See
+  `src/jarvis_one/plugins/vision_omniparser/README.md`.
+- **PaddleOCR-VL document parsing (`document_paddleocr`, off).**
+  `document_paddleocr.parse` / `document_paddleocr.status` → Markdown plus
+  ordered blocks. **Honest caveats:** it never imports `paddleocr` in the
+  main process — it runs an isolated subprocess (`python -S`) against a
+  separate pip `--target` env at `artifacts/paddle-env` with its own cache
+  at `artifacts/paddle-cache` (~2.4 GB of weights downloaded on first
+  parse; install commands are in `document_paddleocr.status`'s
+  `install_hint` and the plugin README). CPU inference is slow by design:
+  cold start incl. download ~775 s and ~190 s warm for one 1200×800 page on
+  this machine, so the default subprocess timeout is 1800 s.
 
 Containers follow the same rule as before: images built before these plugins
 need a rebuild to include them, and a non-loopback container bind still
@@ -165,10 +193,14 @@ curl.exe -X POST http://127.0.0.1:8000/api/chat `
 
 OpenAPI docs: <http://127.0.0.1:8000/docs>
 
-Chat generates through the kernel model router. With no Ollama service and no
+Chat generates through the kernel model router. On this dev machine
+Ollama is installed with its models on D: (`OLLAMA_MODELS=D:\ollama-models`,
+`qwen2.5:3b` present per `/api/tags`), so `jarvis doctor` reports the
+backend available out of the box. With no Ollama service and no
 local model configured, the response is an explicit degraded message naming
 each backend it tried; the turn is still stored in memory. Start Ollama
-(`ollama pull qwen2.5:3b`) or point `model_backends.legacy[].path` at a local
+(`ollama serve`, then `ollama pull qwen2.5:3b` if the model is not listed
+by `GET /api/tags`) or point `model_backends.legacy[].path` at a local
 model directory to get real answers.
 
 | Area | Routes |
@@ -310,8 +342,21 @@ env/set,monitor/sample,watcher/start,watcher/stop}`. Power actions are
 dry-run unless `dry_run: false` **and** `confirm` equals the action name.
 File operations are confined to the repo or user home; clipboard access is
 not path-confined (it is approval-gated and audited by length only).
-Note: the gateway has no authentication layer — it is a loopback tool.
-Keep it bound to `127.0.0.1` (the default) and never expose it to a network;
+Note: the gateway is a loopback tool by default, with an *optional*
+bearer-token layer — it is not unauthenticated-by-design and must not be
+exposed as-is. Set `JARVIS_GATEWAY_TOKEN` (env wins) or
+`gateway.auth_token` in `configs/jarvis.yaml` to a long random value
+(never commit a real token); when a token is configured, `/api/*` (except
+`/api/health`, kept open for healthchecks) plus `/docs` and `/openapi.json`
+require `Authorization: Bearer <token>`, while the bundled console's static
+files (`/`, `/ui/*`) stay open (its API calls still need the header). A
+non-loopback bind with no token refuses to start. Independently, the
+TrustedHost guard rejects requests whose `Host` header is not allowlisted
+with 400 — loopback names (`127.0.0.1`, `localhost`, `::1`/`[::1]`,
+`testserver`) by default, plus anything in `gateway.allowed_hosts` or the
+`JARVIS_GATEWAY_ALLOWED_HOSTS` / `JARVIS__GATEWAY__ALLOWED_HOSTS` env vars
+(a bare `*` is ignored so the guard cannot be silently disabled). Keep it
+bound to `127.0.0.1` (the default) and never expose it to a network;
 CORS is restricted to loopback origins, which is defence in depth, not a
 substitute for not exposing the port. Backups (`jarvis backup`) are plain
 ZIPs without encryption (a SHA-256 manifest is verified on restore) —
@@ -388,6 +433,14 @@ jarvis mcp
 Safe/caution tools run with exactly the arguments the MCP client sends
 (plugin approval gates still apply — pass `approved: true` deliberately);
 dangerous tools are refused unless the server opted in above.
+
+The MCP server also ships an MCP Apps dashboard: the `mcp.dashboard`
+tool carries `_meta.ui.resourceUri` pointing at the
+`ui://jarvis/dashboard` resource (served as `text/html;profile=mcp-app`),
+which UI-capable hosts render as a live status page. The HTML is generated
+at read time from live registry state (plugin/tool counts and status), so
+it never freezes at server-build time; clients without a UI renderer get
+the same live counts as the tool's structured-text result instead.
 
 ```powershell
 $env:JARVIS_ACCEPT_FORGE = "1"

@@ -4,15 +4,21 @@ The container runs the same `jarvis_one` package as a local install. Feature
 plugins are **not** enabled by an image: they still follow
 `configs/plugins.yaml`.
 
-**Images predate the wave-3 plugins.** Builds made before `memory_rerank`,
-`vision_vlm`, `stt_sherpa`, `vision_rfdetr` and `tts_qwen3` existed do not
+**Images predate the wave-3 and newest plugins.** Builds made before
+`memory_rerank`, `vision_vlm`, `stt_sherpa`, `vision_rfdetr`, `tts_qwen3`,
+`vision_omniparser` and `document_paddleocr` existed do not
 contain them (the Dockerfile copies `src/` at build time) — rebuild the
 profile you use to pick them up (see Validation status). A rebuild brings
 the new code (and, in the voice profile, `sherpa-onnx` via
 `requirements/voice.txt`); runtime dependencies not in an image still report
 `available: false` — e.g. `vision_vlm` needs `llama-cpp-python` (not in the
-vision profile), `vision_rfdetr` needs `onnxruntime`, and `tts_qwen3` a
-reachable `llama-server` binary (`JARVIS_LLAMA_SERVER_EXE`).
+vision profile), `vision_rfdetr` needs `onnxruntime`, `tts_qwen3` a
+reachable `llama-server` binary (`JARVIS_LLAMA_SERVER_EXE`),
+`vision_omniparser` its detector weights in the `jarvis-models` volume
+(Florence captions are detector-only anyway: blocked by transformers 5.x),
+and `document_paddleocr` its isolated `artifacts/paddle-env` +
+`artifacts/paddle-cache` runtime, which is **not** installed by any image
+(slow CPU inference: ~190 s warm per page, ~775 s cold incl. download).
 Weights still go in the `jarvis-models` volume; nothing is downloaded.
 
 ## Profiles
@@ -98,23 +104,47 @@ the console, and voice/vision imports (torch CPU family, cv2, ultralytics,
 faster-whisper, kokoro-onnx, sounddevice, onnxruntime) were verified in-image.
 The `research` and `security` profiles reuse the core image/dependency set
 and were validated by `compose config` plus the static checker, not built as
-separate images this round. Those builds also predate the wave-3 plugins
-(`memory_rerank`, `vision_vlm`, `stt_sherpa`, `vision_rfdetr`, `tts_qwen3`),
+separate images this round. Those builds also predate the wave-3 and newest
+plugins (`memory_rerank`, `vision_vlm`, `stt_sherpa`, `vision_rfdetr`,
+`tts_qwen3`, `vision_omniparser`, `document_paddleocr`),
 so they are **not** in the existing images — run
 `docker compose --profile <profile> up --build` to rebuild with them.
 (2026-12-15: the WSL distro that hosted the engine was deleted by owner
-decision to reclaim C: space — JARVIS native does not need it. To use Docker
-again, recreate it briefly: install Ubuntu-24.04 from the Store, install
-Docker Engine + Compose inside it, then rebuild; your first
-`docker compose build` repopulates the cache.)
+decision to reclaim C: space — JARVIS native does not need it. To restore
+Docker (~15 min), run the recreate tooling from the repo root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\dev\recreate-wsl-docker.ps1
+```
+
+It does disk-space preflight (the distro VHDX grows on the install drive;
+warns below 40 GB free, and `-InstallLocation D:\WSL\Ubuntu-24.04` puts the
+VHDX on D: instead — the script checks `wsl --help` and maps it to the
+supported `--location` flag), installs Ubuntu-24.04 with `--no-launch`, then
+stops so you can do the one-time interactive first launch
+(`wsl -d Ubuntu-24.04`, create a UNIX user and password). Re-run the same
+command: it verifies systemd as PID 1, then runs
+`scripts/dev/setup-docker-in-wsl.sh` inside the distro (idempotent
+`docker.io` + `docker-compose-v2` install, service enabled, your user added
+to the `docker` group, `docker version` + hello-world verified). Set
+`JARVIS_GATEWAY_TOKEN` before `up` (see below); your first
+`docker compose build` repopulates the image cache. When you no longer need
+Docker, `wsl --unregister Ubuntu-24.04` in PowerShell reclaims the space
+again.)
 
 **Auth token required in containers.** Images bind `0.0.0.0`, and the gateway
 refuses a non-loopback bind without a token. Set one before `up`:
 `$env:JARVIS_GATEWAY_TOKEN = "<long random token>"` (PowerShell) or
 `export JARVIS_GATEWAY_TOKEN=...` (shell); compose passes it through.
 API clients then send `Authorization: Bearer <token>` (`/api/health` stays
-open for healthchecks). Generate one with
+open for healthchecks; `/docs` and `/openapi.json` are gated too when a
+token is set). Generate one with
 `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+Separately, the TrustedHost guard rejects non-allowlisted `Host` headers
+with 400: loopback names pass by default, so reach the container as
+`localhost:<port>`; for any other hostname set `gateway.allowed_hosts` in
+`configs/jarvis.yaml` or `JARVIS_GATEWAY_ALLOWED_HOSTS` (comma-separated;
+a bare `*` is ignored).
 
 The voice profile also installs `openwakeword` with `--no-deps` (its
 `libportaudio2`/`espeak-ng` apt deps ship in every profile): its

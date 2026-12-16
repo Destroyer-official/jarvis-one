@@ -69,13 +69,13 @@ async def run() -> int:
         print(f"PASS: Burp MCP exposed {len(tools)} tool(s)")
 
         scope = await plugin._tool_scope_check("http://127.0.0.1/")
-        if not scope.get("allowed"):
+        if not scope.get("in_scope", scope.get("allowed")):
             print(f"FAIL: localhost should be inside the default lab scope: {scope}")
             return 1
         print("PASS: scope policy allows the configured lab host")
 
         denied = await plugin._tool_scope_check("https://example.com/")
-        if denied.get("allowed"):
+        if denied.get("in_scope", denied.get("allowed")):
             print(f"FAIL: out-of-scope host was allowed: {denied}")
             return 1
         print("PASS: scope policy denies an unlisted host")

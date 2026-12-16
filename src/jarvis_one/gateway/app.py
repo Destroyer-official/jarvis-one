@@ -371,7 +371,8 @@ app.add_exception_handler(Exception, _unhandled_exception_handler)
 
 # The gateway is a loopback tool by default. CORS is restricted to loopback
 # origins (the bundled console is same-origin). Optional bearer-token auth
-# (JARVIS_GATEWAY_TOKEN) gates /api/* plus the API schema docs when
+# (JARVIS_GATEWAY_TOKEN) gates /api/* plus every API schema/docs surface
+# (/openapi.json, /docs, /redoc, /docs/oauth2-redirect) when
 # configured, and a non-loopback bind without a token refuses to start (see
 # _token_gate / validate_bind_auth). TrustedHostMiddleware (added last, so
 # it runs outermost) rejects non-allowlisted Host headers with 400 before
@@ -392,8 +393,9 @@ async def _token_gate(request, call_next):
     Configure via JARVIS_GATEWAY_TOKEN env var or gateway.auth_token in
     settings. When a token is configured this gates /api/* (except
     /api/health, which stays open for healthchecks) and the schema/docs
-    surfaces /openapi.json and /docs — the raw schema enumerates every
-    route, so it must not stay public just because the routes are gated.
+    surfaces /openapi.json, /docs, /redoc and /docs/oauth2-redirect — the
+    raw schema enumerates every route, so it must not stay public just
+    because the routes are gated.
     When no token is configured, token_authorized() is True and everything
     here stays open, exactly as before. The bundled console (/, /ui/*) is
     same-origin static content and remains open either way; its API calls
@@ -407,7 +409,17 @@ async def _token_gate(request, call_next):
     """
     path = request.url.path
     is_gated_api = path.startswith("/api/") and path != "/api/health"
-    is_gated_docs = path in ("/docs", "/openapi.json")
+    # Every docs/schema surface: /redoc and the Swagger OAuth helper are
+    # docs surfaces too and must not stay public when /docs is gated.
+    # Trailing-slash variants ("/docs/") redirect to the canonical gated
+    # path, so normalize before matching instead of leaking that redirect
+    # to unauthenticated callers.
+    is_gated_docs = path.rstrip("/") in (
+        "/docs",
+        "/redoc",
+        "/docs/oauth2-redirect",
+        "/openapi.json",
+    )
     if request.method != "OPTIONS" and (is_gated_api or is_gated_docs):
         if not token_authorized(bearer_token(request.headers)):
             return JSONResponse(

@@ -33,12 +33,12 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 
 | Area | What works | Default |
 |---|---|---|
-| Kernel | Plugin discovery (22 plugins), lazy per-tool setup, events, safety levels | on |
+| Kernel | Plugin discovery (24 plugins, 128 plugin tools), lazy per-tool setup, events, safety levels | on |
 | Gateway | FastAPI REST + WebSocket + SSE, built-in console at `/`, OpenAPI docs (114 routes) | on |
 | Memory | Five-tier memory, 2,035 migrated turns, backup/restore; cross-encoder reranking (BM25+RRF fusion, then Qwen3-Reranker-0.6B) | on (rerank on; lazy, local weights) |
 | Chat | Kernel router over local Ollama / legacy HF backends; streaming | on (needs a backend) |
 | Voice | Whisper STT, sherpa-onnx STT, Kokoro TTS, Spark-TTS adapter, Qwen3-TTS (llama-server), wake word, VAD | off |
-| Vision | YOLO and RF-DETR (ONNX) detection, screenshot capture, image description incl. Qwen3-VL describe/OCR | off |
+| Vision | YOLO and RF-DETR (ONNX) detection, OmniParser GUI-element boxes (detector-only; Florence captioner blocked by transformers 5.x), screenshot capture, image description incl. Qwen3-VL describe/OCR, PaddleOCR-VL document parsing (isolated env, slow CPU) | off |
 | Research | AVIS verification, local paper index, deep web research | AVIS on; deep off |
 | Security | Burp MCP client, scope allowlist, approval, audit | off |
 | Models | Selectable Ollama / kernel / legacy HF / local GGUF backends | off |
@@ -47,17 +47,22 @@ Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
 | Monitor / Watcher | Metrics polling with threshold alerts; folder file-event watching | off |
 | Scheduler | Interval/daily/one-shot jobs that run safe and caution tools unattended (dangerous refused) | off |
 | Self-create | Forge creates/validates/enables/removes new plugins (template, custom, or LLM-drafted); self-audit + config sync | off |
-| MCP server | All plugin tools over MCP (`jarvis mcp`, stdio/HTTP); dangerous tools refused unless explicitly opted in | on demand |
+| MCP server | All plugin tools over MCP (`jarvis mcp`, stdio/HTTP) plus the MCP Apps dashboard (`mcp.dashboard` tool + `ui://jarvis/dashboard` resource, rendered at read time); dangerous tools refused unless explicitly opted in | on demand |
 
 Every optional capability reports `available: false` with a concrete reason
 when its dependency, model or service is missing. Nothing is downloaded
 implicitly.
 
-The five newest plugins (`memory_rerank` — the only one enabled by default;
-`vision_vlm`, `stt_sherpa`, `vision_rfdetr`, `tts_qwen3` — off) are exposed
+The seven newest plugins (`memory_rerank` — the only one enabled by default;
+`vision_vlm`, `stt_sherpa`, `vision_rfdetr`, `tts_qwen3`,
+`vision_omniparser`, `document_paddleocr` — off) are exposed
 as plugin tools (`rerank.*`, `vlm.*`, `stt_sherpa.*`, `rfdetr.*`,
-`tts_qwen3.*`) via the registry/MCP; reranking also runs inside memory
-recall. They add no new gateway REST routes (smoke still reports 114).
+`tts_qwen3.*`, `omniparser.*`, `document_paddleocr.*`) via the registry/MCP;
+reranking also runs inside memory recall. OmniParser grounding is
+detector-only in this environment (its Florence-2 captioner is blocked by
+transformers 5.x, so captions are empty and labelled unavailable), and
+PaddleOCR-VL runs in an isolated `artifacts/paddle-env` subprocess with slow
+CPU inference. They add no new gateway REST routes (smoke still reports 114).
 
 ---
 
@@ -101,7 +106,8 @@ src/jarvis_one/
                 chat backends, MCP client, audit, redaction, backup
   plugins/      tts_kokoro, tts_spark, tts_qwen3, stt_whisper, stt_sherpa,
                 wake_word, vad, memory_rerank,
-                vision_yolo, vision_vlm, vision_rfdetr,
+                vision_yolo, vision_vlm, vision_rfdetr, vision_omniparser,
+                document_paddleocr,
                 research_avis, research_papers, research_deep,
                 security_burp, model_backends, automation_desktop,
                 system_os, system_scheduler, system_monitor, system_watcher,
@@ -149,8 +155,14 @@ Capability honesty notes: features always report `available: false` with a
 reason when the host cannot do them. On the development machine there is no
 Wi-Fi adapter (Wi-Fi reporting unavailable) and no activatable audio
 endpoint (volume *read* unavailable; media-key control works when an output
-device exists). The gateway binds loopback by default, has no auth layer,
-and CORS is limited to loopback origins — never expose the port.
+device exists). The gateway binds loopback by default. An optional bearer
+token (`JARVIS_GATEWAY_TOKEN` env, or `gateway.auth_token` in
+`configs/jarvis.yaml`) gates `/api/*` (except `/api/health`) plus `/docs` and
+`/openapi.json` when configured, and a non-loopback bind without a token
+refuses to start. TrustedHost rejects non-allowlisted `Host` headers with
+400 (loopback names by default; add hosts via `gateway.allowed_hosts` or
+`JARVIS_GATEWAY_ALLOWED_HOSTS`), and CORS is limited to loopback origins —
+never expose the port.
 
 ---
 

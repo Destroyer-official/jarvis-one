@@ -233,8 +233,10 @@ The project follows a phase-based delivery plan; versions are dated.
 
 ### Tests
 
-- **1015** unit/integration tests (927 unit + 88 integration; 1 opt-in
-  skip), gateway e2e **50/50**,
+- **1138** unit/integration tests collected (1050 unit + 88 integration;
+  executed green across chunked runs — 927 unit in chunks, h–o remainder
+  re-run, 113-case security matrix, VLM audit suite; 1 opt-in skip),
+  gateway e2e **50/50**,
   `jarvis smoke` green with 13/13 modules (legacy ambient audio deliberately
   skipped), 17 plugins and 114 API routes.
 - Real desktop acceptance **PASS** on Windows (typed and read back a marker in
@@ -260,9 +262,9 @@ The project follows a phase-based delivery plan; versions are dated.
   (`JARVISOneGateway`, `jarvis service install --winservice`) is implemented
   and verified live: RUNNING under LocalSystem, healthy on :8000, clean
   stop/start cycle.
-- Coverage: **65.8%** modern layers, **27.7%** overall (last clean
-  unit-suite measurement, §18; fresh full-suite coverage runs crash
-  natively in the torch embedder under tracing on this host).
+- Coverage: **66.0%** modern layers, **28.8%** overall over completed
+  chunks (chunked coverage run; unit-h-o excluded after native embedder
+  crash — explicit INCOMPLETE caveat, see phase-9 §20).
 - Container assets: static validation **PASS** plus a real
   `docker compose config` and build/run acceptance
   (`scripts/acceptance/test_containers_real.py`).
