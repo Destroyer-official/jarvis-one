@@ -32,7 +32,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
-      -c 8192 -ctk q8_0 -ctv q8_0 --cache-reuse 256 --reasoning-budget 384
+      -c 6144 -ctk q8_0 -ctv q8_0 --cache-reuse 256 --reasoning-budget 384
     filters:
       setParamsByID:
         gguf-coder:
@@ -49,7 +49,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      -c 8192 -ctk q8_0 -ctv q8_0 --cache-reuse 256
+      -c 6144 -ctk q8_0 -ctv q8_0 --cache-reuse 256
     filters:
       setParamsByID:
         gguf-local:

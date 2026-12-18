@@ -326,7 +326,7 @@ async def lifespan(app: FastAPI):
                         "type": _t,
                         "source": ev.source,
                         "timestamp": ev.timestamp,
-                        "data": ev.data,
+                        "data": ev.payload,
                     }
                 )
             try:
@@ -336,7 +336,7 @@ async def lifespan(app: FastAPI):
                         "type": _t,
                         "source": ev.source,
                         "timestamp": ev.timestamp,
-                        "data": ev.data,
+                        "data": ev.payload,
                     },
                 )
             except Exception:  # noqa: BLE001

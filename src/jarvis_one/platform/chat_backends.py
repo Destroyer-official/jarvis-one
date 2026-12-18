@@ -283,7 +283,7 @@ class OpenAICompatChatBackend(ChatBackend):
     _last_check: float = 0.0
     _available: bool = False
     _last_error: Optional[str] = None
-    _cache_seconds: float = 5.0
+    _cache_seconds: float = 15.0
     _transport: Any = field(default=None, repr=False)
 
     def _headers(self) -> dict[str, str]:
@@ -413,6 +413,9 @@ class OpenAICompatChatBackend(ChatBackend):
         )
         try:
             response = await client.post(url, json=payload, headers=self._headers())
+            if response.status_code in {502, 503}:
+                await asyncio.sleep(0.8)
+                response = await client.post(url, json=payload, headers=self._headers())
             if response.status_code >= 400 and json_schema is not None:
                 # Fallback if upstream model rejects json_schema strict mode
                 fallback_payload = dict(payload)
@@ -1299,6 +1302,14 @@ class GGUFChatBackend(ChatBackend):
                     res["server_mode"] = "llama-swap"
                     return res
                 except _RemoteTransportError as exc:
+                    err_txt = str(exc)
+                    if "502" in err_txt or "503" in err_txt:
+                        free_gib = _free_ram_gib()
+                        file_bytes = self._resolved_path().stat().st_size if self._resolved_path().is_file() else 0
+                        if file_bytes >= 1_500_000_000 and free_gib is not None and free_gib < 3.5:
+                            raise ChatBackendError(
+                                f"llama-swap {self.name} failed ({err_txt}); skipped large in-process GGUF fallback at {free_gib:.2f} GiB free RAM"
+                            ) from exc
                     logger.warning("llama-swap %s unreachable (%s); falling back to local GGUF", self.name, exc)
 
         status = await self.status()

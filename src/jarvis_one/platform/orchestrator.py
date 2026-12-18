@@ -1176,6 +1176,16 @@ class WorklistOrchestrator:
         forbidden_prefixes: Sequence[str] = (),
         forbid_dangerous: bool = False,
     ) -> tuple[str, str, list[WorklistStep], Optional[str], Optional[str], Optional[str]]:
+        if self.models is None:
+            return "chat", goal, [], None, None, "model router unavailable"
+
+        if (
+            (_PERSONAL_MEMORY_RE.match(goal) or _CASUAL_SHORT_RE.match(goal) or _PURE_CHAT_START_RE.match(goal))
+            and not _ACTION_HINT_RE.search(goal)
+            and not _URL_OR_FILE_EXT_RE.search(goal)
+        ):
+            return "chat", goal, [], None, None, None
+
         if self._enabled_mcp_servers() and not self._mcp_tools_cache:
             await self.refresh_mcp_tools()
 
@@ -1190,16 +1200,6 @@ class WorklistOrchestrator:
         history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:250]}" for m in history_msgs[-6:])
         recalled_text = self._recall_context(session_id, goal)
         memory_context = "\n".join(part for part in (history_text, recalled_text) if part)
-
-        if self.models is None:
-            return "chat", goal, [], None, None, "model router unavailable"
-
-        if (
-            (_PERSONAL_MEMORY_RE.match(goal) or _CASUAL_SHORT_RE.match(goal) or _PURE_CHAT_START_RE.match(goal))
-            and not _ACTION_HINT_RE.search(goal)
-            and not _URL_OR_FILE_EXT_RE.search(goal)
-        ):
-            return "chat", goal, [], None, None, None
 
         system, prompt = self._build_planner_prompt(goal, menu, memory_context, max_steps)
         if _ACTION_HINT_RE.search(goal) and menu:
