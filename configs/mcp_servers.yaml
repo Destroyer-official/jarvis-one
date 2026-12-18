@@ -22,9 +22,9 @@ servers:
 
   - name: playwright
     transport: stdio
-    command: npx
-    args: ["-y", "@playwright/mcp@latest", "--headless"]
-    enabled: false
+    command: __python__
+    args: ["-m", "jarvis_one.platform.playwright_mcp"]
+    enabled: true
     auto_connect: false
     timeout: 30
 

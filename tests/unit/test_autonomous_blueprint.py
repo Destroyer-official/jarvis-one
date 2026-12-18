@@ -232,3 +232,86 @@ class DemoCustomPlugin(JarvisPlugin):
     asyncio.run(sched.setup(PluginContext(settings={"system_scheduler": {"enabled": False}}, memory=mem, events=EventBus())))
     maint = asyncio.run(sched._tool_idle_maintenance(limit_sessions=5))
     assert maint["ok"] is True and maint["consolidated"]["sessions"] == 1
+
+
+def test_sqlite_audit_git_patch_lint_trajectory_tuning_and_hotkey_bar(tmp_path: Path, monkeypatch) -> None:
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from jarvis_one.cli.main import build_parser
+    from jarvis_one.desktop.hotkey_bar import dispatch_goal, trigger_kill_all
+    from jarvis_one.gateway.app import app
+    from jarvis_one.platform.auditlog import SecurityAuditLog
+
+    # 1. SecurityAuditLog writes both JSONL and audit.sqlite queryable records.
+    audit = SecurityAuditLog(tmp_path / "logs" / "sys.jsonl")
+    audit.write(tool="system.shell", decision="allowed", source="system_os", arguments={"cmd": "echo hi"}, outcome="ok")
+    recent = audit.query_recent(limit=5, source="system_os")
+    assert len(recent) == 1 and recent[0]["tool"] == "system.shell"
+
+    # 2. Structured file patch + snapshot undo + Python lint check.
+    monkeypatch.setattr(system_ops, "REPO_ROOT", tmp_path)
+    py_file = tmp_path / "sample.py"
+    py_file.write_text("x = 1\nprint(x)\n", encoding="utf-8")
+    system_ops.snapshot_for_undo(str(py_file), run_id="patch-run", undo_dir=tmp_path / "undo", home=tmp_path)
+    patched = system_ops.patch_text_file(str(py_file), "x = 1", "x = 42", home=tmp_path)
+    assert patched["ok"] is True and "x = 42" in py_file.read_text(encoding="utf-8")
+    linted = system_ops.lint_python_path(str(py_file), home=tmp_path)
+    assert linted["ok"] is True and linted["files_checked"] == 1
+    assert system_ops.undo_run_edits("patch-run", undo_dir=tmp_path / "undo", home=tmp_path)["ok"] is True
+    assert "x = 1" in py_file.read_text(encoding="utf-8")
+
+    # 3. Git status & diff structured read on real repo.
+    from jarvis_one.platform.paths import REPO_ROOT as REAL_ROOT
+
+    gs = system_ops.git_status_info(repo_root=REAL_ROOT)
+    assert gs["ok"] is True and gs["branch"]
+    assert system_ops.git_diff_info(repo_root=REAL_ROOT)["ok"] is True
+
+    # 4. Trajectory prompt tuning + learned hints injected into orchestrator context.
+    mem = MemoryAPI(
+        settings={
+            "memory": {
+                "persist_directory": str(tmp_path / "tune_mem"),
+                "embedding_model": str(tmp_path / "no-embed"),
+                "allow_model_download": False,
+            }
+        }
+    )
+    mem.record_reflexion("r1", "run script", "system.shell", "SyntaxError", "Always pass argv list to system.shell", session_id="s1")
+    tuned = mem.tune_from_trajectories()
+    assert tuned["ok"] is True and tuned["hints_count"] == 1
+    assert "Always pass argv list" in mem.get_learned_hints()[0]
+    orch = WorklistOrchestrator(settings={}, memory=mem, events=EventBus(), checkpoint_dir=tmp_path / "wk")
+    ctx_text = orch._recall_context("s1", "script")
+    assert "[hint]" in ctx_text and "Always pass argv list" in ctx_text
+
+    # 5. Hotkey Command Bar dispatch & Kill Switch HTTP client + CLI parser + Web UI/Routes.
+    seen_paths: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        if request.url.path == "/api/agent/kill_all":
+            return httpx.Response(200, json={"ok": True, "cancelled_count": 2})
+        return httpx.Response(200, json={"response": "Disk ok", "status": "completed"})
+
+    transport = httpx.MockTransport(_handler)
+    assert dispatch_goal("check disk", transport=transport, token="tok")["data"]["response"] == "Disk ok"
+    assert trigger_kill_all(transport=transport, token="tok")["data"]["cancelled_count"] == 2
+    assert seen_paths == ["/api/chat", "/api/agent/kill_all"]
+    parsed = build_parser().parse_args(["commandbar", "--url", "http://127.0.0.1:8000"])
+    assert parsed.command == "commandbar"
+
+    with TestClient(app) as client:
+        assert client.get("/ui/").status_code == 200
+        html = client.get("/ui/").text
+        assert "kill-all-btn" in html and "fact-form" in html and "pane-memory" in html
+        up = client.post("/api/memory/facts", json={"category": "test_bp", "key": "k1", "value": "v1"})
+        assert up.status_code == 200 and up.json()["ok"] is True
+        listed = client.get("/api/memory/facts?category=test_bp")
+        assert listed.status_code == 200 and any(f["key"] == "k1" for f in listed.json()["facts"])
+        deleted = client.delete("/api/memory/facts/test_bp/k1")
+        assert deleted.status_code == 200 and deleted.json()["ok"] is True
+        killed = client.post("/api/agent/kill_all")
+        assert killed.status_code == 200 and "cancelled_count" in killed.json()
+

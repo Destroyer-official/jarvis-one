@@ -157,6 +157,8 @@ class SystemSchedulerPlugin(JarvisPlugin):
         self.file = _resolve(str(cfg.get("file", DEFAULTS["file"])))
         self.audit = SecurityAuditLog(_resolve(str(cfg.get("audit_log", DEFAULTS["audit_log"]))))
         self._load_jobs()
+        if self.enabled and bool(cfg.get("auto_register_idle_maintenance", False)):
+            self._ensure_default_idle_job()
         if self.enabled and self._task is None:
             self._task = asyncio.create_task(self._loop())
         logger.info(
@@ -478,7 +480,39 @@ class SystemSchedulerPlugin(JarvisPlugin):
         await self._publish("schedule.toggled", {"job": job.get("name"), "enabled": bool(enabled)})
         return {"allowed": True, "job": dict(job)}
 
-    async def _tool_idle_maintenance(self, limit_sessions: int = 10) -> dict[str, Any]:
+    def _ensure_default_idle_job(self) -> None:
+        if any(j.get("tool") == "schedules.idle_maintenance" for j in self.jobs):
+            return
+        if len(self.jobs) >= self.max_jobs:
+            return
+        now = _now()
+        sched = {"kind": "interval", "seconds": 900}
+        self.jobs.append(
+            {
+                "id": "idle-self-maintenance",
+                "name": "idle-self-maintenance",
+                "tool": "schedules.idle_maintenance",
+                "safety": "safe",
+                "arguments": {"limit_sessions": 10, "min_idle_seconds": 60},
+                "schedule": sched,
+                "enabled": True,
+                "created_at": now.isoformat(),
+                "next_run_at": compute_next_run(sched, after=now),
+                "last_run_at": None,
+                "last_status": None,
+                "last_result_summary": None,
+                "run_count": 0,
+            }
+        )
+        self._save_jobs()
+
+    async def _tool_idle_maintenance(self, limit_sessions: int = 10, min_idle_seconds: float = 0.0) -> dict[str, Any]:
+        from jarvis_one.platform.system_ops import get_user_idle_seconds
+
+        idle_sec = get_user_idle_seconds()
+        threshold = float(min_idle_seconds or 0.0)
+        if threshold > 0 and idle_sec is not None and idle_sec < threshold:
+            return {"allowed": True, "ok": True, "skipped": "user_active", "idle_seconds": idle_sec}
         mem = getattr(self._ctx, "memory", None) if self._ctx else None
         consolidated: dict[str, Any] = {"ok": False, "reason": "memory unavailable"}
         if mem is not None and hasattr(mem, "consolidate_all"):
@@ -491,5 +525,5 @@ class SystemSchedulerPlugin(JarvisPlugin):
             params={"limit_sessions": int(limit_sessions or 10)},
             outcome="ok" if consolidated.get("ok", True) else "error",
         )
-        await self._publish("scheduler.idle_maintenance", {"consolidated": consolidated})
-        return {"allowed": True, "ok": True, "consolidated": consolidated}
+        await self._publish("scheduler.idle_maintenance", {"consolidated": consolidated, "idle_seconds": idle_sec})
+        return {"allowed": True, "ok": True, "idle_seconds": idle_sec, "consolidated": consolidated}

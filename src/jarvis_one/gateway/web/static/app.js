@@ -1091,6 +1091,9 @@ function bindEvents() {
   $("#refresh-activity")?.addEventListener("click", loadActivity);
   $("#clear-activity")?.addEventListener("click", clearActivityHistory);
   $("#refresh-plugins")?.addEventListener("click", loadRuntime);
+  $("#refresh-memory-pane")?.addEventListener("click", loadMemoryPane);
+  $("#fact-form")?.addEventListener("submit", saveMemoryFact);
+  $("#kill-all-btn")?.addEventListener("click", killAllRuns);
   $("#clear-chat")?.addEventListener("click", clearCurrentChat);
   $("#new-chat")?.addEventListener("click", startNewChat);
   $("#cancel-live")?.addEventListener("click", cancelActiveRun);
@@ -1123,6 +1126,7 @@ function bindEvents() {
       for (const pane of $$(".tab-pane")) {
         pane.classList.toggle("active", pane.id === `pane-${target}`);
       }
+      if (target === "memory") loadMemoryPane();
     });
   }
 
@@ -1146,6 +1150,101 @@ function init() {
   connectEventsStream();
   setInterval(loadRuntime, 30000);
   setInterval(loadActivity, 10000);
+}
+
+async function killAllRuns() {
+  try {
+    const res = await api("/api/agent/kill_all", { method: "POST", body: JSON.stringify({}) });
+    state.pendingApprovalRunId = null;
+    state.activeRunId = null;
+    $("#cancel-live")?.classList.add("hidden");
+    setLiveStatus(`Kill Switch: stopped ${res.cancelled_count || 0} run(s)`);
+    loadActivity();
+  } catch (err) {
+    setLiveStatus(`Kill failed: ${err.message}`);
+  }
+}
+
+async function loadMemoryPane() {
+  const box = $("#memory-pane-body");
+  if (!box) return;
+  try {
+    const data = await api("/api/memory/facts");
+    box.replaceChildren();
+    const facts = Array.isArray(data.facts) ? data.facts : [];
+    const hist = Array.isArray(data.history) ? data.history : [];
+    const procs = Array.isArray(data.procedures) ? data.procedures : [];
+    const refs = Array.isArray(data.reflexions) ? data.reflexions : [];
+
+    const addGroup = (title, items, renderItem) => {
+      const h = node("div", "mem-section-title", `${title} (${items.length})`);
+      box.append(h);
+      if (!items.length) {
+        box.append(node("div", "muted", "None yet."));
+        return;
+      }
+      const ul = node("ul", "memory-results");
+      for (const item of items.slice(0, 20)) ul.append(renderItem(item));
+      box.append(ul);
+    };
+
+    addGroup("Active Facts", facts, (f) => {
+      const li = node("li", "memory-item fact-row");
+      const textWrap = node("div", "");
+      textWrap.append(node("div", "mem-meta", `${f.category} · ${f.key}`));
+      textWrap.append(node("div", "mem-text", String(f.value || "")));
+      const delBtn = node("button", "ghost", "Delete");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", async () => {
+        await api(`/api/memory/facts/${encodeURIComponent(f.category)}/${encodeURIComponent(f.key)}`, { method: "DELETE" });
+        loadMemoryPane();
+      });
+      li.append(textWrap, delBtn);
+      return li;
+    });
+
+    addGroup("Superseded History", hist, (hItem) => {
+      const li = node("li", "memory-item");
+      li.append(node("div", "mem-meta", `${hItem.category} · ${hItem.key} (replaced)`));
+      li.append(node("div", "mem-text", String(hItem.value || "")));
+      return li;
+    });
+
+    addGroup("Procedural Playbooks", procs, (p) => {
+      const li = node("li", "memory-item");
+      li.append(node("div", "mem-meta", p.name || "playbook"));
+      li.append(node("div", "mem-text", String(p.playbook || "")));
+      return li;
+    });
+
+    addGroup("Reflexion Lessons", refs, (r) => {
+      const li = node("li", "memory-item");
+      li.append(node("div", "mem-meta", r.tool || "lesson"));
+      li.append(node("div", "mem-text", String(r.rule || "")));
+      return li;
+    });
+  } catch (err) {
+    box.replaceChildren(node("div", "step-err", `Failed to load memory: ${err.message}`));
+  }
+}
+
+async function saveMemoryFact(event) {
+  event.preventDefault();
+  const category = ($("#fact-category")?.value || "user").trim() || "user";
+  const key = ($("#fact-key")?.value || "").trim();
+  const value = ($("#fact-value")?.value || "").trim();
+  if (!key || !value) return;
+  try {
+    await api("/api/memory/facts", {
+      method: "POST",
+      body: JSON.stringify({ category, key, value }),
+    });
+    $("#fact-key").value = "";
+    $("#fact-value").value = "";
+    loadMemoryPane();
+  } catch (err) {
+    setLiveStatus(`Save fact failed: ${err.message}`);
+  }
 }
 
 document.addEventListener("DOMContentLoaded", init);

@@ -42,9 +42,12 @@ from jarvis_one.platform.system_ops import (
     get_appearance,
     get_system_info,
     get_volume,
+    git_diff_info,
+    git_status_info,
     gpu_info,
     installed_apps,
     is_delete_command,
+    lint_python_path,
     list_disks,
     list_processes,
     list_user_files,
@@ -53,6 +56,7 @@ from jarvis_one.platform.system_ops import (
     move_path,
     network_info,
     open_target,
+    patch_text_file,
     power_plan,
     power_scheme_info,
     printers_info,
@@ -473,6 +477,43 @@ class SystemOSPlugin(JarvisPlugin):
                     "required": ["run_id"],
                 },
                 safety="caution",
+                category="system",
+            ),
+            ToolSpec("system.git_status", "Git branch, changed files, and recent commits.", self._tool_git_status, safety="safe", category="system"),
+            ToolSpec(
+                "system.git_diff",
+                "Inspect bounded Git diff (working tree or staged).",
+                self._tool_git_diff,
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}, "staged": {"type": "boolean"}, "max_chars": {"type": "integer"}},
+                },
+                safety="safe",
+                category="system",
+            ),
+            ToolSpec(
+                "system.file_patch",
+                "Apply exact search-and-replace patch to a UTF-8 file in repo or home.",
+                self._tool_file_patch,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "target": {"type": "string"},
+                        "replacement": {"type": "string"},
+                        "all_occurrences": {"type": "boolean"},
+                    },
+                    "required": ["path", "target", "replacement"],
+                },
+                safety="caution",
+                category="system",
+            ),
+            ToolSpec(
+                "system.lint",
+                "Syntax-check Python file/folder and run ruff if available.",
+                self._tool_lint,
+                parameters={"type": "object", "properties": {"path": {"type": "string"}}},
+                safety="safe",
                 category="system",
             ),
         ]
@@ -1090,3 +1131,30 @@ class SystemOSPlugin(JarvisPlugin):
         if not rid:
             return {"available": True, "ok": False, "reason": "run_id is required"}
         return undo_run_edits(rid)
+
+    async def _tool_git_status(self, limit: int = 50) -> dict[str, Any]:
+        return git_status_info(limit=int(limit or 50))
+
+    async def _tool_git_diff(self, path: str = "", staged: bool = False, max_chars: int = 8000) -> dict[str, Any]:
+        return git_diff_info(path=str(path or ""), staged=bool(staged), max_chars=int(max_chars or 8000))
+
+    async def _tool_file_patch(
+        self,
+        path: str = "",
+        target: str = "",
+        replacement: str = "",
+        all_occurrences: bool = False,
+        approved: bool = False,
+    ) -> dict[str, Any]:
+        params = {"name": self._base_name(path), "all": bool(all_occurrences)}
+        blocked = self._guard("file_patch", approved)
+        if blocked is not None:
+            return self._block("file_patch", blocked, params)
+        return await self._finish(
+            "file_patch",
+            params,
+            patch_text_file(str(path or ""), str(target or ""), str(replacement or ""), all_occurrences=bool(all_occurrences)),
+        )
+
+    async def _tool_lint(self, path: str = "src") -> dict[str, Any]:
+        return lint_python_path(str(path or "src"))

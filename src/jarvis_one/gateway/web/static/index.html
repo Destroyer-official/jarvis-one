@@ -27,6 +27,7 @@
       <div class="chips" id="health-chips">
         <span class="chip muted">connecting…</span>
       </div>
+      <button id="kill-all-btn" class="danger-btn" type="button" title="Global Kill Switch: stop all running &amp; pending tasks">Kill All</button>
     </header>
 
     <div id="runtime-alert" class="runtime-alert hidden" role="status">
@@ -146,6 +147,7 @@
           <div class="tabs" role="tablist" aria-label="Inspector views">
             <button type="button" class="tab active" data-tab="telemetry" role="tab" aria-selected="true" id="runtime-title">Runtime</button>
             <button type="button" class="tab" data-tab="activity" role="tab" aria-selected="false">Work &amp; WA</button>
+            <button type="button" class="tab" data-tab="memory" role="tab" aria-selected="false">Memory</button>
             <button type="button" class="tab" data-tab="plugins" role="tab" aria-selected="false">Plugins</button>
           </div>
           <button id="refresh-runtime" class="ghost" type="button">Refresh</button>
@@ -206,6 +208,22 @@
           <ul id="plugins-list" class="plugins-list">
             <li class="muted">Loading capabilities…</li>
           </ul>
+        </div>
+
+        <div class="tab-pane" id="pane-memory">
+          <div class="subbar">
+            <span class="hint" style="margin:0;">4-Layer Memory Editor</span>
+            <button id="refresh-memory-pane" class="ghost" type="button">Sync</button>
+          </div>
+          <form id="fact-form" class="fact-form">
+            <input id="fact-category" type="text" value="user" placeholder="category" required>
+            <input id="fact-key" type="text" placeholder="key (e.g. name)" required>
+            <input id="fact-value" type="text" placeholder="value" required>
+            <button type="submit">Save Fact</button>
+          </form>
+          <div id="memory-pane-body" class="memory-pane-body">
+            <div class="muted">Open tab or click Sync to load stored facts, playbooks, and Reflexion lessons.</div>
+          </div>
         </div>
       </aside>
     </main>

@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import sqlite3
+import sys
 import time
 import uuid
 from collections import OrderedDict
@@ -818,14 +819,17 @@ class WorklistOrchestrator:
         return undo_run_edits(run_id, undo_dir=self.checkpoint_dir / "undo")
 
     def run_idle_maintenance(self) -> dict[str, Any]:
-        """Run unattended idle maintenance: consolidate sessions & report audit stats."""
+        """Run unattended idle maintenance: consolidate sessions, tune hints, & report audit stats."""
         cons: dict[str, Any] = {"ok": False, "reason": "memory unavailable"}
         if self.memory is not None and hasattr(self.memory, "consolidate_all"):
             cons = self.memory.consolidate_all(limit_sessions=10)
         elif self.memory is not None and hasattr(self.memory, "consolidate"):
             cons = self.memory.consolidate("default")
+        tuned: dict[str, Any] = {}
+        if self.memory is not None and hasattr(self.memory, "tune_from_trajectories"):
+            tuned = self.memory.tune_from_trajectories()
         audit_count = len(self.list_execution_audit(limit=200))
-        return {"ok": True, "consolidated": cons, "recent_audit_entries": audit_count}
+        return {"ok": True, "consolidated": cons, "tuned": tuned, "recent_audit_entries": audit_count}
 
     # ── capability discovery (plugins + MCP) ──────────────────────────────────
 
@@ -889,8 +893,11 @@ class WorklistOrchestrator:
         from mcp.client.stdio import StdioServerParameters, stdio_client
         from .mcp_client import MCPCallError, _serialize_result, _serialize_tool
 
+        raw_cmd = str(srv.get("command") or "")
+        if raw_cmd == "__python__":
+            raw_cmd = sys.executable
         params = StdioServerParameters(
-            command=str(srv.get("command") or ""),
+            command=raw_cmd,
             args=[str(a) for a in (srv.get("args") or [])],
             env={str(k): str(v) for k, v in (srv.get("env") or {}).items()} or None,
         )
@@ -1286,7 +1293,16 @@ class WorklistOrchestrator:
                         lines.append(f"- {snippet}")
             except Exception:  # noqa: BLE001
                 pass
-        return "\n".join(lines[:6])
+        if hasattr(self.memory, "get_learned_hints"):
+            try:
+                for hint in list(self.memory.get_learned_hints(limit=3) or []):
+                    snippet = self._sanitize_memory_snippet(f"[hint] {hint}")
+                    if snippet and snippet not in seen:
+                        seen.add(snippet)
+                        lines.append(f"- {snippet}")
+            except Exception:  # noqa: BLE001
+                pass
+        return "\n".join(lines[:7])
 
     def _remember_run(self, run: WorklistRun) -> None:
         if self.memory is None:
@@ -2355,7 +2371,7 @@ class WorklistOrchestrator:
 
             try:
                 self._prepare_step_args(run, step)
-                if step.tool in {"system.file_write", "system.file_copy", "system.file_move"}:
+                if step.tool in {"system.file_write", "system.file_patch", "system.file_copy", "system.file_move"}:
                     snap_target = str((step.arguments or {}).get("path") or (step.arguments or {}).get("dst") or "").strip()
                     if snap_target:
                         snapshot_for_undo(snap_target, run_id=run.run_id, undo_dir=self.checkpoint_dir / "undo")
@@ -2651,3 +2667,13 @@ class WorklistOrchestrator:
         self._save_run(run)
         await self._emit("agent.done", run.to_dict())
         return run
+
+    async def cancel_all(self, *, persist_memory: bool = True) -> dict[str, Any]:
+        """Global kill switch: cancel every planned, running, or awaiting-approval run."""
+        cancelled_ids: list[str] = []
+        for rid, run in list(self._runs.items()):
+            if run.status in {"planned", "running", "awaiting_approval"}:
+                await self.cancel(rid, persist_memory=persist_memory)
+                cancelled_ids.append(rid)
+        await self._emit("agent.kill_all", {"cancelled": cancelled_ids})
+        return {"ok": True, "cancelled_count": len(cancelled_ids), "cancelled_run_ids": cancelled_ids}

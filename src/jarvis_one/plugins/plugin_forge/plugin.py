@@ -488,11 +488,16 @@ class PluginForgePlugin(JarvisPlugin):
         mode: str = "",
         code: Optional[str] = None,
         update_test: bool = False,
-        run_tests: bool = False,
+        run_tests: Optional[bool] = None,
         auto_git_commit: bool = False,
         approved: bool = False,
     ) -> dict[str, Any]:
         action = "upgrade"
+        effective_run_tests = (
+            (Path(self.plugins_dir).resolve() == (forge_ops.REPO_ROOT / "src" / "jarvis_one" / "plugins").resolve())
+            if run_tests is None
+            else bool(run_tests)
+        )
         chosen_mode = str(mode or ("custom" if code is not None else "llm")).lower()
         params = {
             "name": name,
@@ -548,7 +553,7 @@ class PluginForgePlugin(JarvisPlugin):
                 code=code,
                 description=str(description or ""),
                 update_test=bool(update_test),
-                run_tests=bool(run_tests),
+                run_tests=effective_run_tests,
                 auto_git_commit=bool(auto_git_commit),
             )
             if not upgraded.get("ok"):
@@ -618,7 +623,7 @@ class PluginForgePlugin(JarvisPlugin):
                 code=candidate_code,
                 description=str(description or ""),
                 update_test=bool(update_test),
-                run_tests=bool(run_tests),
+                run_tests=effective_run_tests,
                 auto_git_commit=bool(auto_git_commit),
             )
             if upgraded.get("ok"):

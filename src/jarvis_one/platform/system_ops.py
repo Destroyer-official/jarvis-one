@@ -3339,3 +3339,119 @@ def undo_run_edits(
         except OSError:
             pass
     return {"available": True, "ok": not errors, "run_id": run_id, "restored": restored, "errors": errors}
+
+
+def get_user_idle_seconds() -> Optional[float]:
+    """Return Windows user input idle duration in seconds (GetLastInputInfo), or None off-Windows."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+        lii = LASTINPUTINFO()
+        lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+            return None
+        tick_now = int(ctypes.windll.kernel32.GetTickCount64() & 0xFFFFFFFF)
+        elapsed_ms = (tick_now - int(lii.dwTime)) & 0xFFFFFFFF
+        return round(elapsed_ms / 1000.0, 2)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def git_status_info(limit: int = 50, repo_root: Path | None = None) -> dict[str, Any]:
+    """Structured Git branch, changed files, and recent commits (shell=False)."""
+    root = Path(repo_root) if repo_root is not None else REPO_ROOT
+    if not (root / ".git").exists():
+        return {"available": False, "ok": False, "reason": "not a git repository"}
+    cap = max(1, min(int(limit or 50), 200))
+    st = subprocess.run(["git", "status", "--short", "-b"], cwd=str(root), capture_output=True, text=True, shell=False)
+    if st.returncode != 0:
+        return {"available": False, "ok": False, "reason": (st.stderr or "git status failed").strip()}
+    lines = (st.stdout or "").splitlines()
+    branch = lines[0].lstrip("# ").strip() if lines else ""
+    changes = [line for line in lines[1:] if line.strip()][:cap]
+    log_res = subprocess.run(["git", "log", "-n", "5", "--oneline"], cwd=str(root), capture_output=True, text=True, shell=False)
+    commits = [line.strip() for line in (log_res.stdout or "").splitlines() if line.strip()] if log_res.returncode == 0 else []
+    return {"available": True, "ok": True, "branch": branch, "changed_count": len(lines[1:]), "changes": changes, "recent_commits": commits}
+
+
+def git_diff_info(
+    path: str = "",
+    *,
+    staged: bool = False,
+    max_chars: int = 8000,
+    repo_root: Path | None = None,
+) -> dict[str, Any]:
+    """Return bounded git diff output for repo or one path (shell=False)."""
+    root = Path(repo_root) if repo_root is not None else REPO_ROOT
+    if not (root / ".git").exists():
+        return {"available": False, "ok": False, "reason": "not a git repository"}
+    cmd = ["git", "diff"]
+    if staged:
+        cmd.append("--cached")
+    clean_path = str(path or "").strip()
+    if clean_path:
+        cmd.extend(["--", clean_path])
+    res = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, shell=False)
+    if res.returncode != 0:
+        return {"available": False, "ok": False, "reason": (res.stderr or "git diff failed").strip()}
+    diff_text = res.stdout or ""
+    limit = max(200, min(int(max_chars or 8000), 32000))
+    return {"available": True, "ok": True, "staged": bool(staged), "truncated": len(diff_text) > limit, "diff": diff_text[:limit]}
+
+
+def patch_text_file(
+    path: str,
+    target: str,
+    replacement: str,
+    *,
+    all_occurrences: bool = False,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """Exact confined search-and-replace patch for a UTF-8 file."""
+    resolved = _resolve_within(path, home)
+    if resolved is None:
+        return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}
+    if not resolved.is_file():
+        return {"available": True, "ok": False, "reason": f"file not found: {resolved}"}
+    if not target:
+        return {"available": True, "ok": False, "reason": "target string must not be empty"}
+    text = resolved.read_text(encoding="utf-8")
+    count = text.count(target)
+    if count == 0:
+        return {"available": True, "ok": False, "reason": "target block not found in file"}
+    if count > 1 and not all_occurrences:
+        return {"available": True, "ok": False, "reason": f"target appears {count} times; pass all_occurrences=true or include more context"}
+    updated = text.replace(target, replacement) if all_occurrences else text.replace(target, replacement, 1)
+    resolved.write_text(updated, encoding="utf-8")
+    return {"available": True, "ok": True, "path": str(resolved), "replacements": count if all_occurrences else 1}
+
+
+def lint_python_path(path: str = "src", *, home: Path | None = None) -> dict[str, Any]:
+    """Syntax-check Python file/dir via py_compile and run ruff if installed."""
+    resolved = _resolve_within(path or "src", home)
+    if resolved is None or not resolved.exists():
+        return {"available": True, "ok": False, "reason": f"path not found or unconfined: {path}"}
+    py_files = [resolved] if resolved.is_file() else sorted(p for p in resolved.rglob("*.py") if p.is_file())[:200]
+    import py_compile
+
+    compile_errors: list[str] = []
+    for pf in py_files:
+        try:
+            py_compile.compile(str(pf), doraise=True)
+        except py_compile.PyCompileError as exc:
+            compile_errors.append(str(exc))
+    ruff_bin = shutil.which("ruff")
+    ruff_info: dict[str, Any] = {"available": ruff_bin is not None}
+    if ruff_bin is not None:
+        r = subprocess.run([ruff_bin, "check", str(resolved)], capture_output=True, text=True, shell=False)
+        ruff_info["returncode"] = r.returncode
+        ruff_info["output"] = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()[:2000]
+        ok = (not compile_errors) and (r.returncode == 0)
+    else:
+        ok = not compile_errors
+    return {"available": True, "ok": ok, "files_checked": len(py_files), "compile_errors": compile_errors[:10], "ruff": ruff_info}

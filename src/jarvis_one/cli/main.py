@@ -342,6 +342,12 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return int(mcp_main(mcp_args))
 
 
+def _cmd_commandbar(args: argparse.Namespace) -> int:
+    from jarvis_one.desktop.hotkey_bar import run_hotkey_bar
+
+    return int(run_hotkey_bar(gateway_url=args.url))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="jarvis",
@@ -409,6 +415,10 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--host", default="127.0.0.1")
     mcp.add_argument("--port", type=int, default=8765)
     mcp.set_defaults(func=_cmd_mcp)
+
+    commandbar = subparsers.add_parser("commandbar", help="Windows global hotkey Command Bar (Ctrl+Alt+J) & Kill Switch (Ctrl+Alt+K)")
+    commandbar.add_argument("--url", default="http://127.0.0.1:8000")
+    commandbar.set_defaults(func=_cmd_commandbar)
 
     return parser
 

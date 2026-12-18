@@ -696,6 +696,17 @@ async def agent_cancel(req: AgentResumeRequest):
     return payload
 
 
+@router.post("/api/agent/kill_all")
+async def agent_kill_all():
+    """Global kill switch: cancel every active or awaiting-approval work-list run."""
+    orchestrator = get_orchestrator()
+    if orchestrator is None:
+        return {"ok": False, "cancelled_count": 0, "cancelled_run_ids": []}
+    result = await orchestrator.cancel_all()
+    await manager.broadcast("default", {"type": "agent_kill_all", **result})
+    return result
+
+
 @router.get("/api/agent/runs")
 async def agent_runs(limit: int = 20):
     """List recent autonomous work-list runs."""
@@ -871,6 +882,54 @@ async def memory_recall(req: RecallRequest):
 async def memory_profile(session_id: str = Query("default_user")):
     memory = get_memory()
     return memory.profile(user_id=session_id)
+
+
+class FactUpsertRequest(BaseModel):
+    category: str = "user"
+    key: str
+    value: str
+    confidence: float = Field(1.0, ge=0.0, le=1.0)
+
+
+@router.get("/api/memory/facts")
+async def memory_facts(category: Optional[str] = None):
+    """Inspect active facts, superseded history, procedural playbooks, reflexions, and learned hints."""
+    memory = get_memory()
+    sem = getattr(memory, "semantic", None)
+    facts = sem.get_facts(category) if sem is not None and hasattr(sem, "get_facts") else []
+    history = sem.get_fact_history(category) if sem is not None and hasattr(sem, "get_fact_history") else []
+    procedures = memory.recall_procedures("", top_k=30) if hasattr(memory, "recall_procedures") else []
+    reflexions = memory.recall_reflexions("", top_k=30) if hasattr(memory, "recall_reflexions") else []
+    hints = memory.get_learned_hints(limit=10) if hasattr(memory, "get_learned_hints") else []
+    return {
+        "facts": facts,
+        "history": history,
+        "procedures": procedures,
+        "reflexions": reflexions,
+        "learned_hints": hints,
+    }
+
+
+@router.post("/api/memory/facts")
+async def memory_fact_upsert(req: FactUpsertRequest):
+    """Add or update a structured semantic fact."""
+    memory = get_memory()
+    sem = getattr(memory, "semantic", None)
+    if sem is None or not hasattr(sem, "add_fact"):
+        raise HTTPException(status_code=503, detail="Semantic store unavailable")
+    ok = bool(sem.add_fact(req.category.strip() or "user", req.key.strip(), req.value, confidence=req.confidence))
+    return {"ok": ok, "category": req.category, "key": req.key, "value": req.value}
+
+
+@router.delete("/api/memory/facts/{category}/{key}")
+async def memory_fact_delete(category: str, key: str):
+    """Delete a semantic fact across active & history tables."""
+    memory = get_memory()
+    sem = getattr(memory, "semantic", None)
+    if sem is None or not hasattr(sem, "delete_fact"):
+        raise HTTPException(status_code=503, detail="Semantic store unavailable")
+    ok = bool(sem.delete_fact(category, key))
+    return {"ok": ok, "category": category, "key": key}
 
 
 # ── Voice REST endpoints ─────────────────────────────────────────────────────

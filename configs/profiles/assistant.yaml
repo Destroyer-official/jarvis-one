@@ -21,6 +21,7 @@ system_os:
 system_scheduler:
   enabled: true
   require_approval: false
+  auto_register_idle_maintenance: true
 
 system_monitor:
   enabled: true
