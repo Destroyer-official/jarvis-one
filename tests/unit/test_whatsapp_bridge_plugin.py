@@ -928,3 +928,103 @@ def test_whatsapp_clear_command_resets_session_history(tmp_path):
     assert "Cleared" in res["reply"]
     assert sid not in plugin._chat_history
     assert [i.get("message") for i in plugin._live_feed if i.get("session_id") == sid] == ["/clear"]
+
+
+def test_whatsapp_delete_only_mode_runs_freely_and_confirms_delete_with_yn(tmp_path, monkeypatch):
+    import json
+    from jarvis_one.platform.chat_backends import ChatBackendRegistry
+    from jarvis_one.platform.events import EventBus
+    from jarvis_one.platform.model_router import ModelRouter
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator
+    from jarvis_one.platform.plugin import FunctionPlugin, PluginContext, ToolSpec
+    from jarvis_one.platform.registry import PluginRegistry
+    from tests.unit.test_orchestrator_and_routing import _FakeNamedBackend
+
+    monkeypatch.setenv("JARVIS_GATEWAY_TOKEN", "test-gateway-token-1234567890")
+    calls: list[tuple[str, dict]] = []
+
+    async def write_file(path: str = "", content: str = "", approved: bool = False):
+        calls.append(("system.file_write", {"path": path, "approved": approved}))
+        return {"ok": True, "path": path}
+
+    async def trash_file(path: str = "", approved: bool = False):
+        calls.append(("system.file_trash", {"path": path, "approved": approved}))
+        return {"ok": True, "trashed": path}
+
+    events = EventBus()
+    reg = PluginRegistry(PluginContext(settings={}, events=events))
+    reg.register(
+        FunctionPlugin(
+            "wa_del",
+            tools=[
+                ToolSpec("system.file_write", "Write file", write_file, safety="caution", category="system"),
+                ToolSpec("system.file_trash", "Delete file", trash_file, safety="dangerous", category="system"),
+            ],
+        )
+    )
+
+    def _responder(name, prompt, json_schema):
+        props = (json_schema or {}).get("properties") or {}
+        if "steps" in props:
+            req = prompt.split("User Request:", 1)[-1].lower()
+            if "delete" in req:
+                steps = [{"title": "Delete file", "tool": "system.file_trash", "arguments": {"path": "Desktop/a.txt"}}]
+            else:
+                steps = [{"title": "Create file", "tool": "system.file_write", "arguments": {"path": "Desktop/a.txt", "content": "hi"}}]
+            payload = {"intent": "action", "goal_summary": "Run", "steps": steps}
+            return {"backend": name, "model": "stub", "content": json.dumps(payload), "parsed": payload}
+        return {"backend": name, "model": "stub", "content": "Done."}
+
+    backend_reg = ChatBackendRegistry()
+    backend_reg.register(_FakeNamedBackend("stub", responder=_responder))
+    models = ModelRouter({"model_backends": {"default": "stub"}}, registry=backend_reg)
+    orch = WorklistOrchestrator(
+        settings={"orchestrator": {"delete_only_approval": True}},
+        registry=reg,
+        models=models,
+        events=events,
+        checkpoint_dir=tmp_path / "wk",
+    )
+
+    plugin = WhatsAppBridgePlugin()
+    ctx = PluginContext(
+        settings={
+            "whatsapp": {
+                "enabled": True,
+                "allow_from": [OWNER],
+                "require_approval": False,
+                "require_delete_approval": True,
+                "auto_agent": True,
+                "owner_full_control": True,
+                "audit_log": str(tmp_path / "logs" / "whatsapp_audit.jsonl"),
+                "history_log": str(tmp_path / "logs" / "whatsapp_history.jsonl"),
+            }
+        },
+        events=events,
+        models=models,
+    )
+    ctx.tool_runner = reg.run_tool
+    ctx.tool_resolver = reg.ensure_tool
+    asyncio.run(plugin.setup(ctx))
+    plugin._local_orchestrator = orch
+
+    # 1. File creation executes immediately with zero approval prompt.
+    create_res = inbound(plugin, text="create a file named a.txt on desktop", message_id="del-1")
+    assert create_res["decision"] == "do_executed"
+    assert ("system.file_write", {"path": "Desktop/a.txt", "approved": True}) in calls
+
+    # 2. Delete pauses cleanly with y/n prompt; replying "n" cancels without deleting.
+    del_ask = inbound(plugin, text="delete Desktop/a.txt", message_id="del-2")
+    assert del_ask["decision"] == "approval_required"
+    assert "reply y (yes) or n (no)" in del_ask["reply"]
+    cancel_res = inbound(plugin, text="n", message_id="del-3")
+    assert cancel_res["decision"] == "approval_cancelled"
+    assert not any(c[0] == "system.file_trash" for c in calls)
+
+    # 3. Delete again and confirm with "y" executes immediately.
+    del_ask2 = inbound(plugin, text="delete Desktop/a.txt", message_id="del-4")
+    assert del_ask2["decision"] == "approval_required"
+    confirm_res = inbound(plugin, text="y", message_id="del-5")
+    assert confirm_res["decision"] == "approval_consumed"
+    assert ("system.file_trash", {"path": "Desktop/a.txt", "approved": True}) in calls
+

@@ -1261,5 +1261,160 @@ def test_casual_greeting_ignores_poisoned_step_history(tmp_path):
     assert captured_messages[0] == [{"role": "user", "content": "hello"}]
 
 
+def test_delete_only_approval_runs_non_delete_freely_and_gates_delete(tmp_path: Path) -> None:
+    events = EventBus()
+    calls: list[tuple[str, dict]] = []
+
+    async def write_file_tool(path: str = "", content: str = "", approved: bool = False):
+        calls.append(("system.file_write", {"path": path, "approved": approved}))
+        return {"ok": True, "path": path}
+
+    async def shell_tool(command: str = "", approved: bool = False):
+        calls.append(("system.shell", {"command": command, "approved": approved}))
+        return {"ok": True, "command": command}
+
+    async def trash_tool(path: str = "", approved: bool = False):
+        calls.append(("system.file_trash", {"path": path, "approved": approved}))
+        return {"ok": True, "trashed": path}
+
+    plugin = FunctionPlugin(
+        "deltest",
+        tools=[
+            ToolSpec("system.file_write", "Write file", write_file_tool, safety="caution", category="system"),
+            ToolSpec("system.shell", "Run shell", shell_tool, safety="dangerous", category="system"),
+            ToolSpec("system.file_trash", "Delete file or folder", trash_tool, safety="dangerous", category="system"),
+        ],
+    )
+    reg = PluginRegistry(PluginContext(settings={}, events=events))
+    reg.register(plugin)
+
+    def _responder(name, prompt, json_schema):
+        props = (json_schema or {}).get("properties") or {}
+        if "steps" in props:
+            req = prompt.split("User Request:", 1)[-1].lower()
+            if "remove-item" in req or "rm " in req:
+                steps = [{"title": "Shell remove", "tool": "system.shell", "arguments": {"command": "rm -f tmp.txt"}}]
+            elif "delete" in req:
+                steps = [{"title": "Trash file", "tool": "system.file_trash", "arguments": {"path": "Desktop/a.txt"}}]
+            else:
+                steps = [
+                    {"title": "Write", "tool": "system.file_write", "arguments": {"path": "a.txt", "content": "hi"}},
+                    {"title": "Echo", "tool": "system.shell", "arguments": {"command": "echo ok"}},
+                ]
+            payload = {"intent": "action", "goal_summary": "Run test", "steps": steps}
+            return {"backend": name, "model": "stub", "content": json.dumps(payload), "parsed": payload}
+        return {"backend": name, "model": "stub", "content": "Done."}
+
+    backend_reg = ChatBackendRegistry()
+    backend_reg.register(_FakeNamedBackend("stub", responder=_responder))
+    models = ModelRouter({"model_backends": {"default": "stub"}}, registry=backend_reg)
+    orch = WorklistOrchestrator(
+        settings={"orchestrator": {"delete_only_approval": True}},
+        registry=reg,
+        models=models,
+        events=events,
+        checkpoint_dir=tmp_path,
+    )
+
+    # 1. Non-delete caution & dangerous actions execute immediately with zero approval prompt.
+    run1 = asyncio.run(orch.run("write file and echo", session_id="s-del-1"))
+    assert run1.status == "completed"
+    assert ("system.file_write", {"path": "a.txt", "approved": True}) in calls
+    assert ("system.shell", {"command": "echo ok", "approved": True}) in calls
+
+    # 2. system.file_trash ALWAYS pauses for confirmation, then completes after approval.
+    run2 = asyncio.run(orch.run("delete Desktop/a.txt", session_id="s-del-2"))
+    assert run2.status == "awaiting_approval"
+    assert run2.pending_step_id == 1
+    assert not any(c[0] == "system.file_trash" for c in calls)
+    resumed = asyncio.run(orch.approve(run2.run_id, approved=True))
+    assert resumed.status == "completed"
+    assert ("system.file_trash", {"path": "Desktop/a.txt", "approved": True}) in calls
+
+    # 3. system.shell with delete command ALSO pauses and stays skipped when denied.
+    run3 = asyncio.run(orch.run("run rm -f tmp.txt", session_id="s-del-3"))
+    assert run3.status == "awaiting_approval"
+    denied = asyncio.run(orch.approve(run3.run_id, approved=False))
+    assert denied.steps[0].status == "skipped"
+    assert not any(c[0] == "system.shell" and "rm" in c[1].get("command", "") for c in calls)
+
+
+def test_listing_goal_no_followup_loop_and_rejects_fake_placeholder_image(tmp_path: Path) -> None:
+    events = EventBus()
+    calls: list[str] = []
+
+    async def fake_files(path: str = ""):
+        calls.append("system.files")
+        return {"ok": True, "path": path or "Downloads", "entries": [{"name": "notes.txt"}]}
+
+    async def fake_screenshot():
+        calls.append("automation.screenshot")
+        return {"ok": False, "error": "screenshot failed"}
+
+    async def fake_describe(image_b64: str = ""):
+        calls.append("vlm.describe")
+        return {"ok": True, "description": "bad"}
+
+    plugin = FunctionPlugin(
+        "looptest",
+        tools=[
+            ToolSpec("system.files", "List directory", fake_files, safety="safe", category="system"),
+            ToolSpec("automation.screenshot", "Take screenshot", fake_screenshot, safety="safe", category="desktop"),
+            ToolSpec(
+                "vlm.describe",
+                "Describe image",
+                fake_describe,
+                parameters={"type": "object", "properties": {"image_b64": {"type": "string"}}, "required": ["image_b64"]},
+                safety="safe",
+                category="vision",
+            ),
+        ],
+    )
+    reg = PluginRegistry(PluginContext(settings={}, events=events))
+    reg.register(plugin)
+
+    followup_calls = 0
+
+    def _responder(name, prompt, json_schema):
+        nonlocal followup_calls
+        props = (json_schema or {}).get("properties") or {}
+        if "steps" in props:
+            req = prompt.split("User Request:", 1)[-1].lower()
+            if "screenshot" in req:
+                steps = [
+                    {"title": "Take screenshot", "tool": "automation.screenshot", "arguments": {}},
+                    {
+                        "title": "Describe",
+                        "tool": "vlm.describe",
+                        "arguments": {"image_b64": "<placeholder_base64_from_step_1>" * 3},
+                    },
+                ]
+            else:
+                steps = [{"title": "List files", "tool": "system.files", "arguments": {"path": "Downloads"}}]
+            payload = {"intent": "action", "goal_summary": "Run", "steps": steps}
+            return {"backend": name, "model": "stub", "content": json.dumps(payload), "parsed": payload}
+        if "next_steps" in props:
+            followup_calls += 1
+            payload = {"done": True, "next_steps": []}
+            return {"backend": name, "model": "stub", "content": json.dumps(payload), "parsed": payload}
+        return {"backend": name, "model": "stub", "content": "Listed 1 file."}
+
+    backend_reg = ChatBackendRegistry()
+    backend_reg.register(_FakeNamedBackend("stub", responder=_responder))
+    models = ModelRouter({"model_backends": {"default": "stub"}}, registry=backend_reg)
+    orch = WorklistOrchestrator(settings={}, registry=reg, models=models, events=events, checkpoint_dir=tmp_path)
+
+    run_list = asyncio.run(orch.run("list all files and folders on my downloads", session_id="s-list"))
+    assert run_list.status == "completed"
+    assert [s.tool for s in run_list.steps] == ["system.files"]
+    assert followup_calls == 0
+
+    run_shot = asyncio.run(orch.run("take a screenshot and describe screen", session_id="s-shot"))
+    assert "vlm.describe" not in calls
+    assert run_shot.steps[1].status == "failed"
+    assert "screenshot capture failed" in (run_shot.steps[1].error or "")
+
+
+
 
 

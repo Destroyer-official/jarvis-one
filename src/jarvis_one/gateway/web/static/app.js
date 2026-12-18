@@ -20,6 +20,7 @@ const state = {
   loadedBackends: [],
   busy: false,
   activeRunId: null,
+  pendingApprovalRunId: null,
   pendingBubble: null,
   liveSteps: [],
   activityFilter: "all",
@@ -697,8 +698,16 @@ function sendOptions() {
   const backend = $("#backend-select").value || null;
   const modeEl = $("#mode-select");
   const mode = modeEl ? modeEl.value : "chat";
-  const auto_approve_caution = Boolean($("#auto-caution-toggle")?.checked);
-  return { session_id: state.sessionId, message: "", backend, mode, auto_approve_caution };
+  const toggleEl = $("#auto-caution-toggle");
+  const autoApprove = toggleEl ? Boolean(toggleEl.checked) : true;
+  return {
+    session_id: state.sessionId,
+    message: "",
+    backend,
+    mode,
+    auto_approve_caution: autoApprove,
+    approved_dangerous: autoApprove,
+  };
 }
 
 function renderWorklist(container, result) {
@@ -737,10 +746,13 @@ function renderWorklist(container, result) {
   box.append(ul);
 
   if (result.status === "awaiting_approval" && result.run_id) {
+    state.pendingApprovalRunId = result.run_id;
     const actions = node("div", "approval-actions");
-    const approveBtn = node("button", "", "Approve & Continue");
+    const pendingTool = String(result.pending_step?.tool || "").toLowerCase();
+    const isDelete = pendingTool.includes("file_trash") || pendingTool.includes("file_delete") || pendingTool === "system.shell";
+    const approveBtn = node("button", "", isDelete ? "Yes (Delete)" : "Yes (Confirm)");
     approveBtn.type = "button";
-    const denyBtn = node("button", "ghost", "Deny");
+    const denyBtn = node("button", "ghost", "No (Cancel)");
     denyBtn.type = "button";
     const cancelBtn = node("button", "danger-btn", "Cancel Run");
     cancelBtn.type = "button";
@@ -758,9 +770,10 @@ function renderWorklist(container, result) {
           method: "POST",
           body: JSON.stringify({ run_id: result.run_id, approved: true }),
         });
+        state.pendingApprovalRunId = updated.status === "awaiting_approval" ? updated.run_id : null;
         renderAssistantPayload(container, {
           response: updated.final_answer || (updated.status === "awaiting_approval" && updated.pending_step
-            ? `Approval required for step ${updated.pending_step.id}: ${updated.pending_step.tool}`
+            ? `Confirm delete (${updated.pending_step.tool}): reply y/n or click Yes`
             : `Run ${updated.status}`),
           ...updated,
         });
@@ -776,6 +789,7 @@ function renderWorklist(container, result) {
           method: "POST",
           body: JSON.stringify({ run_id: result.run_id, approved: false }),
         });
+        state.pendingApprovalRunId = updated.status === "awaiting_approval" ? updated.run_id : null;
         renderAssistantPayload(container, {
           response: updated.final_answer || `Run ${updated.status}`,
           ...updated,
@@ -792,6 +806,7 @@ function renderWorklist(container, result) {
           method: "POST",
           body: JSON.stringify({ run_id: result.run_id }),
         });
+        state.pendingApprovalRunId = null;
         renderAssistantPayload(container, {
           response: updated.final_answer || "Work list cancelled.",
           ...updated,
@@ -804,6 +819,8 @@ function renderWorklist(container, result) {
 
     actions.append(approveBtn, denyBtn, cancelBtn);
     box.append(actions);
+  } else if (result.run_id && state.pendingApprovalRunId === result.run_id) {
+    state.pendingApprovalRunId = null;
   }
   container.append(box);
 }
@@ -887,11 +904,27 @@ async function sendMessage(event) {
   state.pendingBubble = pending;
 
   try {
-    const payload = { ...sendOptions(), message };
-    const result = await api("/api/chat", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    const confirmMatch = state.pendingApprovalRunId && /^(y|yes|ok|okay|confirm|approve|n|no|deny|cancel)$/i.exec(message);
+    let result;
+    if (confirmMatch) {
+      const approved = /^(y|yes|ok|okay|confirm|approve)$/i.test(confirmMatch[1]);
+      const updated = await api("/api/agent/approve", {
+        method: "POST",
+        body: JSON.stringify({ run_id: state.pendingApprovalRunId, approved }),
+      });
+      state.pendingApprovalRunId = updated.status === "awaiting_approval" ? updated.run_id : null;
+      result = {
+        response: updated.final_answer || `Run ${updated.status}`,
+        ...updated,
+      };
+    } else {
+      const payload = { ...sendOptions(), message };
+      result = await api("/api/chat", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      state.pendingApprovalRunId = result.status === "awaiting_approval" ? result.run_id : null;
+    }
 
     state.pendingBubble = null;
     state.activeRunId = null;

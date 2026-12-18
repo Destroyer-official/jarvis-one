@@ -375,3 +375,35 @@ def test_file_write_gated_and_confined(tmp_path, monkeypatch):
     monkeypatch.setattr(plugin_module, "write_text_file", lambda p, c, **kw: {"available": True, "ok": True, "path": p})
     allowed = asyncio.run(plugin._tool_file_write(path="artifacts/ok.txt", content="ok", approved=True))
     assert allowed["ok"] is True
+
+
+def test_require_delete_approval_gates_only_trash_when_require_approval_false(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_module, "write_text_file", lambda p, c, **kw: {"available": True, "ok": True, "path": p})
+    monkeypatch.setattr(plugin_module, "trash_path", lambda p: {"available": True, "ok": True})
+    plugin = SystemOSPlugin()
+    asyncio.run(
+        plugin.setup(
+            PluginContext(
+                settings={
+                    "system_os": {
+                        "enabled": True,
+                        "require_approval": False,
+                        "require_delete_approval": True,
+                        "audit_log": str(tmp_path / "logs" / "system_audit.jsonl"),
+                    }
+                },
+                events=EventBus(),
+            )
+        )
+    )
+
+    wrote = asyncio.run(plugin._tool_file_write(path="Desktop/ok.txt", content="ok", approved=False))
+    assert wrote["ok"] is True
+
+    denied = asyncio.run(plugin._tool_file_trash(path="Desktop/ok.txt", approved=False))
+    assert denied["allowed"] is False
+    assert denied["decision"] == "approval_required"
+
+    allowed = asyncio.run(plugin._tool_file_trash(path="Desktop/ok.txt", approved=True))
+    assert allowed["ok"] is True
+

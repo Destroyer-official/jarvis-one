@@ -608,20 +608,26 @@ def list_user_files(
     limit: int = 50,
     home: Path | None = None,
 ) -> dict[str, Any]:
-    folder = (folder or "home").lower()
-    if folder not in USER_FOLDERS:
-        return {
-            "available": False,
-            "reason": f"unknown folder {folder!r}; choices: {', '.join(sorted(USER_FOLDERS))}",
-            "files": [],
-        }
+    raw_folder = str(folder or "home").strip()
+    folder_key = raw_folder.lower()
     home_path = (home or Path.home()).resolve()
-    primary = (home_path / USER_FOLDERS[folder]).resolve()
-    if not (primary == home_path or home_path in primary.parents):
-        return {"available": False, "reason": "folder escapes the user home directory", "files": []}
-    targets = _folder_targets(folder, home_path)
+    if folder_key in USER_FOLDERS:
+        primary = (home_path / USER_FOLDERS[folder_key]).resolve()
+        if not (primary == home_path or home_path in primary.parents):
+            return {"available": False, "reason": "folder escapes the user home directory", "files": []}
+        targets = _folder_targets(folder_key, home_path)
+    else:
+        custom = _resolve_within(raw_folder, home_path)
+        if custom is None or not custom.is_dir():
+            return {
+                "available": False,
+                "reason": f"unknown folder {raw_folder!r}; choices: {', '.join(sorted(USER_FOLDERS))} or valid repo/home dir",
+                "files": [],
+            }
+        primary = custom
+        targets = [custom]
     if not targets:
-        return {"available": False, "reason": f"folder does not exist: {primary}", "folder": folder, "files": []}
+        return {"available": False, "reason": f"folder does not exist: {primary}", "folder": raw_folder, "files": []}
     import fnmatch as _fnmatch
 
     limit = max(1, min(int(limit or 50), 200))
@@ -1548,7 +1554,7 @@ def move_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None 
     return {"available": True, "ok": True, "destination": _path_info(target)}
 
 
-def mkdir_path(path: str, *, parents: bool = True, exist_ok: bool = False, home: Path | None = None) -> dict[str, Any]:
+def mkdir_path(path: str, *, parents: bool = True, exist_ok: bool = True, home: Path | None = None) -> dict[str, Any]:
     target = _resolve_within(path, home)
     if target is None:
         return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}

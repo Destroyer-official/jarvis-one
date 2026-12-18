@@ -156,10 +156,52 @@ FOLLOWUP_SCHEMA: dict[str, Any] = {
 _ADAPTIVE_GOAL_RE = re.compile(
     r"\b(then|after\s+that|based\s+on|using\s+that|describe|extract|ocr|read\s+(?:it|text|file)|"
     r"send|whatsapp|forward|deliver|from\s+desktop|from\s+downloads|from\s+documents|"
-    r"step|steps|workflow|all\s+|every\s+|create\s+tool|forge|verify|"
+    r"step|steps|workflow|create\s+tool|forge|verify|"
     r"and\s+run|and\s+summarize|and\s+notify|and\s+open|and\s+click|and\s+send)\b",
     re.IGNORECASE,
 )
+
+_FOLLOWUP_ACTION_RE = re.compile(
+    r"\b(then|after\s+that|based\s+on|using\s+that|send|whatsapp|forward|deliver|write|create|save|"
+    r"move|copy|delete|trash|remove|zip|archive|extract|read|open|summarize|ocr|describe|verify|run|execute)\b",
+    re.IGNORECASE,
+)
+
+_DELETE_SHELL_RE = re.compile(
+    r"\b(?:rm|del|erase|rmdir|rd|unlink|remove-item|shutil\.rmtree|send2trash)\b|os\.(?:remove|unlink)\(",
+    re.IGNORECASE,
+)
+
+_READONLY_INSPECT_TOOLS = frozenset(
+    {
+        "system.files",
+        "system.files_search",
+        "system.info",
+        "system.processes",
+        "system.disks",
+        "system.network",
+        "system.uptime",
+        "system.services",
+    }
+)
+
+
+def _is_valid_image_b64(value: Any) -> bool:
+    """Return True only when `value` looks like genuine base64-encoded image bytes."""
+    if not isinstance(value, str):
+        return False
+    raw = re.sub(r"\s+", "", value.strip())
+    if raw.startswith("data:") and ";base64," in raw:
+        raw = raw.split(";base64,", 1)[1]
+    if len(raw) < 32:
+        return False
+    try:
+        decoded = base64.b64decode(raw, validate=True)
+    except Exception:  # noqa: BLE001
+        return False
+    if decoded.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8", b"RIFF", b"BM")):
+        return len(decoded) >= 24
+    return len(raw) >= 512 and len(decoded) >= 384
 
 _IMAGE_TOOL_NAMES = frozenset(
     {
@@ -342,6 +384,7 @@ class WorklistRun:
     replied_at: str = ""
     auto_approve_caution: bool = False
     approved_dangerous: bool = False
+    delete_only_approval: bool = False
     forbidden_tools: tuple[str, ...] = ()
     forbidden_prefixes: tuple[str, ...] = ()
     forbid_dangerous: bool = False
@@ -487,6 +530,7 @@ class WorklistOrchestrator:
         self.checkpoint_dir = checkpoint_dir or (DATA_DIR / "worklists")
         orch_cfg = dict(self.settings.get("orchestrator") or {}) if isinstance(self.settings.get("orchestrator"), Mapping) else {}
         self.step_timeout_seconds = max(5.0, float(orch_cfg.get("step_timeout_seconds", 120.0) or 120.0))
+        self.delete_only_approval = bool(orch_cfg.get("delete_only_approval", False))
         self._runs: "OrderedDict[str, WorklistRun]" = OrderedDict()
         self._cancelled_runs: set[str] = set()
         self._mcp_tools_cache: dict[str, dict[str, Any]] = {}
@@ -941,13 +985,20 @@ class WorklistOrchestrator:
                 "system.file_write",
                 "system.mkdir",
                 "system.file_copy",
-                "system.archive_create",
-                "system.archive_list",
                 "whatsapp.send",
             } and any(
-                w in lowered for w in ("file", "txt", "pdf", "doc", "desktop", "downloads", "documents", "send", "whatsapp", "read", "zip", "archive", "folder", "directory", "csv", "json", "script")
+                w in lowered for w in ("file", "files", "txt", "pdf", "doc", "desktop", "downloads", "documents", "artifacts", "send", "whatsapp", "read", "folder", "folders", "directory", "csv", "json", "script")
             ):
                 score += 5.0
+            if item["name"] == "system.files" and any(
+                w in lowered for w in ("list", "files", "folders", "directory", "contents", "downloads", "desktop", "documents", "artifacts")
+            ):
+                score += 3.0
+            if item["name"] in {"system.archive_create", "system.archive_list"}:
+                if any(w in lowered for w in ("zip", "archive", "tar", "compress", "unzip", "extract")):
+                    score += 5.5
+                elif item["name"] == "system.archive_list":
+                    score -= 4.0
             if item["name"] == "system.time" and any(
                 w in lowered for w in ("time", "day", "date", "clock", "today", "now")
             ):
@@ -1285,9 +1336,27 @@ class WorklistOrchestrator:
             return f"{step.tool} is restricted in this channel"
         return None
 
+    @staticmethod
+    def _is_delete_step(step: WorklistStep) -> bool:
+        """True only for steps that delete/trash files or directories."""
+        tool_low = str(step.tool or "").strip().lower()
+        if tool_low in {"system.file_trash", "system.file_delete"} or tool_low.endswith(
+            (".file_trash", ".file_delete")
+        ):
+            return True
+        if tool_low == "system.shell":
+            args = step.arguments if isinstance(step.arguments, Mapping) else {}
+            cmd = str(args.get("command") or "")
+            if not cmd and isinstance(args.get("argv"), (list, tuple)):
+                cmd = " ".join(str(x) for x in args["argv"])
+            return bool(_DELETE_SHELL_RE.search(cmd))
+        return False
+
     def _needs_approval(self, run: WorklistRun, step: WorklistStep) -> bool:
         if step.id in run._approved_step_ids:
             return False
+        if run.delete_only_approval:
+            return self._is_delete_step(step)
         if step.safety == "safe":
             return False
         if step.safety == "caution":
@@ -1715,25 +1784,26 @@ class WorklistOrchestrator:
                 for s in run.steps
             ]
         synth_prompt = (
-            f"User Goal: {run.goal}\n\n"
-            "Executed Work List Results:\n" + "\n".join(step_lines) + "\n\n"
-            "Summarize accurately what was accomplished and any errors or disabled/blocked items. "
-            "Never claim an action succeeded if its status is failed or blocked."
+            f"Request: {run.goal}\n"
+            "Tool results:\n" + "\n".join(step_lines) + "\n\n"
+            "Write ONLY the direct reply for the user in 1-4 concise sentences using concrete numbers, "
+            "paths, and names from Tool results (never repeat these instructions). Only mention errors if a step failed."
         )
         try:
+            active_backend = backend or run.backend_used
             simple_sys = len(run.steps) <= 3 and all(s.tool.startswith("system.") for s in run.steps)
-            synth_hint = "simple" if (backend is None and simple_sys) else ("reasoning" if backend is None else None)
+            synth_hint = "summary" if (active_backend is None and simple_sys) else ("reasoning" if active_backend is None else None)
             res = await self.models.generate(
                 synth_prompt,
                 system=(
-                    "Summarize verified tool results concisely using concrete numbers, values, "
-                    "and names from the output (such as OS version, free/total GB, CPU %, file names). "
+                    "You are JARVIS ONE. Reply directly and concisely to the user with the verified results "
+                    "(exact OS, GB, %, file names, paths). Never echo prompt headers or add 'Errors or Disabled Items: None' / 'Next Steps:'. "
                     "Never claim an action succeeded if its status is failed or blocked."
                 ),
                 temperature=0.3,
-                max_tokens=450,
-                backend=backend,
-                smart=True if backend is None else None,
+                max_tokens=240,
+                backend=active_backend,
+                smart=True if active_backend is None else None,
                 task_hint=synth_hint,
             )
             run.backend_used = res.get("backend") or run.backend_used
@@ -1806,14 +1876,17 @@ class WorklistOrchestrator:
 
         if step.tool in _IMAGE_TOOL_NAMES:
             args = dict(step.arguments or {})
-            raw_b64 = str(args.get("image_b64") or "").strip()
-            if len(raw_b64) >= 120:
+            raw_b64 = args.get("image_b64")
+            if _is_valid_image_b64(raw_b64):
                 return
+            if "image_b64" in args:
+                args.pop("image_b64", None)
+                step.arguments = args
             for prev in reversed(run.steps):
                 if prev.id >= step.id or prev.status != "done" or not isinstance(prev.result, Mapping):
                     continue
                 prev_b64 = prev.result.get("image_b64")
-                if isinstance(prev_b64, str) and len(prev_b64) >= 120:
+                if _is_valid_image_b64(prev_b64):
                     args["image_b64"] = prev_b64
                     step.arguments = args
                     return
@@ -1900,6 +1973,13 @@ class WorklistOrchestrator:
             return []
         has_failure = any(s.status == "failed" for s in run.steps)
         last_failed = bool(run.steps and run.steps[-1].status == "failed")
+        if (
+            not has_failure
+            and run.steps
+            and all(s.status == "done" and s.tool in _READONLY_INSPECT_TOOLS for s in run.steps)
+            and not _FOLLOWUP_ACTION_RE.search(run.goal)
+        ):
+            return []
         if not has_failure and not _ADAPTIVE_GOAL_RE.search(run.goal):
             return []
 
@@ -1956,7 +2036,7 @@ class WorklistOrchestrator:
                     "Never repeat the exact same failing call."
                 ),
                 temperature=0.0,
-                max_tokens=1024,
+                max_tokens=384,
                 backend=backend,
                 json_schema=FOLLOWUP_SCHEMA,
                 smart=True if backend is None else None,
@@ -2081,12 +2161,25 @@ class WorklistOrchestrator:
                 {"run_id": run.run_id, "session_id": run.session_id, "step": step.to_dict()},
             )
             t0 = time.perf_counter()
-            explicitly_approved = step.id in run._approved_step_ids or (
-                step.safety == "caution" and run.auto_approve_caution
-            ) or (step.safety == "dangerous" and run.approved_dangerous)
+            explicitly_approved = (
+                step.id in run._approved_step_ids
+                or (run.delete_only_approval and not self._is_delete_step(step))
+                or (step.safety == "caution" and run.auto_approve_caution)
+                or (step.safety == "dangerous" and run.approved_dangerous)
+            )
 
             try:
                 self._prepare_step_args(run, step)
+                if (
+                    step.tool in _IMAGE_TOOL_NAMES
+                    and not _is_valid_image_b64((step.arguments or {}).get("image_b64"))
+                    and not str((step.arguments or {}).get("path") or (step.arguments or {}).get("image_path") or "").strip()
+                    and any(
+                        prev.id < step.id and prev.status == "failed" and "screenshot" in prev.tool
+                        for prev in run.steps
+                    )
+                ):
+                    raise RuntimeError("No image available because screenshot capture failed")
                 result = await self._invoke_step_with_timeout(
                     step.tool, step.arguments, approved=explicitly_approved, run=run, backend=backend
                 )
@@ -2190,6 +2283,7 @@ class WorklistOrchestrator:
         backend: Optional[str] = None,
         auto_approve_caution: bool = False,
         approved_dangerous: bool = False,
+        delete_only_approval: Optional[bool] = None,
         max_steps: int = _DEFAULT_MAX_STEPS,
         persist_memory: bool = True,
         forbidden_tools: Sequence[str] = (),
@@ -2228,6 +2322,9 @@ class WorklistOrchestrator:
             degraded_reason=degraded,
             auto_approve_caution=bool(auto_approve_caution),
             approved_dangerous=bool(approved_dangerous),
+            delete_only_approval=(
+                self.delete_only_approval if delete_only_approval is None else bool(delete_only_approval)
+            ),
             forbidden_tools=tuple(forbidden_tools),
             forbidden_prefixes=tuple(forbidden_prefixes),
             forbid_dangerous=bool(forbid_dangerous),

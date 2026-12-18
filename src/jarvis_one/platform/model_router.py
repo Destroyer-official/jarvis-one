@@ -55,6 +55,7 @@ class ModelRouter:
         "research": ("gguf-brain", "gguf-local", "gguf-thinker", "gguf-lfm"),
         "tool_calling": ("gguf-brain", "gguf-thinker", "gguf-coder", "gguf-local", "gguf-lfm"),
         "creative": ("gguf-local", "gguf-brain", "gguf-lfm"),
+        "summary": ("gguf-lfm", "gguf-local", "gguf-brain", "gguf-fast"),
         "simple": ("gguf-fast", "gguf-lfm", "gguf-local", "gguf-brain"),
     }
 

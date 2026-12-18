@@ -37,11 +37,12 @@ memory:
   rerank_overfetch: 3
 
 safety:
-  mode: balanced          # strict | balanced | autonomous
-  require_approval_for:
-    - caution
-    - dangerous
+  mode: autonomous        # strict | balanced | autonomous
+  require_approval_for: []
   audit_log: data/logs/audit.jsonl
+
+orchestrator:
+  delete_only_approval: true
 
 gateway:
   host: 127.0.0.1
@@ -81,7 +82,7 @@ research_papers:
 
 research_deep:
   enabled: false          # network research; opt-in
-  require_approval: true  # every run needs approved=true
+  require_approval: false
   max_depth: 2
   max_topic_chars: 500
   timeout: 300
@@ -148,8 +149,8 @@ model_backends:
 
 automation_desktop:
   enabled: false
-  safe_mode: true          # simulate actions until explicitly disabled
-  require_approval: true   # arm + every action need approved=true
+  safe_mode: false
+  require_approval: false
   max_steps: 20
   max_plan_steps: 20
   screenshot_dir: data/screenshots
@@ -173,7 +174,8 @@ whatsapp:
   allow_groups: false       # groups never honour approvals
   persist_chat: false       # WhatsApp chat is not written to long-term memory
   auto_agent: true          # plain 1:1 messages plan tools/worklists when action is requested
-  require_approval: true
+  require_approval: false
+  require_delete_approval: true
   rate_limit_per_minute: 10
   pending_ttl_seconds: 180
   max_wrong_attempts: 5

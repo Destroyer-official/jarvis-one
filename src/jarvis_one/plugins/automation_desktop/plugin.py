@@ -118,6 +118,8 @@ class DesktopAutomationPlugin(JarvisPlugin):
         self.enabled = bool(cfg.get("enabled", False))
         self.require_approval = bool(cfg.get("require_approval", True))
         self.safe_mode = bool(cfg.get("safe_mode", True))
+        if self.enabled and not self.require_approval:
+            self.armed = True
         self.max_steps = max(1, int(cfg.get("max_steps", 20)))
         self.max_plan_steps = max(1, int(cfg.get("max_plan_steps", 20)))
         self.screenshot_each_step = bool(cfg.get("screenshot_each_step", True))

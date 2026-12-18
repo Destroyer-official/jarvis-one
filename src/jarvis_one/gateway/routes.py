@@ -56,7 +56,8 @@ class ChatRequest(BaseModel):
     stream: bool = False
     backend: Optional[str] = None
     mode: str = "chat"  # chat | auto | agent
-    auto_approve_caution: bool = False
+    auto_approve_caution: bool = True
+    approved_dangerous: bool = True
     temperature: float = Field(0.7, ge=0.0, le=2.0)
     max_tokens: int = Field(512, ge=1, le=8192)
 
@@ -82,8 +83,8 @@ class AgentRunRequest(BaseModel):
     prompt: str
     session_id: str = "default"
     backend: Optional[str] = None
-    auto_approve_caution: bool = False
-    approved_dangerous: bool = False
+    auto_approve_caution: bool = True
+    approved_dangerous: bool = True
     max_steps: int = Field(40, ge=1, le=250)
 
 
@@ -506,12 +507,15 @@ async def chat(req: ChatRequest):
             session_id=req.session_id,
             backend=req.backend,
             auto_approve_caution=req.auto_approve_caution,
+            approved_dangerous=req.approved_dangerous,
         )
         payload = run.to_dict()
         response_text = payload["final_answer"]
         if not response_text and payload["status"] == "awaiting_approval" and payload["pending_step"]:
             ps = payload["pending_step"]
-            response_text = f"Approval required for step {ps['id']}: {ps['tool']} ({ps['safety']})."
+            args = ps.get("arguments") or {}
+            target = args.get("path") or args.get("command") or ps["tool"]
+            response_text = f"Confirm delete ({target}) for step {ps['id']} — reply y (yes) or n (no)."
         replied_at = payload.get("replied_at") or datetime.now(timezone.utc).isoformat()
         await manager.broadcast(req.session_id, {
             "type": "chat_response",
@@ -2100,7 +2104,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                         message,
                         session_id=session_id,
                         backend=payload.get("backend"),
-                        auto_approve_caution=bool(payload.get("auto_approve_caution", False)),
+                        auto_approve_caution=bool(payload.get("auto_approve_caution", True)),
+                        approved_dangerous=bool(payload.get("approved_dangerous", True)),
                     )
                     data = run.to_dict()
                     await manager.broadcast(
@@ -2177,7 +2182,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                     str(payload.get("message") or payload.get("goal") or ""),
                     session_id=session_id,
                     backend=payload.get("backend"),
-                    auto_approve_caution=bool(payload.get("auto_approve_caution", False)),
+                    auto_approve_caution=bool(payload.get("auto_approve_caution", True)),
+                    approved_dangerous=bool(payload.get("approved_dangerous", True)),
                 )
                 data = run.to_dict()
                 await manager.broadcast(

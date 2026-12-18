@@ -5,25 +5,29 @@
 #
 # Enables system-level tools, application/desktop automation, scheduling,
 # monitoring, file watching, selectable models, and self-creation (plugin_forge),
-# while keeping approval gates on dangerous/caution actions.
+# running freely with only delete confirmations (simple y/n).
+
+orchestrator:
+  delete_only_approval: true
 
 memory:
   rerank_enabled: false    # avoid ~60s CPU CrossEncoder bottleneck in interactive assistant mode
 
 system_os:
   enabled: true
-  require_approval: true
+  require_approval: false
+  require_delete_approval: true
 
 system_scheduler:
   enabled: true
-  require_approval: true
+  require_approval: false
 
 system_monitor:
   enabled: true
 
 system_watcher:
   enabled: true
-  require_approval: true
+  require_approval: false
 
 model_backends:
   enabled: true
@@ -37,15 +41,15 @@ model_backends:
 automation_desktop:
   enabled: true
   safe_mode: false
-  require_approval: true
+  require_approval: false
 
 plugin_forge:
   enabled: true
-  require_approval: true
+  require_approval: false
 
 research_deep:
   enabled: true
-  require_approval: true
+  require_approval: false
   max_depth: 1
   timeout: 120
 
@@ -87,5 +91,7 @@ document_paddleocr:
 
 whatsapp:
   auto_agent: true
-  owner_full_control: true   # 1:1 allowlisted owner DM may plan & approve all system/app/forge/MCP tools via YES <code>
+  require_approval: false
+  require_delete_approval: true
+  owner_full_control: true   # 1:1 allowlisted owner DM runs all tools freely; only file/folder deletion asks y/n
   persist_chat: true         # persist WhatsApp chat & history across gateway restarts

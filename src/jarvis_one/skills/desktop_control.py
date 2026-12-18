@@ -714,20 +714,55 @@ class DesktopControlModule:
         Returns:
             PIL Image object or None if failed
         """
+        screenshot = None
+        last_err: Optional[Exception] = None
         try:
-            if region:
-                screenshot = pyautogui.screenshot(region=region)
-            else:
-                screenshot = pyautogui.screenshot()
-            
-            if save_path:
-                screenshot.save(save_path)
-                self.logger.info(f"Screenshot saved to: {save_path}")
-            
-            return screenshot
+            screenshot = pyautogui.screenshot(region=region) if region else pyautogui.screenshot()
         except Exception as e:
-            self.logger.error(f"Screenshot failed: {e}")
+            last_err = e
+            self.logger.warning(f"pyautogui screenshot failed ({e}); trying mss/ImageGrab fallback")
+
+        if screenshot is None:
+            try:
+                import mss  # noqa: PLC0415
+                from PIL import Image  # noqa: PLC0415
+
+                with mss.mss() as sct:
+                    if region and len(region) == 4:
+                        monitor = {
+                            "left": int(region[0]),
+                            "top": int(region[1]),
+                            "width": int(region[2]),
+                            "height": int(region[3]),
+                        }
+                    else:
+                        monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+                    raw = sct.grab(monitor)
+                    screenshot = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+            except Exception as e:
+                last_err = e
+                self.logger.warning(f"mss screenshot fallback failed ({e})")
+
+        if screenshot is None:
+            try:
+                from PIL import ImageGrab  # noqa: PLC0415
+
+                bbox = None
+                if region and len(region) == 4:
+                    x, y, w, h = (int(v) for v in region)
+                    bbox = (x, y, x + w, y + h)
+                screenshot = ImageGrab.grab(bbox=bbox)
+            except Exception as e:
+                last_err = e
+
+        if screenshot is None:
+            self.logger.error(f"Screenshot failed: {last_err}")
             return None
+
+        if save_path:
+            screenshot.save(save_path)
+            self.logger.info(f"Screenshot saved to: {save_path}")
+        return screenshot
 
     def get_screen_size(self) -> tuple:
         """

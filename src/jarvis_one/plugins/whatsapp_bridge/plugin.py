@@ -362,6 +362,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         self.bridge_token = ""
         self.timeout_seconds = float(DEFAULTS["timeout_seconds"])
         self.require_approval = True
+        self.require_delete_approval = True
         self.allow_from: set[str] = set()
         self.self_number = ""
         self.allow_groups = False
@@ -414,6 +415,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             self.timeout_seconds = float(DEFAULTS["timeout_seconds"])
         self.timeout_seconds = max(0.1, min(self.timeout_seconds, 30.0))
         self.require_approval = bool(cfg.get("require_approval", True))
+        self.require_delete_approval = bool(cfg.get("require_delete_approval", True))
         self.allow_from = _parse_allow_from(cfg.get("allow_from")) | _parse_allow_from(
             cfg.get("allowlist")
         )
@@ -837,6 +839,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         chat_id: str,
         message_id: str,
         worklist_run_id: Optional[str] = None,
+        simple_confirm: bool = False,
     ) -> tuple[str, str, str]:
         """Mint a code, store only its hash; returns (code, approval_id, args_hash)."""
         self._purge_expired_pending()
@@ -862,6 +865,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             "expires_at": _now() + timedelta(seconds=self.pending_ttl_seconds),
             "attempts": 0,
             "worklist_run_id": worklist_run_id,
+            "simple_confirm": bool(simple_confirm),
         }
         self._pending_by_hash[code_hash] = pending
         self._pending_by_sender[sender_norm] = pending
@@ -1419,6 +1423,14 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             self._purge_expired_pending()
             pending = self._pending_by_sender.get(sender_norm)
             if pending is not None and _chat_key(chat_id) == str(pending.get("chat_key") or ""):
+                if pending.get("simple_confirm"):
+                    return await self._handle_confirmation(
+                        "",
+                        sender_norm=sender_norm,
+                        chat_id=chat_id,
+                        is_group=is_group,
+                        simple_pending=pending,
+                    )
                 return _result(
                     f"Please confirm using the 8-character code shown above (reply YES <CODE>), "
                     f"or send /cancel to discard ({pending.get('tool')}).",
@@ -1426,6 +1438,26 @@ class WhatsAppBridgePlugin(JarvisPlugin):
                     "blocked",
                     {"tool": pending.get("tool"), "approval_id": pending.get("approval_id")},
                 )
+
+        if not is_group and text.lower() in {"no", "n", "deny", "abort"}:
+            self._purge_expired_pending()
+            pending = self._pending_by_sender.get(sender_norm)
+            if (
+                pending is not None
+                and pending.get("simple_confirm")
+                and _chat_key(chat_id) == str(pending.get("chat_key") or "")
+            ):
+                worklist_run_id = pending.get("worklist_run_id")
+                if worklist_run_id:
+                    orch = self._get_orchestrator()
+                    if orch is not None:
+                        try:
+                            await orch.approve(
+                                str(worklist_run_id), approved=False, persist_memory=self.persist_chat
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                return self._handle_cancel(sender_norm=sender_norm, chat_id=chat_id)
 
         if text.startswith("/"):
             parts = text.split(None, 2)
@@ -1667,6 +1699,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
                     {"run_id": data.get("run_id"), "tool": tool},
                 )
             args = dict(ps.get("arguments") or {})
+            simple_confirm = not self.require_approval and not is_group
             code, approval_id, computed_hash = self._store_pending(
                 tool=tool,
                 args=args,
@@ -1674,6 +1707,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
                 chat_id=chat_id,
                 message_id=message_id,
                 worklist_run_id=str(data.get("run_id") or ""),
+                simple_confirm=simple_confirm,
             )
             done_count = sum(1 for s in (data.get("steps") or []) if s.get("status") == "done")
             prefix = f"Done {done_count} step(s). " if done_count else ""
@@ -1689,8 +1723,16 @@ class WhatsAppBridgePlugin(JarvisPlugin):
                     if tail4:
                         detail_items.append(f"to=..{tail4}")
             detail_part = f" ({'; '.join(detail_items)})" if detail_items else ""
+            if simple_confirm:
+                target = str(args.get("path") or args.get("command") or "").strip()
+                if not target and isinstance(args.get("argv"), list):
+                    target = " ".join(str(x) for x in args["argv"])
+                target_label = target or (title if title and title != tool else tool)
+                prompt_msg = f"{prefix}Confirm delete ({target_label}): reply y (yes) or n (no)"
+            else:
+                prompt_msg = f"{prefix}Confirm action ({tool}){detail_part}: reply YES {code} within 3 min"
             return _result(
-                f"{prefix}Confirm action ({tool}){detail_part}: reply YES {code} within 3 min",
+                prompt_msg,
                 "approval_required",
                 "blocked",
                 {
@@ -1782,12 +1824,17 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         sid = self._session_id(sender_norm, chat_id)
         history = self._session_messages(sid, goal)[:-1]
         policy = self._worklist_policy(is_group=is_group)
+        run_kwargs: dict[str, Any] = dict(policy)
+        if not self.require_approval and not is_group:
+            run_kwargs["auto_approve_caution"] = True
+            run_kwargs["approved_dangerous"] = True
+            run_kwargs["delete_only_approval"] = self.require_delete_approval
         run = await orch.run(
             goal,
             session_id=sid,
             persist_memory=self.persist_chat,
             history=history,
-            **policy,
+            **run_kwargs,
         )
         if fallback_chat_on_chat_intent and run.intent == "chat" and not run.steps:
             if not run.available:
@@ -1969,26 +2016,35 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         )
 
     async def _handle_confirmation(
-        self, presented: str, *, sender_norm: str, chat_id: str, is_group: bool
+        self,
+        presented: str,
+        *,
+        sender_norm: str,
+        chat_id: str,
+        is_group: bool,
+        simple_pending: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         def _result(reply: str, decision: str, outcome: str = "blocked", extra=None) -> dict[str, Any]:
             return {"reply": reply, "decision": decision, "outcome": outcome, "detail": None, "extra": extra}
 
         generic_invalid = "That confirmation code is invalid or expired. Nothing was executed."
-        normalized = normalize_code(presented)
-        valid_format = len(normalized) == _CODE_LENGTH and all(
-            ch in _CODE_ALPHABET for ch in normalized
-        )
         pending: Optional[dict[str, Any]] = None
-        if valid_format:
-            candidate_hash = _sha256_hex(normalized)
-            found = self._pending_by_hash.get(candidate_hash)
-            # Constant-time comparison on the stored hash (defence in depth
-            # on top of the dict lookup).
-            if found is not None and hmac.compare_digest(
-                str(found.get("code_hash") or ""), candidate_hash
-            ):
-                pending = found
+        if simple_pending is not None:
+            pending = simple_pending
+        else:
+            normalized = normalize_code(presented)
+            valid_format = len(normalized) == _CODE_LENGTH and all(
+                ch in _CODE_ALPHABET for ch in normalized
+            )
+            if valid_format:
+                candidate_hash = _sha256_hex(normalized)
+                found = self._pending_by_hash.get(candidate_hash)
+                # Constant-time comparison on the stored hash (defence in depth
+                # on top of the dict lookup).
+                if found is not None and hmac.compare_digest(
+                    str(found.get("code_hash") or ""), candidate_hash
+                ):
+                    pending = found
 
         if pending is not None:
             approval_id = pending.get("approval_id")

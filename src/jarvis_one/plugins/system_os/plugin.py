@@ -81,6 +81,7 @@ logger = logging.getLogger("jarvis_one.plugins.system_os")
 DEFAULTS: dict[str, Any] = {
     "enabled": False,
     "require_approval": True,
+    "require_delete_approval": True,
     "audit_log": "data/logs/system_audit.jsonl",
     "max_shell_timeout": 120,
 }
@@ -205,6 +206,7 @@ class SystemOSPlugin(JarvisPlugin):
         self._ctx: Optional[PluginContext] = None
         self.enabled = False
         self.require_approval = True
+        self.require_delete_approval = True
         self.max_shell_timeout = 120
         self.audit: Optional[SecurityAuditLog] = None
         # Injectable seams (same pattern as automation_desktop).
@@ -222,6 +224,7 @@ class SystemOSPlugin(JarvisPlugin):
         cfg.update(dict(settings.get("system_os") or {}))
         self.enabled = bool(cfg.get("enabled", False))
         self.require_approval = bool(cfg.get("require_approval", True))
+        self.require_delete_approval = bool(cfg.get("require_delete_approval", True))
         self.max_shell_timeout = max(1, min(int(cfg.get("max_shell_timeout", 120) or 120), 600))
         self.audit = SecurityAuditLog(_resolve(str(cfg.get("audit_log", DEFAULTS["audit_log"]))))
         logger.info(
@@ -247,12 +250,13 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.apps_running", "Running windows/processes.", self._tool_apps_running, safety="safe", category="system"),
             ToolSpec(
                 "system.files",
-                "List a well-known user folder (home, desktop, documents, downloads, pictures, music, videos).",
+                "List files and subfolders in a directory or user folder (home, desktop, documents, downloads, pictures, music, videos, artifacts, or repo/home path).",
                 self._tool_files,
                 parameters={
                     "type": "object",
                     "properties": {
                         "folder": {"type": "string"},
+                        "path": {"type": "string"},
                         "query": {"type": "string"},
                         "limit": {"type": "integer"},
                     },
@@ -469,7 +473,10 @@ class SystemOSPlugin(JarvisPlugin):
                 "reason": "plugin disabled; set enabled: true in configs/plugins.yaml",
                 "action": action,
             }
-        if self.require_approval and not approved:
+        needs_approval = self.require_approval or (
+            action == "file_trash" and getattr(self, "require_delete_approval", True)
+        )
+        if needs_approval and not approved:
             return {
                 "allowed": False,
                 "decision": "approval_required",
@@ -566,8 +573,9 @@ class SystemOSPlugin(JarvisPlugin):
     async def _tool_apps_running(self, limit: int = 100) -> dict[str, Any]:
         return running_windows(limit=int(limit or 100))
 
-    async def _tool_files(self, folder: str = "home", query: str = "", limit: int = 50) -> dict[str, Any]:
-        return list_user_files(folder=str(folder or "home"), query=str(query or ""), limit=int(limit or 50))
+    async def _tool_files(self, folder: str = "home", query: str = "", limit: int = 50, path: str = "") -> dict[str, Any]:
+        target = str(path or folder or "home").strip()
+        return list_user_files(folder=target, query=str(query or ""), limit=int(limit or 50))
 
     async def _tool_autostart_get(self) -> dict[str, Any]:
         return system_ops.autostart_get()
