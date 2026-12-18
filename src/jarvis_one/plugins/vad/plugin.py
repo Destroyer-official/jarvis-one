@@ -42,12 +42,13 @@ class VADPlugin(VADProvider):
         self.threshold = cfg.get("vad_threshold", 0.5)
 
         try:
-            # Silero VAD via torch hub
+            # Silero VAD via torch hub (trust_repo=True prevents interactive input() prompt hang)
             self.model, self.utils = torch.hub.load(
                 repo_or_dir="snakers4/silero-vad",
                 model="silero_vad",
                 force_reload=False,
                 onnx=False,
+                trust_repo=True,
             )
             logger.info("Silero VAD loaded")
         except Exception as exc:  # noqa: BLE001
@@ -86,20 +87,35 @@ class VADPlugin(VADProvider):
             samples = np.asarray(chunk.samples, dtype=np.float32)
             if samples.ndim > 1:
                 samples = samples.mean(axis=1)
-            tensor = torch.from_numpy(samples).unsqueeze(0)
+            if samples.size == 0:
+                return False
+            tensor = torch.from_numpy(np.ascontiguousarray(samples)).unsqueeze(0)
             # Silero expects 16kHz
-            if chunk.sample_rate != SAMPLE_RATE:
+            if chunk.sample_rate != SAMPLE_RATE and torchaudio is not None:
                 resampled = torchaudio.transforms.Resample(chunk.sample_rate, SAMPLE_RATE)(tensor)
                 tensor = resampled
-            # Silero VAD works on chunks of 512, 1024, etc.
-            if tensor.shape[1] < 512:
-                tensor = torch.nn.functional.pad(tensor, (0, 512 - tensor.shape[1]))
+            win = 512
+            if tensor.shape[1] < win:
+                tensor = torch.nn.functional.pad(tensor, (0, win - tensor.shape[1]))
+            reset_fn = getattr(self.model, "reset_states", None)
+            if callable(reset_fn):
+                reset_fn()
+            max_score = 0.0
             with torch.no_grad():
-                score = self.model(tensor, SAMPLE_RATE).item()
-            return score > self.threshold
+                n = int(tensor.shape[1])
+                for start in range(0, n, win):
+                    frame = tensor[:, start : start + win]
+                    if frame.shape[1] < win:
+                        frame = torch.nn.functional.pad(frame, (0, win - frame.shape[1]))
+                    prob = float(self.model(frame, SAMPLE_RATE).item())
+                    if prob > max_score:
+                        max_score = prob
+                        if max_score > self.threshold:
+                            return True
+            return max_score > self.threshold
         except Exception as exc:  # noqa: BLE001
             logger.debug("VAD check failed: %s", exc)
-            return True
+            return False
 
     # ── Tool handlers ──────────────────────────────────────────────────
 

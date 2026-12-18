@@ -5,7 +5,7 @@
 // kill switch, reconnect circuit breaker, ids/lengths-only logging.
 import { createServer } from 'node:http';
 import { mkdir, rm } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import makeWASocket, {
@@ -65,7 +65,7 @@ const MAX_INBOUND_CHARS = 4096;
 const MAX_SEND_CHUNK = 4000;
 const GATEWAY_TIMEOUT_MS = (() => {
   const raw = Number.parseInt(process.env.JARVIS_WHATSAPP_GATEWAY_TIMEOUT_MS || '', 10);
-  return Number.isInteger(raw) && raw > 0 ? raw : 30000;
+  return Number.isInteger(raw) && raw > 0 ? raw : 120000;
 })();
 const DEDUP_WINDOW_MS = 10 * 60 * 1000;
 const DEDUP_MAX = 1000;
@@ -446,16 +446,31 @@ const server = createServer(async (req, res) => {
       catch { sendJson(res, 400, { error: 'invalid_json' }); return; }
       const jid = normalizeSendTo(body?.to);
       if (!jid) { sendJson(res, 400, { error: 'invalid_to' }); return; }
-      if (typeof body?.text !== 'string' || !body.text.trim()) {
+      const hasFile = typeof body?.fileBase64 === 'string' && body.fileBase64.length > 0
+        && typeof body?.fileName === 'string' && body.fileName.trim().length > 0;
+      const hasText = typeof body?.text === 'string' && body.text.trim().length > 0;
+      if (!hasFile && !hasText) {
         sendJson(res, 400, { error: 'invalid_text' }); return;
       }
       if (!connected || !sock) { sendJson(res, 503, { error: 'not_connected' }); return; }
       try {
+        if (hasFile) {
+          const buf = Buffer.from(body.fileBase64, 'base64');
+          const safeName = basename(body.fileName.trim()) || 'file.bin';
+          const mime = (typeof body?.mimetype === 'string' && body.mimetype.trim())
+            ? body.mimetype.trim() : 'application/octet-stream';
+          const payload = { document: buf, mimetype: mime, fileName: safeName };
+          if (hasText) payload.caption = body.text.trim();
+          await sock.sendMessage(jid, payload);
+          logInfo(`control_send_file ${senderTag(normalizeMsisdn(jid))} bytes=${buf.length}`);
+          sendJson(res, 200, { ok: true, to: jid, kind: 'document', bytes: buf.length, fileName: safeName });
+          return;
+        }
         const chunks = await sendChunks(jid, body.text);
         logInfo(`control_send ${senderTag(normalizeMsisdn(jid))} len=${body.text.length} chunks=${chunks}`);
         sendJson(res, 200, { ok: true, to: jid, chunks });
       } catch (err) {
-        logError(`control_send failed ${senderTag(normalizeMsisdn(jid))} len=${body.text.length}: ${err?.message || err}`);
+        logError(`control_send failed ${senderTag(normalizeMsisdn(jid))}: ${err?.message || err}`);
         sendJson(res, 502, { error: 'send_failed' });
       }
       return;

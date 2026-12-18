@@ -24,8 +24,7 @@ logger = logging.getLogger("jarvis_one.plugins.model_backends")
 
 DEFAULTS: dict[str, Any] = {
     "enabled": False,
-    "default": "ollama",
-    "ollama": {"host": "http://localhost:11434", "model": "qwen2.5:3b", "timeout": 120.0},
+    "default": "gguf-fast",
     "legacy": [],
 }
 
@@ -59,7 +58,7 @@ class ModelBackendsPlugin(JarvisPlugin):
     def __init__(self) -> None:
         self._ctx: Optional[PluginContext] = None
         self.enabled = False
-        self.default = "ollama"
+        self.default = "gguf-fast"
         self.registry = ChatBackendRegistry()
         self.router: Optional[ModelRouter] = None
 
@@ -82,7 +81,7 @@ class ModelBackendsPlugin(JarvisPlugin):
             self.router = None
             merged = {**settings, "model_backends": cfg}
             self.registry = ChatBackendRegistry.from_settings(merged, models=models)
-            self.default = str(cfg.get("default") or "ollama")
+            self.default = str(cfg.get("default") or "gguf-fast")
 
         self.enabled = bool(cfg.get("enabled", False))
         logger.info(

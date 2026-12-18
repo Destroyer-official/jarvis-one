@@ -15,6 +15,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -72,6 +73,7 @@ from jarvis_one.platform.system_ops import (
     user_info,
     users_list,
     wifi_info,
+    write_text_file,
 )
 
 logger = logging.getLogger("jarvis_one.plugins.system_os")
@@ -101,6 +103,97 @@ def _load_plugins_file(settings: dict[str, Any]) -> dict[str, Any]:
         return {}
     entry = (payload.get("plugins") or {}).get("system_os") if isinstance(payload, dict) else None
     return dict(entry) if isinstance(entry, dict) else {}
+
+
+def _normalize_python_c_source(src: str) -> str:
+    """Repair literal ``\\n`` outside quotes when LLMs double-escape ``python -c`` scripts."""
+    if not isinstance(src, str) or "\\n" not in src:
+        return src
+    try:
+        compile(src, "<string>", "exec")
+        return src
+    except SyntaxError:
+        pass
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    quote: Optional[str] = None
+    while i < n:
+        ch = src[i]
+        if quote is None:
+            if src[i : i + 3] in {"'''", '"""'}:
+                quote = src[i : i + 3]
+                out.append(quote)
+                i += 3
+                continue
+            if ch in {"'", '"'}:
+                quote = ch
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "\\" and i + 1 < n and src[i + 1] == "n":
+                out.append("\n")
+                i += 2
+                continue
+            out.append(ch)
+            i += 1
+        else:
+            if len(quote) == 1 and ch == "\\" and i + 1 < n:
+                out.append(src[i : i + 2])
+                i += 2
+                continue
+            if len(quote) == 3 and src[i : i + 3] == quote:
+                out.append(quote)
+                quote = None
+                i += 3
+                continue
+            if len(quote) == 1 and ch == quote:
+                out.append(ch)
+                quote = None
+                i += 1
+                continue
+            out.append(ch)
+            i += 1
+    candidate = "".join(out)
+    try:
+        compile(candidate, "<string>", "exec")
+        return candidate
+    except SyntaxError:
+        return src
+
+
+def _rewrite_powershell_and_chain(cmd: str) -> str:
+    """Convert POSIX-style ``&&`` outside quotes into PowerShell 5.1 conditional chaining."""
+    if not isinstance(cmd, str) or "&&" not in cmd:
+        return cmd
+    out: list[str] = []
+    quote: Optional[str] = None
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if quote is None:
+            if ch in {"'", '"'}:
+                quote = ch
+                out.append(ch)
+                i += 1
+                continue
+            if cmd[i : i + 2] == "&&":
+                out.append("; if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }; ")
+                i += 2
+                continue
+            out.append(ch)
+            i += 1
+        else:
+            if quote == '"' and ch in {"`", "\\"} and i + 1 < n:
+                out.append(cmd[i : i + 2])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 class SystemOSPlugin(JarvisPlugin):
@@ -152,7 +245,53 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.user", "Current user profile (env names only).", self._tool_user, safety="safe", category="system"),
             ToolSpec("system.apps_installed", "Installed applications inventory.", self._tool_apps_installed, safety="safe", category="system"),
             ToolSpec("system.apps_running", "Running windows/processes.", self._tool_apps_running, safety="safe", category="system"),
-            ToolSpec("system.files", "List a well-known user folder (bounded).", self._tool_files, safety="safe", category="system"),
+            ToolSpec(
+                "system.files",
+                "List a well-known user folder (home, desktop, documents, downloads, pictures, music, videos).",
+                self._tool_files,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "folder": {"type": "string"},
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                },
+                safety="safe",
+                category="system",
+            ),
+            ToolSpec(
+                "system.file_read",
+                "Read bounded UTF-8 text from a file in Desktop, home, or repo.",
+                self._tool_file_read,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "max_bytes": {"type": "integer"},
+                    },
+                    "required": ["path"],
+                },
+                safety="safe",
+                category="system",
+            ),
+            ToolSpec(
+                "system.file_write",
+                "Write or append UTF-8 text, code, JSON, CSV, or Markdown files in Desktop, home, or repo.",
+                self._tool_file_write,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                        "append": {"type": "boolean"},
+                        "overwrite": {"type": "boolean"},
+                    },
+                    "required": ["path", "content"],
+                },
+                safety="caution",
+                category="system",
+            ),
             ToolSpec("system.autostart_get", "Report the per-user login autostart entry.", self._tool_autostart_get, safety="safe", category="system"),
             ToolSpec("system.clipboard_read", "Read clipboard text (sensitive).", self._tool_clipboard_read, safety="caution", category="system"),
             ToolSpec("system.notify", "Show a desktop notification.", self._tool_notify, safety="caution", category="system"),
@@ -160,11 +299,55 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.clipboard_write", "Replace clipboard text.", self._tool_clipboard_write, safety="dangerous", category="system"),
             ToolSpec("system.launch", "Launch an executable (argv list, no shell).", self._tool_launch, safety="dangerous", category="system"),
             ToolSpec("system.terminate", "Terminate a process by pid.", self._tool_terminate, safety="dangerous", category="system"),
-            ToolSpec("system.shell", "Run an argv command (no shell) with timeout.", self._tool_shell, safety="dangerous", category="system"),
-            ToolSpec("system.power", "Sleep/hibernate/shutdown/restart/logoff (dry-run by default).", self._tool_power, safety="dangerous", category="system"),
+            ToolSpec(
+                "system.shell",
+                "Run an argv list (e.g. ['powershell','-NoProfile','-Command','...'] or ['python','-c','...']) without shell injection.",
+                self._tool_shell,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "argv": {"type": "array", "items": {"type": "string"}},
+                        "command": {"type": "string"},
+                        "cwd": {"type": "string"},
+                        "timeout": {"type": "number"},
+                    },
+                    "required": ["argv"],
+                },
+                safety="dangerous",
+                category="system",
+            ),
+            ToolSpec(
+                "system.power",
+                "Sleep/hibernate/shutdown/restart/logoff (dry-run unless confirmed).",
+                self._tool_power,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["sleep", "hibernate", "shutdown", "restart", "logoff"]},
+                    },
+                    "required": ["action"],
+                },
+                safety="dangerous",
+                category="system",
+            ),
             ToolSpec("system.autostart_set", "Install the per-user login autostart entry.", self._tool_autostart_set, safety="dangerous", category="system"),
             ToolSpec("system.autostart_remove", "Remove the per-user login autostart entry.", self._tool_autostart_remove, safety="dangerous", category="system"),
-            ToolSpec("system.files_search", "Recursive bounded search in a user folder.", self._tool_files_search, safety="safe", category="system"),
+            ToolSpec(
+                "system.files_search",
+                "Recursive bounded search in home/desktop/documents/downloads or any existing repo/home directory.",
+                self._tool_files_search,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "folder": {"type": "string"},
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["folder", "query"],
+                },
+                safety="safe",
+                category="system",
+            ),
             ToolSpec("system.startup_items", "Login/startup entries (Run keys, autostart, LaunchAgents).", self._tool_startup_items, safety="safe", category="system"),
             ToolSpec("system.services", "OS services list (bounded).", self._tool_services, safety="safe", category="system"),
             ToolSpec("system.wifi", "Current Wi-Fi connection (SSID/signal where available).", self._tool_wifi, safety="safe", category="system"),
@@ -173,12 +356,92 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.logs", "Tail a JARVIS log file by name.", self._tool_logs, safety="safe", category="system"),
             ToolSpec("system.appearance_get", "Dark/light appearance mode.", self._tool_appearance_get, safety="safe", category="system"),
             ToolSpec("system.volume_get", "Speaker volume/mute where readable.", self._tool_volume_get, safety="safe", category="system"),
-            ToolSpec("system.archive_list", "List entries of a .zip archive.", self._tool_archive_list, safety="safe", category="system"),
-            ToolSpec("system.file_copy", "Copy a file/folder inside repo or home.", self._tool_file_copy, safety="caution", category="system"),
-            ToolSpec("system.file_move", "Move a file/folder inside repo or home.", self._tool_file_move, safety="caution", category="system"),
-            ToolSpec("system.mkdir", "Create a directory inside repo or home.", self._tool_mkdir, safety="caution", category="system"),
-            ToolSpec("system.file_trash", "Move a path to the OS trash (no permanent delete tool exists).", self._tool_file_trash, safety="caution", category="system"),
-            ToolSpec("system.archive_create", "Create a .zip from a file/folder.", self._tool_archive_create, safety="caution", category="system"),
+            ToolSpec(
+                "system.archive_list",
+                "List entries of a .zip archive.",
+                self._tool_archive_list,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["path"],
+                },
+                safety="safe",
+                category="system",
+            ),
+            ToolSpec(
+                "system.file_copy",
+                "Copy a file/folder inside repo or home.",
+                self._tool_file_copy,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "src": {"type": "string"},
+                        "dst": {"type": "string"},
+                        "overwrite": {"type": "boolean"},
+                    },
+                    "required": ["src", "dst"],
+                },
+                safety="caution",
+                category="system",
+            ),
+            ToolSpec(
+                "system.file_move",
+                "Move a file/folder inside repo or home.",
+                self._tool_file_move,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "src": {"type": "string"},
+                        "dst": {"type": "string"},
+                        "overwrite": {"type": "boolean"},
+                    },
+                    "required": ["src", "dst"],
+                },
+                safety="caution",
+                category="system",
+            ),
+            ToolSpec(
+                "system.mkdir",
+                "Create a directory inside repo or home.",
+                self._tool_mkdir,
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+                safety="caution",
+                category="system",
+            ),
+            ToolSpec(
+                "system.file_trash",
+                "Move a path to the OS trash (no permanent delete tool exists).",
+                self._tool_file_trash,
+                parameters={
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}},
+                    "required": ["path"],
+                },
+                safety="caution",
+                category="system",
+            ),
+            ToolSpec(
+                "system.archive_create",
+                "Create a .zip archive at dst from sources (list of file/folder paths).",
+                self._tool_archive_create,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "sources": {"type": "array", "items": {"type": "string"}},
+                        "dst": {"type": "string"},
+                    },
+                    "required": ["sources", "dst"],
+                },
+                safety="caution",
+                category="system",
+            ),
             ToolSpec("system.wallpaper_set", "Set desktop wallpaper from an image in repo/home.", self._tool_wallpaper_set, safety="caution", category="system"),
             ToolSpec("system.appearance_set", "Set dark/light appearance.", self._tool_appearance_set, safety="caution", category="system"),
             ToolSpec("system.volume_set", "Volume up/down/mute/unmute/set.", self._tool_volume_set, safety="caution", category="system"),
@@ -362,6 +625,23 @@ class SystemOSPlugin(JarvisPlugin):
     async def _tool_launch(self, argv: Any = None, cwd: Optional[str] = None, approved: bool = False) -> dict[str, Any]:
         action = "launch"
         values, error = self._validate_argv(argv)
+        # LLMs often wrap PowerShell's -Command argument in outer double quotes
+        # even under shell=False, causing PowerShell to echo the string literal
+        # with exit code 0 instead of executing it. Strip outer matching `"..."`.
+        if values and Path(values[0]).stem.lower() in {"powershell", "pwsh"}:
+            idx = len(values) - 1
+            if idx >= 2 and values[idx - 1].lower() in {"-command", "-c"}:
+                cmd_str = values[idx].strip()
+                if len(cmd_str) >= 2 and cmd_str[0] == '"' and cmd_str[-1] == '"':
+                    cmd_str = cmd_str[1:-1]
+                values[idx] = _rewrite_powershell_and_chain(cmd_str)
+        elif (
+            values
+            and len(values) >= 3
+            and Path(values[0]).stem.lower().startswith("python")
+            and values[1] == "-c"
+        ):
+            values[2] = _normalize_python_c_source(values[2])
         params = {"executable": (values or [""])[0], "argc": len(values or [])}
         blocked = self._guard(action, approved)
         if blocked is not None:
@@ -431,9 +711,33 @@ class SystemOSPlugin(JarvisPlugin):
         approved: bool = False,
         timeout: float = 30,
         cwd: Optional[str] = None,
+        command: Optional[str] = None,
     ) -> dict[str, Any]:
         action = "shell"
+        if argv is None and isinstance(command, str) and command.strip():
+            argv = (
+                ["powershell", "-NoProfile", "-Command", command]
+                if sys.platform == "win32"
+                else ["sh", "-c", command]
+            )
         values, error = self._validate_argv(argv)
+        # LLMs often wrap PowerShell's -Command argument in outer double quotes
+        # even under shell=False, causing PowerShell to echo the string literal
+        # with exit code 0 instead of executing it. Strip outer matching `"..."`.
+        if values and Path(values[0]).stem.lower() in {"powershell", "pwsh"}:
+            idx = len(values) - 1
+            if idx >= 2 and values[idx - 1].lower() in {"-command", "-c"}:
+                cmd_str = values[idx].strip()
+                if len(cmd_str) >= 2 and cmd_str[0] == '"' and cmd_str[-1] == '"':
+                    cmd_str = cmd_str[1:-1]
+                values[idx] = _rewrite_powershell_and_chain(cmd_str)
+        elif (
+            values
+            and len(values) >= 3
+            and Path(values[0]).stem.lower().startswith("python")
+            and values[1] == "-c"
+        ):
+            values[2] = _normalize_python_c_source(values[2])
         params = {"executable": (values or [""])[0], "argc": len(values or [])}
         blocked = self._guard(action, approved)
         if blocked is not None:
@@ -538,6 +842,9 @@ class SystemOSPlugin(JarvisPlugin):
     async def _tool_files_search(self, folder: str = "home", query: str = "", limit: int = 50) -> dict[str, Any]:
         return search_files(folder=str(folder or "home"), query=str(query or ""), limit=int(limit or 50))
 
+    async def _tool_file_read(self, path: str = "", max_bytes: int = 32768) -> dict[str, Any]:
+        return system_ops.read_text_file(str(path or ""), max_bytes=int(max_bytes or 32768))
+
     async def _tool_startup_items(self) -> dict[str, Any]:
         return startup_items()
 
@@ -578,6 +885,33 @@ class SystemOSPlugin(JarvisPlugin):
             return self._block("file_copy", blocked, params)
         return await self._finish("file_copy", params, copy_path(str(src or ""), str(dst or ""), overwrite=bool(overwrite)))
 
+    async def _tool_file_write(
+        self,
+        path: str = "",
+        content: str = "",
+        append: bool = False,
+        overwrite: bool = True,
+        encoding: str = "utf-8",
+        create_dirs: bool = True,
+        approved: bool = False,
+    ) -> dict[str, Any]:
+        params = {"name": self._base_name(path), "append": bool(append), "overwrite": bool(overwrite)}
+        blocked = self._guard("file_write", approved)
+        if blocked is not None:
+            return self._block("file_write", blocked, params)
+        return await self._finish(
+            "file_write",
+            params,
+            write_text_file(
+                str(path or ""),
+                str(content if content is not None else ""),
+                append=bool(append),
+                overwrite=bool(overwrite),
+                encoding=str(encoding or "utf-8"),
+                create_dirs=bool(create_dirs),
+            ),
+        )
+
     async def _tool_file_move(self, src: str = "", dst: str = "", overwrite: bool = False, approved: bool = False) -> dict[str, Any]:
         params = {"src": self._base_name(src), "dst": self._base_name(dst), "overwrite": bool(overwrite)}
         blocked = self._guard("file_move", approved)
@@ -599,12 +933,34 @@ class SystemOSPlugin(JarvisPlugin):
             return self._block("file_trash", blocked, params)
         return await self._finish("file_trash", params, trash_path(str(path or "")))
 
-    async def _tool_archive_create(self, src: str = "", dst: str = "", approved: bool = False) -> dict[str, Any]:
-        params = {"src": self._base_name(src), "dst": self._base_name(dst)}
+    async def _tool_archive_create(
+        self,
+        src: Any = "",
+        dst: str = "",
+        approved: bool = False,
+        sources: Any = None,
+    ) -> dict[str, Any]:
+        combined: list[str] = []
+        for raw_group in (src, sources):
+            if not raw_group:
+                continue
+            if isinstance(raw_group, (list, tuple)):
+                combined.extend(str(x) for x in raw_group if str(x).strip())
+            elif isinstance(raw_group, str) and raw_group.strip():
+                combined.append(raw_group.strip())
+        deduped: list[str] = []
+        for item in combined:
+            if item not in deduped:
+                deduped.append(item)
+        effective_src: Any = deduped if len(deduped) > 1 else (deduped[0] if deduped else "")
+        params = {
+            "src": self._base_name(deduped[0] if deduped else ""),
+            "dst": self._base_name(dst),
+        }
         blocked = self._guard("archive_create", approved)
         if blocked is not None:
             return self._block("archive_create", blocked, params)
-        return await self._finish("archive_create", params, archive_create(str(src or ""), str(dst or "")))
+        return await self._finish("archive_create", params, archive_create(effective_src, str(dst or "")))
 
     async def _tool_wallpaper_set(self, path: str = "", approved: bool = False) -> dict[str, Any]:
         params = {"name": self._base_name(path)}

@@ -8,6 +8,9 @@ import asyncio
 import base64
 import json
 import logging
+import os
+import time
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import numpy as np
@@ -16,17 +19,21 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from jarvis_one.gateway.state import (
+    _state,
     bearer_token,
     get_memory,
     get_events,
     get_integration,
     get_models,
+    get_orchestrator,
     get_plugin_registry,
     manager,
     token_authorized,
 )
 from jarvis_one.gateway.web import WEB_DIR
+from jarvis_one.platform.chat_backends import _gpu_offload_supported
 from jarvis_one.platform.model_router import ModelRouterError
+from jarvis_one.platform.stt_router import transcribe_routed
 
 logger = logging.getLogger("jarvis_one.gateway.routes")
 
@@ -48,6 +55,8 @@ class ChatRequest(BaseModel):
     message: str
     stream: bool = False
     backend: Optional[str] = None
+    mode: str = "chat"  # chat | auto | agent
+    auto_approve_caution: bool = False
     temperature: float = Field(0.7, ge=0.0, le=2.0)
     max_tokens: int = Field(512, ge=1, le=8192)
 
@@ -60,6 +69,33 @@ class ChatResponse(BaseModel):
     model: Optional[str] = None
     available: bool = True
     degraded_reason: Optional[str] = None
+    run_id: Optional[str] = None
+    status: Optional[str] = None
+    steps: Optional[list[dict[str, Any]]] = None
+    pending_step: Optional[dict[str, Any]] = None
+    agents_used: Optional[list[str]] = None
+    sent_at: Optional[str] = None
+    replied_at: Optional[str] = None
+
+
+class AgentRunRequest(BaseModel):
+    prompt: str
+    session_id: str = "default"
+    backend: Optional[str] = None
+    auto_approve_caution: bool = False
+    approved_dangerous: bool = False
+    max_steps: int = Field(40, ge=1, le=250)
+
+
+class AgentResumeRequest(BaseModel):
+    run_id: str
+    backend: Optional[str] = None
+
+
+class AgentApproveRequest(BaseModel):
+    run_id: str
+    approved: bool = True
+    backend: Optional[str] = None
 
 
 class RememberRequest(BaseModel):
@@ -74,6 +110,7 @@ class RecallRequest(BaseModel):
     session_id: str
     query: str
     top_k: int = 5
+    cross_session: bool = False
 
 
 class StatusResponse(BaseModel):
@@ -105,6 +142,9 @@ class TTSSpeakRequest(BaseModel):
 class STTTranscribeRequest(BaseModel):
     audio_b64: str
     language: Optional[str] = None
+    command: Optional[str] = None
+    format: str = "auto"
+    sample_rate: int = 16000
 
 
 class WakeWordStartRequest(BaseModel):
@@ -241,16 +281,102 @@ async def console():
     return FileResponse(WEB_DIR / "index.html")
 
 
+def _windows_session_id() -> Optional[int]:
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        sid = ctypes.c_uint(0)
+        ok = ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid))
+        return int(sid.value) if ok else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 @router.get("/api/health")
 async def health():
     memory = get_memory()
     integration = get_integration()
     status = integration.status
+    reg = get_plugin_registry()
+    orch = get_orchestrator()
+    models = get_models()
+    proactive_count = len([r for r in (reg.status() if reg else []) if r.get("setup")])
+    tracked_runs = len(orch.list_runs(limit=100)) if orch else 0
+    loaded_backends: list[str] = []
+    if models is not None and getattr(models, "registry", None) is not None:
+        for bname in getattr(models.registry, "names", []):
+            backend = models.registry.get(bname)
+            if backend is not None and getattr(backend, "_llama", None) is not None:
+                loaded_backends.append(bname)
     return {
         "ok": True,
         "integrated": status.is_integrated,
         "modules": f"{status.integrated_modules}/{status.total_modules}",
         "memory": memory.health(),
+        "proactive_plugins": proactive_count,
+        "tracked_runs": tracked_runs,
+        "gpu_offload_supported": _gpu_offload_supported(),
+        "loaded_backends": loaded_backends,
+        "windows_session": _windows_session_id(),
+    }
+
+
+@router.get("/api/ready")
+async def ready():
+    """Readiness probe verifying kernel integration and model router attachment."""
+    integration = _state.get("integration")
+    models = _state.get("models")
+    memory = _state.get("memory")
+    if integration is None or memory is None:
+        raise HTTPException(status_code=503, detail="gateway initializing or shutting down")
+    s = integration.status
+    backends_ready = 0
+    if models is not None:
+        try:
+            st = await models.status()
+            backends_ready = len(st.get("available") or [])
+        except Exception:  # noqa: BLE001
+            backends_ready = 0
+    if not s.is_integrated:
+        raise HTTPException(status_code=503, detail="kernel integration incomplete")
+    return {
+        "ready": True,
+        "integrated": s.is_integrated,
+        "modules": f"{s.integrated_modules}/{s.total_modules}",
+        "backends_ready": backends_ready,
+    }
+
+
+@router.get("/api/metrics")
+async def metrics():
+    """Operational gateway telemetry (token-gated behind /api/*)."""
+    req_total = int(_state.get("requests_total") or 0)
+    req_5xx = int(_state.get("requests_5xx") or 0)
+    lat_total = float(_state.get("latency_total_ms") or 0.0)
+    started_at = float(_state.get("started_at") or time.time())
+    orch = get_orchestrator()
+    models = get_models()
+    memory = _state.get("memory")
+    loaded: list[str] = []
+    if models is not None and getattr(models, "registry", None) is not None:
+        for bname in getattr(models.registry, "names", []):
+            backend = models.registry.get(bname)
+            if backend is not None and getattr(backend, "_llama", None) is not None:
+                loaded.append(bname)
+    active_ws = sum(len(conns) for conns in getattr(manager, "active", {}).values())
+    return {
+        "uptime_seconds": round(max(0.0, time.time() - started_at), 2),
+        "requests_total": req_total,
+        "requests_5xx": req_5xx,
+        "avg_latency_ms": round(lat_total / req_total, 2) if req_total else 0.0,
+        "tracked_runs": len(orch.list_runs(limit=100)) if orch else 0,
+        "active_ws_connections": active_ws,
+        "loaded_backends": loaded,
+        "gpu_offload_supported": _gpu_offload_supported(),
+        "windows_session": _windows_session_id(),
+        "memory": memory.health().get("stats", {}) if memory is not None else {},
     }
 
 
@@ -321,13 +447,29 @@ async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
     if context:
         system += "\n\nRelevant long-term memory (may be incomplete):\n" + context
 
+    messages: list[dict[str, str]] = []
+    memory = get_memory()
+    if memory is not None and hasattr(memory, "recent_turns"):
+        try:
+            for turn in memory.recent_turns(req.session_id, limit=6):
+                u = str(turn.get("user_input") or "").strip()
+                a = str(turn.get("assistant_response") or "").strip()
+                if u:
+                    messages.append({"role": "user", "content": u[:1000]})
+                if a:
+                    messages.append({"role": "assistant", "content": a[:1000]})
+        except Exception:  # noqa: BLE001
+            pass
+    messages.append({"role": "user", "content": req.message})
+
     try:
         result = await router.chat(
-            [{"role": "user", "content": req.message}],
+            messages,
             system=system,
             temperature=req.temperature,
             max_tokens=req.max_tokens,
             backend=req.backend,
+            smart=True if req.backend is None else None,
         )
     except ModelRouterError as exc:
         return {
@@ -355,6 +497,51 @@ async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
 @router.post("/api/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest):
     """Send a message and get a model-generated response with memory context."""
+    sent_at = datetime.now(timezone.utc).isoformat()
+    mode = str(req.mode or "chat").strip().lower()
+    orchestrator = get_orchestrator()
+    if mode in {"auto", "agent"} and orchestrator is not None:
+        run = await orchestrator.run(
+            req.message,
+            session_id=req.session_id,
+            backend=req.backend,
+            auto_approve_caution=req.auto_approve_caution,
+        )
+        payload = run.to_dict()
+        response_text = payload["final_answer"]
+        if not response_text and payload["status"] == "awaiting_approval" and payload["pending_step"]:
+            ps = payload["pending_step"]
+            response_text = f"Approval required for step {ps['id']}: {ps['tool']} ({ps['safety']})."
+        replied_at = payload.get("replied_at") or datetime.now(timezone.utc).isoformat()
+        await manager.broadcast(req.session_id, {
+            "type": "chat_response",
+            "session_id": req.session_id,
+            "response": response_text,
+            "run_id": payload["run_id"],
+            "status": payload["status"],
+            "steps": payload["steps"],
+            "backend": payload["backend"],
+            "available": payload["available"],
+            "sent_at": payload.get("sent_at") or sent_at,
+            "replied_at": replied_at,
+        })
+        return ChatResponse(
+            session_id=req.session_id,
+            response=response_text,
+            memories_used=0,
+            backend=payload["backend"],
+            model=payload["model"],
+            available=payload["available"],
+            degraded_reason=payload["degraded_reason"],
+            run_id=payload["run_id"],
+            status=payload["status"],
+            steps=payload["steps"],
+            pending_step=payload["pending_step"],
+            agents_used=payload.get("agents_used") or [],
+            sent_at=payload.get("sent_at") or sent_at,
+            replied_at=replied_at,
+        )
+
     memory = get_memory()
 
     # 1. Recall relevant memories for context
@@ -365,6 +552,7 @@ async def chat(req: ChatRequest):
     # 2. Generate through the local router (honest degradation if offline)
     result = await _generate_chat(req, context)
     response = result["content"]
+    replied_at = datetime.now(timezone.utc).isoformat()
 
     # 3. Store the turn in memory
     memory.remember(
@@ -375,6 +563,8 @@ async def chat(req: ChatRequest):
             "source": "gateway_chat",
             "backend": result["backend"],
             "available": result["available"],
+            "sent_at": sent_at,
+            "replied_at": replied_at,
         },
     )
 
@@ -386,6 +576,8 @@ async def chat(req: ChatRequest):
         "memories_used": len(memories),
         "backend": result["backend"],
         "available": result["available"],
+        "sent_at": sent_at,
+        "replied_at": replied_at,
     })
 
     return ChatResponse(
@@ -396,6 +588,8 @@ async def chat(req: ChatRequest):
         model=result["model"],
         available=result["available"],
         degraded_reason=result["degraded_reason"],
+        sent_at=sent_at,
+        replied_at=replied_at,
     )
 
 
@@ -432,6 +626,194 @@ async def chat_stream(req: ChatRequest):
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
+@router.post("/api/agent/run")
+async def agent_run(req: AgentRunRequest):
+    """Plan a work list from `prompt` and execute it step by step."""
+    orchestrator = get_orchestrator()
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Worklist orchestrator not available")
+    run = await orchestrator.run(
+        req.prompt,
+        session_id=req.session_id,
+        backend=req.backend,
+        auto_approve_caution=req.auto_approve_caution,
+        approved_dangerous=req.approved_dangerous,
+        max_steps=req.max_steps,
+    )
+    payload = run.to_dict()
+    await manager.broadcast(req.session_id, {"type": "agent_run", **payload})
+    return payload
+
+
+@router.post("/api/agent/approve")
+async def agent_approve(req: AgentApproveRequest):
+    """Approve or deny the pending step of an `awaiting_approval` work list."""
+    orchestrator = get_orchestrator()
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Worklist orchestrator not available")
+    try:
+        run = await orchestrator.approve(
+            req.run_id, approved=req.approved, backend=req.backend
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"unknown run_id: {req.run_id}")
+    payload = run.to_dict()
+    await manager.broadcast(run.session_id, {"type": "agent_run", **payload})
+    return payload
+
+
+@router.post("/api/agent/resume")
+async def agent_resume(req: AgentResumeRequest):
+    """Resume a checkpointed or interrupted work-list run from RAM or disk."""
+    orchestrator = get_orchestrator()
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Worklist orchestrator not available")
+    try:
+        run = await orchestrator.resume(req.run_id, backend=req.backend)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"unknown run_id: {req.run_id}")
+    payload = run.to_dict()
+    await manager.broadcast(run.session_id, {"type": "agent_run", **payload})
+    return payload
+
+
+@router.post("/api/agent/cancel")
+async def agent_cancel(req: AgentResumeRequest):
+    """Cancel an active or awaiting-approval work-list run."""
+    orchestrator = get_orchestrator()
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Worklist orchestrator not available")
+    try:
+        run = await orchestrator.cancel(req.run_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"unknown run_id: {req.run_id}")
+    payload = run.to_dict()
+    await manager.broadcast(run.session_id, {"type": "agent_run", **payload})
+    return payload
+
+
+@router.get("/api/agent/runs")
+async def agent_runs(limit: int = 20):
+    """List recent autonomous work-list runs."""
+    orchestrator = get_orchestrator()
+    if orchestrator is None:
+        return {"runs": []}
+    return {"runs": orchestrator.list_runs(limit=limit)}
+
+
+@router.get("/api/agent/runs/{run_id}")
+async def agent_run_detail(run_id: str):
+    """Get full step-by-step details for one work-list run."""
+    orchestrator = get_orchestrator()
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Worklist orchestrator not available")
+    run = orchestrator.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"unknown run_id: {run_id}")
+    return run.to_dict()
+
+
+@router.get("/api/activity")
+async def gateway_activity(limit: int = 15):
+    """Recent work-list runs, live in-memory WhatsApp exchanges, and bus events."""
+    orchestrator = get_orchestrator()
+    runs = orchestrator.list_runs(limit=limit) if orchestrator is not None else []
+    whatsapp_items: list[dict[str, Any]] = []
+    reg = get_plugin_registry()
+    if reg is not None:
+        ensure_fn = getattr(reg, "ensure_tool", None)
+        if callable(ensure_fn):
+            try:
+                await ensure_fn("whatsapp.status")
+            except Exception:  # noqa: BLE001
+                pass
+        wa_plugin = reg.plugins.get("whatsapp_bridge")
+        recent_fn = getattr(wa_plugin, "recent_activity", None) if wa_plugin is not None else None
+        if callable(recent_fn):
+            whatsapp_items = recent_fn(limit=limit)
+    events_bus = get_events()
+    recent_events: list[dict[str, Any]] = []
+    if events_bus is not None:
+        for ev in list(getattr(events_bus, "history", []) or [])[-limit:]:
+            recent_events.append(
+                {
+                    "type": ev.type,
+                    "source": ev.source,
+                    "timestamp": ev.timestamp,
+                }
+            )
+        recent_events.reverse()
+    return {
+        "runs": runs,
+        "whatsapp": whatsapp_items,
+        "events": recent_events,
+        "alerts": list(_state.get("proactive_alerts") or [])[:limit],
+    }
+
+
+@router.get("/api/memory/history")
+async def memory_history(session_id: str = "default", limit: int = 30):
+    """Return ordered conversation history for `session_id`."""
+    memory = get_memory()
+    if memory is None or not hasattr(memory, "recent_turns"):
+        return {"session_id": session_id, "turns": []}
+    return {
+        "session_id": session_id,
+        "turns": memory.recent_turns(session_id, limit=limit),
+    }
+
+
+class ChatClearRequest(BaseModel):
+    session_id: Optional[str] = None
+    scope: str = "session"
+
+
+@router.post("/api/chat/clear")
+async def chat_clear(req: ChatClearRequest):
+    """Clear stored conversation/worklist/WhatsApp history (keeps long-term semantic facts & graph)."""
+    scope = str(req.scope or "session").strip().lower()
+    if scope not in {"session", "whatsapp", "worklists", "all"}:
+        raise HTTPException(status_code=400, detail="scope must be session, whatsapp, worklists, or all")
+
+    memory = _state.get("memory")
+    orch = get_orchestrator()
+    reg = get_plugin_registry()
+    wa_plugin = reg.plugins.get("whatsapp_bridge") if reg is not None else None
+    out: dict[str, Any] = {"ok": True, "scope": scope}
+
+    if scope == "session":
+        sid = str(req.session_id or "default").strip() or "default"
+        if memory is not None and hasattr(memory, "clear_session"):
+            out["memory"] = memory.clear_session(session_id=sid)
+        if orch is not None and hasattr(orch, "clear_runs"):
+            out["runs_cleared"] = orch.clear_runs(sid)
+        if sid.startswith("whatsapp:") and wa_plugin is not None and hasattr(wa_plugin, "clear_chat_history"):
+            out["whatsapp"] = wa_plugin.clear_chat_history(sid)
+        out["session_id"] = sid
+        return out
+
+    if scope == "whatsapp":
+        if wa_plugin is not None and hasattr(wa_plugin, "clear_chat_history"):
+            out["whatsapp"] = wa_plugin.clear_chat_history(None)
+        elif memory is not None and hasattr(memory, "clear_session"):
+            out["memory"] = memory.clear_session(session_prefix="whatsapp:")
+        return out
+
+    if scope == "worklists":
+        if orch is not None and hasattr(orch, "clear_runs"):
+            out["runs_cleared"] = orch.clear_runs(None)
+        return out
+
+    # scope == "all"
+    if memory is not None and hasattr(memory, "clear_session"):
+        out["memory"] = memory.clear_session(clear_all=True)
+    if orch is not None and hasattr(orch, "clear_runs"):
+        out["runs_cleared"] = orch.clear_runs(None)
+    if wa_plugin is not None and hasattr(wa_plugin, "clear_chat_history"):
+        out["whatsapp"] = wa_plugin.clear_chat_history(None)
+    return out
+
+
 @router.post("/api/memory/remember")
 async def memory_remember(req: RememberRequest):
     memory = get_memory()
@@ -453,14 +835,24 @@ async def memory_remember(req: RememberRequest):
 @router.post("/api/memory/recall")
 async def memory_recall(req: RecallRequest):
     memory = get_memory()
-    results = memory.recall(req.session_id, req.query, top_k=req.top_k)
+    try:
+        results = memory.recall(
+            req.session_id,
+            req.query,
+            top_k=req.top_k,
+            cross_session=req.cross_session,
+        )
+    except TypeError:
+        results = memory.recall(req.session_id, req.query, top_k=req.top_k)
     return {
         "session_id": req.session_id,
         "query": req.query,
+        "cross_session": bool(req.cross_session),
         "results": [
             {
                 "id": m.id,
                 "tier": m.tier,
+                "session_id": getattr(m, "session_id", req.session_id),
                 "content": m.content,
                 "summary": m.summary,
                 "timestamp": m.timestamp,
@@ -500,11 +892,20 @@ async def tts_stop():
 
 @router.post("/api/stt/transcribe")
 async def stt_transcribe(req: STTTranscribeRequest):
-    """Transcribe base64-encoded audio to text using Whisper."""
-    tool = await _get_plugin_tool("stt.transcribe")
-    if tool is None:
+    """Transcribe base64-encoded audio using language-routed STT (Moonshine / IndicConformer / Whisper)."""
+    result = await transcribe_routed(
+        get_plugin_registry(),
+        tool_resolver=_get_plugin_tool,
+        audio_b64=req.audio_b64,
+        language=req.language,
+        command=req.command,
+        settings=_state.get("settings"),
+        format=req.format,
+        sample_rate=req.sample_rate,
+    )
+    if result is None:
         raise HTTPException(status_code=503, detail="STT plugin not available")
-    return await tool.handler(audio_b64=req.audio_b64, language=req.language)
+    return result
 
 
 @router.post("/api/wake_word/start")
@@ -781,6 +1182,38 @@ async def models_status():
     if tool is None:
         raise HTTPException(status_code=503, detail="Model backends plugin not available")
     return await tool.handler()
+
+
+@router.get("/api/mcp/servers")
+async def mcp_servers():
+    """List configured external MCP servers (configs/mcp_servers.yaml) and discovered tools."""
+    orch = get_orchestrator()
+    if orch is None:
+        return {"servers": [], "discovered_tools": []}
+    import yaml
+
+    configured: list[dict[str, Any]] = []
+    cfg_path = getattr(orch, "mcp_config_path", None)
+    if cfg_path is not None and cfg_path.is_file():
+        try:
+            raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            for srv in raw.get("servers") or []:
+                if isinstance(srv, dict):
+                    configured.append(
+                        {
+                            "name": srv.get("name"),
+                            "transport": srv.get("transport", "sse"),
+                            "enabled": bool(srv.get("enabled", False)),
+                            "auto_connect": bool(srv.get("auto_connect", False)),
+                        }
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+    cached = [
+        {"name": k, "server": v.get("server"), "description": v.get("description")}
+        for k, v in (getattr(orch, "_mcp_tools_cache", {}) or {}).items()
+    ]
+    return {"servers": configured, "discovered_tools": cached}
 
 
 @router.post("/api/models/generate")
@@ -1067,6 +1500,14 @@ class SystemFileCopyRequest(BaseModel):
     approved: bool = False
 
 
+class SystemFileWriteRequest(BaseModel):
+    path: str
+    content: str = ""
+    append: bool = False
+    overwrite: bool = True
+    approved: bool = False
+
+
 class SystemPathRequest(BaseModel):
     path: str
     approved: bool = False
@@ -1165,6 +1606,18 @@ async def system_file_copy(req: SystemFileCopyRequest):
     """Copy a file/folder (enabled + approval)."""
     return await (await _system_tool("system.file_copy")).handler(
         src=req.src, dst=req.dst, overwrite=req.overwrite, approved=req.approved
+    )
+
+
+@router.post("/api/system/files/write")
+async def system_file_write(req: SystemFileWriteRequest):
+    """Write or append UTF-8 text inside repo or home (enabled + approval)."""
+    return await (await _system_tool("system.file_write")).handler(
+        path=req.path,
+        content=req.content,
+        append=req.append,
+        overwrite=req.overwrite,
+        approved=req.approved,
     )
 
 
@@ -1424,6 +1877,15 @@ class ForgeCreateRequest(BaseModel):
     approved: bool = False
 
 
+class ForgeUpgradeRequest(BaseModel):
+    name: str
+    description: str = ""
+    mode: str = ""
+    code: Optional[str] = None
+    update_test: bool = False
+    approved: bool = False
+
+
 class ForgeNameRequest(BaseModel):
     name: str
     approved: bool = False
@@ -1463,6 +1925,26 @@ async def forge_create(req: ForgeCreateRequest):
     )
 
 
+@router.post("/api/forge/upgrade")
+async def forge_upgrade(req: ForgeUpgradeRequest):
+    """Safely upgrade a self-created plugin with AST check, validation, and rollback on failure."""
+    res = await (await _forge_tool("forge.upgrade")).handler(
+        name=req.name,
+        description=req.description,
+        mode=req.mode,
+        code=req.code,
+        update_test=req.update_test,
+        approved=req.approved,
+    )
+    reg = get_plugin_registry()
+    if reg is not None and isinstance(res, dict) and res.get("ok"):
+        try:
+            reg.refresh_discovery()
+        except Exception:  # noqa: BLE001
+            pass
+    return res
+
+
 @router.post("/api/forge/validate")
 async def forge_validate(req: ForgeNameRequest):
     """Validate an existing plugin package in a subprocess (approval)."""
@@ -1472,7 +1954,14 @@ async def forge_validate(req: ForgeNameRequest):
 @router.post("/api/forge/enable")
 async def forge_enable(req: ForgeNameRequest):
     """Enable a plugin in configs/plugins.yaml (approval)."""
-    return await (await _forge_tool("forge.enable")).handler(name=req.name, approved=req.approved)
+    res = await (await _forge_tool("forge.enable")).handler(name=req.name, approved=req.approved)
+    reg = get_plugin_registry()
+    if reg is not None and isinstance(res, dict) and res.get("ok"):
+        try:
+            reg.refresh_discovery()
+        except Exception:  # noqa: BLE001
+            pass
+    return res
 
 
 @router.post("/api/forge/disable")
@@ -1484,9 +1973,16 @@ async def forge_disable(req: ForgeNameRequest):
 @router.post("/api/forge/remove")
 async def forge_remove(req: ForgeRemoveRequest):
     """Remove a self-created plugin (approval + confirm=name)."""
-    return await (await _forge_tool("forge.remove")).handler(
+    res = await (await _forge_tool("forge.remove")).handler(
         name=req.name, confirm=req.confirm, approved=req.approved
     )
+    reg = get_plugin_registry()
+    if reg is not None and isinstance(res, dict) and res.get("ok"):
+        try:
+            reg.refresh_discovery()
+        except Exception:  # noqa: BLE001
+            pass
+    return res
 
 
 @router.post("/api/forge/sync-config")
@@ -1544,6 +2040,35 @@ async def whatsapp_inbound(req: WhatsAppInboundRequest):
     return {"reply": "" if result is None else str(result)}
 
 
+@router.get("/api/whatsapp/status")
+async def whatsapp_status():
+    """Return live WhatsApp bridge configuration and connectivity status."""
+    tool = await _get_plugin_tool("whatsapp.status")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="WhatsApp bridge plugin not available")
+    return await tool.handler()
+
+
+@router.get("/api/whatsapp/chats")
+async def whatsapp_chats(limit: int = 30):
+    """Return recent persisted/in-memory WhatsApp exchanges."""
+    reg = get_plugin_registry()
+    if reg is None:
+        raise HTTPException(status_code=503, detail="Plugin registry unavailable")
+    ensure_fn = getattr(reg, "ensure_tool", None)
+    if callable(ensure_fn):
+        try:
+            await ensure_fn("whatsapp.status")
+        except Exception:  # noqa: BLE001
+            pass
+    wa_plugin = reg.plugins.get("whatsapp_bridge")
+    if wa_plugin is None:
+        raise HTTPException(status_code=503, detail="WhatsApp bridge plugin not available")
+    recent_fn = getattr(wa_plugin, "recent_activity", None)
+    items = recent_fn(limit=max(1, min(int(limit or 30), 200))) if callable(recent_fn) else []
+    return {"items": items, "count": len(items)}
+
+
 # ── WebSocket ────────────────────────────────────────────────────────────────
 
 @router.websocket("/api/ws/{session_id}")
@@ -1568,6 +2093,61 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
 
             if msg_type == "chat":
                 message = payload.get("message", "")
+                mode = str(payload.get("mode") or "").strip().lower()
+                orchestrator = get_orchestrator()
+                if mode in {"auto", "agent"} and orchestrator is not None:
+                    run = await orchestrator.run(
+                        message,
+                        session_id=session_id,
+                        backend=payload.get("backend"),
+                        auto_approve_caution=bool(payload.get("auto_approve_caution", False)),
+                    )
+                    data = run.to_dict()
+                    await manager.broadcast(
+                        session_id,
+                        {
+                            "type": "chat_response",
+                            "session_id": session_id,
+                            "response": data["final_answer"],
+                            "run_id": data["run_id"],
+                            "status": data["status"],
+                            "steps": data["steps"],
+                            "agents_used": data.get("agents_used", []),
+                            "backend": data["backend"],
+                            "available": data["available"],
+                            "sent_at": data.get("sent_at"),
+                            "replied_at": data.get("replied_at"),
+                        },
+                    )
+                    continue
+                if mode == "llm":
+                    memory = get_memory()
+                    memories = memory.recall(session_id, message, top_k=5)
+                    context = "\n".join(m.summary for m in memories[:3])
+                    req = ChatRequest(
+                        session_id=session_id,
+                        message=message,
+                        backend=payload.get("backend"),
+                    )
+                    res = await _generate_chat(req, context)
+                    memory.remember(
+                        session_id=session_id,
+                        user_input=message,
+                        assistant_response=res["content"],
+                        metadata={"source": "websocket_llm", "backend": res.get("backend")},
+                    )
+                    await manager.broadcast(
+                        session_id,
+                        {
+                            "type": "chat_response",
+                            "session_id": session_id,
+                            "response": res["content"],
+                            "memories_used": len(memories),
+                            "backend": res.get("backend"),
+                            "available": res.get("available"),
+                        },
+                    )
+                    continue
                 memory = get_memory()
                 memories = memory.recall(session_id, message, top_k=3)
                 context = "\n".join(m.summary for m in memories[:2])
@@ -1587,6 +2167,62 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                     "response": response,
                     "memories_used": len(memories),
                 })
+
+            elif msg_type == "agent_run":
+                orchestrator = get_orchestrator()
+                if orchestrator is None:
+                    await manager.broadcast(session_id, {"type": "error", "error": "orchestrator unavailable"})
+                    continue
+                run = await orchestrator.run(
+                    str(payload.get("message") or payload.get("goal") or ""),
+                    session_id=session_id,
+                    backend=payload.get("backend"),
+                    auto_approve_caution=bool(payload.get("auto_approve_caution", False)),
+                )
+                data = run.to_dict()
+                await manager.broadcast(
+                    session_id,
+                    {
+                        "type": "agent_response",
+                        "session_id": session_id,
+                        "response": data["final_answer"],
+                        **data,
+                    },
+                )
+
+            elif msg_type == "agent_cancel":
+                orchestrator = get_orchestrator()
+                run_id = str(payload.get("run_id") or "").strip()
+                if orchestrator is None or not run_id:
+                    await manager.broadcast(session_id, {"type": "error", "error": "missing run_id"})
+                    continue
+                try:
+                    run = await orchestrator.cancel(run_id)
+                    await manager.broadcast(
+                        session_id,
+                        {"type": "agent_response", "session_id": session_id, **run.to_dict()},
+                    )
+                except KeyError:
+                    await manager.broadcast(session_id, {"type": "error", "error": f"unknown run {run_id}"})
+
+            elif msg_type == "agent_approve":
+                orchestrator = get_orchestrator()
+                run_id = str(payload.get("run_id") or "").strip()
+                if orchestrator is None or not run_id:
+                    await manager.broadcast(session_id, {"type": "error", "error": "missing run_id"})
+                    continue
+                try:
+                    run = await orchestrator.approve(
+                        run_id,
+                        approved=bool(payload.get("approved", True)),
+                        backend=payload.get("backend"),
+                    )
+                    await manager.broadcast(
+                        session_id,
+                        {"type": "agent_response", "session_id": session_id, **run.to_dict()},
+                    )
+                except KeyError:
+                    await manager.broadcast(session_id, {"type": "error", "error": f"unknown run {run_id}"})
 
             elif msg_type == "ping":
                 await manager.broadcast(session_id, {"type": "pong"})

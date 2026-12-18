@@ -108,3 +108,9 @@ class _BusySocket:
 
     def connect_ex(self, _addr):
         return 0  # port busy
+
+
+def test_doctor_reports_gguf_gpu_offload_check():
+    checks = doctor.run_checks()
+    labels = [c[0] for c in checks]
+    assert "GGUF GPU offload" in labels

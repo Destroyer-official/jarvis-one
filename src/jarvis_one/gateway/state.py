@@ -44,6 +44,10 @@ def get_models() -> Any:
     return _state.get("models")
 
 
+def get_orchestrator() -> Any:
+    return _state.get("orchestrator")
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Optional bearer-token auth (off unless configured)
 # ─────────────────────────────────────────────────────────────────────────────

@@ -146,3 +146,83 @@ def test_from_settings_registers_gguf_by_kind_and_suffix():
     assert isinstance(registry.get("g-suffix"), GGUFChatBackend)
     assert registry.get("hf").kind == "transformers"
     assert chat_backends.GGUFChatBackend is not None
+
+
+def test_from_settings_propagates_n_gpu_layers(tmp_path):
+    registry = ChatBackendRegistry.from_settings(
+        {
+            "model_backends": {
+                "n_gpu_layers": -1,
+                "legacy": [
+                    {"name": "g-auto", "kind": "gguf", "path": "assets/a.gguf"},
+                    {"name": "g-cpu", "kind": "gguf", "path": "assets/b.gguf", "n_gpu_layers": 0},
+                ],
+            }
+        },
+        include_kernel=False,
+    )
+    assert registry.get("g-auto").n_gpu_layers == -1
+    assert registry.get("g-cpu").n_gpu_layers == 0
+
+
+def test_adaptive_max_loaded_ggufs(monkeypatch):
+    monkeypatch.delenv("JARVIS_MAX_LOADED_GGUFS", raising=False)
+    monkeypatch.setattr(chat_backends, "_available_ram_bytes", lambda: int(5.0 * (1024**3)))
+    assert chat_backends._default_max_loaded_ggufs() == 2
+
+    monkeypatch.setattr(chat_backends, "_available_ram_bytes", lambda: int(3.0 * (1024**3)))
+    assert chat_backends._default_max_loaded_ggufs() == 1
+
+    reg = ChatBackendRegistry.from_settings({"model_backends": {"max_loaded_ggufs": "auto", "legacy": [{"name": "g", "path": "a.gguf"}]}}, include_kernel=False)
+    assert reg.get("g").max_loaded is None
+
+
+def test_openai_compat_and_gguf_delegation_with_mock_transport():
+    import json
+    import httpx
+    from jarvis_one.platform.chat_backends import OpenAICompatChatBackend
+
+    seen_bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "gguf-fast"}, {"id": "gguf-lfm"}]})
+        if request.url.path.endswith("/v1/chat/completions"):
+            body = json.loads(request.content.decode("utf-8"))
+            seen_bodies.append(body)
+            if body.get("response_format"):
+                content = json.dumps({"intent": "action", "goal_summary": "Check", "steps": [{"title": "OS", "tool": "system.info", "arguments": {}}]})
+            else:
+                content = "<think>ok</think>Hello from llama-swap."
+            return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    client_backend = OpenAICompatChatBackend(
+        name="swap-lfm",
+        base_url="http://127.0.0.1:8080/v1",
+        model="gguf-lfm",
+        _transport=transport,
+    )
+    st = asyncio.run(client_backend.status())
+    assert st["available"] is True
+
+    schema = {"type": "object", "required": ["intent", "goal_summary", "steps"], "properties": {"intent": {"type": "string"}, "goal_summary": {"type": "string"}, "steps": {"type": "array"}}}
+    res = asyncio.run(client_backend.generate("check os", json_schema=schema))
+    assert res["parsed"]["intent"] == "action"
+    assert seen_bodies[-1]["response_format"]["type"] == "json_schema"
+
+    # GGUFChatBackend routes through llama-swap when api_base is live while preserving kind='gguf'
+    gg = GGUFChatBackend(name="gguf-fast", path="missing.gguf", api_base="http://127.0.0.1:8080/v1", api_model="gguf-fast", api_transport=transport)
+    gst = asyncio.run(gg.status())
+    assert gst["available"] is True and gst["kind"] == "gguf" and gst["server_mode"] == "llama-swap"
+    gres = asyncio.run(gg.generate("hi"))
+    assert gres["content"] == "Hello from llama-swap."
+    assert gres["server_mode"] == "llama-swap"
+
+    # ChatBackendRegistry propagates model_backends.llama_swap.base_url automatically
+    reg = ChatBackendRegistry.from_settings(
+        {"model_backends": {"llama_swap": {"enabled": True, "base_url": "http://127.0.0.1:8080/v1"}, "legacy": [{"name": "gguf-fast", "kind": "gguf", "path": "x.gguf"}]}},
+        include_kernel=False,
+    )
+    assert reg.get("gguf-fast").api_base == "http://127.0.0.1:8080/v1"

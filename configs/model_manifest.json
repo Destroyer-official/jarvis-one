@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "roster_date": "2026-12-18",
+  "notes": "Verified ungated December 2026 specialist model roster for JARVIS ONE. Weights are never committed to Git; run scripts/setup/download_models.py to populate models/.",
+  "profiles": {
+    "minimal": ["gguf-fast", "gguf-lfm", "memory_embedder"],
+    "standard": [
+      "gguf-fast", "gguf-lfm", "gguf-coder", "gguf-brain",
+      "vision_vlm", "memory_embedder", "reranker_gguf",
+      "tts_kokoro", "stt_sherpa", "vision_yolo"
+    ],
+    "full": [
+      "gguf-fast", "gguf-lfm", "gguf-coder", "gguf-brain",
+      "vision_vlm", "memory_embedder", "reranker_gguf", "reranker_hf",
+      "tts_kokoro", "stt_sherpa", "stt_indic", "stt_whisper",
+      "vision_yolo", "vision_omniparser"
+    ]
+  },
+  "models": [
+    {
+      "id": "gguf-fast",
+      "group": "llm",
+      "role": "Ultra-fast triage, greetings, summaries, translation (llama-swap ttl=0)",
+      "source": "huggingface",
+      "repo_id": "openbmb/MiniCPM5-1B-GGUF",
+      "files": [{"remote": "MiniCPM5-1B-Q4_K_M.gguf", "local": "models/jarvis/fast/MiniCPM5-1B-Q4_K_M.gguf", "bytes": 688065920}]
+    },
+    {
+      "id": "gguf-lfm",
+      "group": "llm",
+      "role": "Fast hybrid talk and strict JSON tool routing (llama-swap ttl=0)",
+      "source": "huggingface",
+      "repo_id": "LiquidAI/LFM3-1.7B-GGUF",
+      "files": [{"remote": "LFM3-1.7B-QAD-Q4_0.gguf", "local": "models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf", "bytes": 1049615680}]
+    },
+    {
+      "id": "gguf-coder",
+      "group": "llm",
+      "role": "Coding & deep reasoning verifier (shared alias gguf-thinker, c=8192)",
+      "source": "huggingface",
+      "repo_id": "openbmb/MiniCPM5-2B-GGUF",
+      "files": [{"remote": "MiniCPM5-2B-Q4_K_M.gguf", "local": "models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf", "bytes": 1561318368}]
+    },
+    {
+      "id": "gguf-brain",
+      "group": "llm",
+      "role": "Master worklist planner, synthesis & smart general chat (shared alias gguf-local, c=8192)",
+      "source": "huggingface",
+      "repo_id": "unsloth/Qwen3.5-4B-GGUF",
+      "files": [{"remote": "Qwen3.5-4B-Q4_K_M.gguf", "local": "models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf", "bytes": 2740937888}]
+    },
+    {
+      "id": "vision_vlm",
+      "group": "vlm",
+      "role": "Screen UI comprehension & dense OCR via llama-swap Vulkan + mmproj",
+      "source": "huggingface",
+      "repo_id": "LiquidAI/LFM3-VL-2B-GGUF",
+      "files": [
+        {"remote": "LFM3-VL-2B-QAD-Q4_0.gguf", "local": "models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf", "bytes": 1049615648},
+        {"remote": "mmproj-LFM3-VL-2B-Q8_0.gguf", "local": "models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf", "bytes": 203031872}
+      ]
+    },
+    {
+      "id": "reranker_gguf",
+      "group": "memory",
+      "role": "Fast GGUF cross-encoder reranker via llama-swap /v1/rerank",
+      "source": "huggingface",
+      "repo_id": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+      "files": [{"remote": "qwen3-reranker-0.6b-q8_0.gguf", "local": "models/reranker/qwen3-reranker-0.6b-q8_0.gguf", "bytes": 639153184}]
+    },
+    {
+      "id": "reranker_hf",
+      "group": "memory",
+      "role": "Optional CPU safetensors fallback for memory_rerank CrossEncoder",
+      "source": "huggingface_snapshot",
+      "repo_id": "Qwen/Qwen3-Reranker-0.6B",
+      "local_dir": "models/reranker/qwen3-reranker-0.6b"
+    },
+    {
+      "id": "memory_embedder",
+      "group": "memory",
+      "role": "768-dim ChromaDB archival embeddings (SentenceTransformer local_files_only)",
+      "source": "huggingface_snapshot",
+      "repo_id": "nomic-ai/nomic-embed-text-v1.5",
+      "local_dir": "models/jarvis/memory_embedder"
+    },
+    {
+      "id": "tts_kokoro",
+      "group": "voice",
+      "role": "Fast offline English neural TTS (ONNX)",
+      "source": "http",
+      "files": [
+        {
+          "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx",
+          "local": "models/jarvis/voice/kokoro-v1.0.int8.onnx"
+        },
+        {
+          "url": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
+          "local": "models/jarvis/voice/voices-v1.0.bin",
+          "bytes": 28214398
+        }
+      ]
+    },
+    {
+      "id": "stt_sherpa",
+      "group": "voice",
+      "role": "Primary low-latency English STT (Sherpa-ONNX Moonshine Base INT8)",
+      "source": "huggingface_snapshot",
+      "repo_id": "csukuangfj/sherpa-onnx-moonshine-base-en-int8",
+      "local_dir": "models/audio/sherpa/sherpa-onnx-moonshine-base-en-int8"
+    },
+    {
+      "id": "stt_indic",
+      "group": "voice",
+      "role": "Hindi, Bengali & 22 Indian languages CTC STT (MIT ONNX, 15s chunked)",
+      "source": "huggingface_snapshot",
+      "repo_id": "manasdutta04/indic-conformer-600m-multilingual-onnx",
+      "local_dir": "models/audio/indic_conformer"
+    },
+    {
+      "id": "stt_whisper",
+      "group": "voice",
+      "role": "Multilingual & auto-LID fallback STT (CTranslate2 INT8, lazy eviction-wired)",
+      "source": "huggingface_snapshot",
+      "repo_id": "Zoont/faster-whisper-large-v3-turbo-int8-ct2",
+      "local_dir": "models/audio/whisper/large-v3-turbo-int8"
+    },
+    {
+      "id": "vision_yolo",
+      "group": "vision",
+      "role": "Fast NMS-free 80-class object detector (Ultralytics YOLO26n)",
+      "source": "http",
+      "files": [
+        {
+          "url": "https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt",
+          "local": "models/vision/yolo26n.pt",
+          "bytes": 5544453
+        }
+      ]
+    },
+    {
+      "id": "vision_omniparser",
+      "group": "vision",
+      "role": "GUI icon bounding-box grounding detector (OmniParser v2.0)",
+      "source": "huggingface",
+      "repo_id": "microsoft/OmniParser-v2.0",
+      "files": [
+        {"remote": "icon_detect/model.pt", "local": "models/vision/omniparser/icon_detect/model.pt", "bytes": 40623819},
+        {"remote": "icon_detect/model.yaml", "local": "models/vision/omniparser/icon_detect/model.yaml"},
+        {"remote": "icon_detect/train_args.yaml", "local": "models/vision/omniparser/icon_detect/train_args.yaml"}
+      ]
+    }
+  ],
+  "optional_exports": [
+    {
+      "id": "vision_rfdetr",
+      "local": "models/vision/rf-detr-nano.onnx",
+      "notes": "Exported from https://repo.roboflow.com/rfdetr/nano_coco/checkpoint_best_regular.pth — see src/jarvis_one/plugins/vision_rfdetr/README.md"
+    },
+    {
+      "id": "document_paddleocr",
+      "notes": "Isolated venv in artifacts/paddle-env + PaddlePaddle/PaddleOCR-VL (~2.3 GB cached under artifacts/paddle-cache) — see src/jarvis_one/plugins/document_paddleocr/README.md"
+    }
+  ]
+}

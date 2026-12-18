@@ -1,0 +1,91 @@
+# JARVIS ONE — Full Personal Assistant Profile
+# Activate with:
+#   jarvis up --profile assistant
+#   or set JARVIS_PROFILE=assistant
+#
+# Enables system-level tools, application/desktop automation, scheduling,
+# monitoring, file watching, selectable models, and self-creation (plugin_forge),
+# while keeping approval gates on dangerous/caution actions.
+
+memory:
+  rerank_enabled: false    # avoid ~60s CPU CrossEncoder bottleneck in interactive assistant mode
+
+system_os:
+  enabled: true
+  require_approval: true
+
+system_scheduler:
+  enabled: true
+  require_approval: true
+
+system_monitor:
+  enabled: true
+
+system_watcher:
+  enabled: true
+  require_approval: true
+
+model_backends:
+  enabled: true
+  smart_routing: true
+  max_loaded_ggufs: auto
+  n_gpu_layers: -1
+  llama_swap:
+    enabled: true
+    base_url: http://127.0.0.1:8080/v1
+
+automation_desktop:
+  enabled: true
+  safe_mode: false
+  require_approval: true
+
+plugin_forge:
+  enabled: true
+  require_approval: true
+
+research_deep:
+  enabled: true
+  require_approval: true
+  max_depth: 1
+  timeout: 120
+
+tts_kokoro:
+  enabled: true
+
+stt_sherpa:
+  enabled: true
+
+stt_indic:
+  enabled: true
+  default_language: hi
+
+stt_whisper:
+  enabled: true
+  stt_model: models/audio/whisper/large-v3-turbo-int8
+
+vision_yolo:
+  enabled: true
+
+vision_vlm:
+  enabled: true
+  model_dir: models/vision/lfm3-vl-2b
+  model_path: models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf
+  mmproj_path: models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf
+  n_gpu_layers: auto   # safe: vision_vlm evicts resident LLM GGUFs first before using Vulkan iGPU
+
+vision_omniparser:
+  enabled: true
+
+vision_rfdetr:
+  enabled: true
+
+research_papers:
+  enabled: true
+
+document_paddleocr:
+  enabled: true
+
+whatsapp:
+  auto_agent: true
+  owner_full_control: true   # 1:1 allowlisted owner DM may plan & approve all system/app/forge/MCP tools via YES <code>
+  persist_chat: true         # persist WhatsApp chat & history across gateway restarts

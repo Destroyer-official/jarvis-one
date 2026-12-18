@@ -243,3 +243,15 @@ def test_gateway_exposes_model_and_automation_routes():
         "/api/automation/windows",
     ):
         assert path in paths
+
+
+def test_default_settings_omit_dead_ollama_stub():
+    from jarvis_one.platform.model_router import ModelRouter
+    from jarvis_one.platform.settings import load_settings
+
+    settings = load_settings()
+    reg = ChatBackendRegistry.from_settings(settings)
+    router = ModelRouter(settings)
+    assert "ollama" not in reg.names
+    assert "ollama" not in router.preference
+    assert router.default == "gguf-fast"

@@ -70,6 +70,7 @@ import binascii
 import importlib.util
 import io
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -304,6 +305,16 @@ def prepare_image(raw: bytes, mime: str, max_side: int) -> tuple[str, dict[str, 
     return url, info
 
 
+def _strip_think_text(text: str) -> str:
+    """Remove completed or truncated ``<think>...</think>`` sections from VLM text."""
+    import re  # noqa: PLC0415
+
+    cleaned = re.sub(r"<think>[\s\S]*?</think>\s*", "", text or "", flags=re.IGNORECASE)
+    if "<think>" in cleaned.lower():
+        cleaned = re.sub(r"<think>[\s\S]*$", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
+
+
 def extract_chat_content(response: Any) -> str:
     """Pull the assistant text out of a chat-completion response.
 
@@ -313,7 +324,7 @@ def extract_chat_content(response: Any) -> str:
     if response is None:
         return ""
     if isinstance(response, str):
-        return response.strip()
+        return _strip_think_text(response)
     choices = response.get("choices") if isinstance(response, dict) else getattr(response, "choices", None)
     if not choices:
         return ""
@@ -321,10 +332,10 @@ def extract_chat_content(response: Any) -> str:
     message = choice.get("message") if isinstance(choice, dict) else getattr(choice, "message", None)
     if message is None and isinstance(choice, dict):
         # Completion-style fallback: {"choices": [{"text": ...}]}
-        return str(choice.get("text") or "").strip()
+        return _strip_think_text(str(choice.get("text") or ""))
     content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
     if isinstance(content, str):
-        return content.strip()
+        return _strip_think_text(content)
     if isinstance(content, (list, tuple)):
         parts: list[str] = []
         for part in content:
@@ -334,8 +345,8 @@ def extract_chat_content(response: Any) -> str:
                 parts.append(str(part.get("text") or ""))
             else:
                 parts.append(str(getattr(part, "text", "") or ""))
-        return "".join(parts).strip()
-    return str(content or "").strip()
+        return _strip_think_text("".join(parts))
+    return _strip_think_text(str(content or ""))
 
 
 class VLMVisionPlugin(JarvisPlugin):
@@ -374,6 +385,12 @@ class VLMVisionPlugin(JarvisPlugin):
         self.temperature = 0.2
         self.chat_handler = "auto"
         self.max_image_side = 1024
+        self.api_base: Optional[str] = None
+        self.api_model: str = "vision_vlm"
+        self.api_timeout: float = 120.0
+        self._api_transport: Any = None
+        self._api_last_check: float = 0.0
+        self._api_available: bool = False
         self.model: Any = None
         self._active_handler: Optional[str] = None
         self._forced_handler: Optional[str] = None
@@ -416,15 +433,38 @@ class VLMVisionPlugin(JarvisPlugin):
         self.temperature = _config_float(cfg, "temperature", self.temperature)
         self.chat_handler = str(cfg.get("chat_handler") or cfg.get("handler") or self.chat_handler)
         self.max_image_side = _config_int(cfg, "max_image_side", self.max_image_side)
+        swap_cfg = dict((settings.get("model_backends") or {}).get("llama_swap") or {})
+        env_swap = (os.environ.get("JARVIS_LLAMA_SWAP_URL") or "").strip()
+        if cfg.get("api_base"):
+            self.api_base = str(cfg["api_base"])
+        elif swap_cfg.get("enabled") or env_swap:
+            self.api_base = env_swap or str(swap_cfg.get("base_url") or "http://127.0.0.1:8080/v1")
+        if cfg.get("api_model"):
+            self.api_model = str(cfg["api_model"])
+        self.api_timeout = float(cfg.get("api_timeout", self.api_timeout))
         logger.info(
-            "VLM plugin ready: handler=%s n_ctx=%s n_gpu_layers=%s (lazy load)",
-            self.chat_handler, self.n_ctx, self.n_gpu_layers,
+            "VLM plugin ready: handler=%s n_ctx=%s n_gpu_layers=%s api_base=%s (lazy load)",
+            self.chat_handler, self.n_ctx, self.n_gpu_layers, self.api_base or "local-in-process",
         )
 
-    async def teardown(self) -> None:
-        self.model = None
+    def unload(self) -> bool:
+        """Release the loaded VLM Llama instance + projector from RAM/VRAM."""
+        import gc  # noqa: PLC0415
+
+        had = self.model is not None
+        if self.model is not None:
+            old = self.model
+            self.model = None
+            del old
         self._active_handler = None
         self._active_n_gpu_layers = None
+        if had:
+            gc.collect()
+            logger.info("Unloaded VLM model to free UMA/VRAM memory")
+        return had
+
+    async def teardown(self) -> None:
+        self.unload()
         self._gpu_fallback_reason = None
 
     # ── file / runtime resolution ──────────────────────────────────────
@@ -681,13 +721,30 @@ class VLMVisionPlugin(JarvisPlugin):
         }
         if self.n_threads:
             kwargs["n_threads"] = int(self.n_threads)
+        if self._loader is None:
+            try:
+                from jarvis_one.platform.chat_backends import register_external_model, release_loaded_ggufs  # noqa: PLC0415
+
+                register_external_model(self)
+                release_loaded_ggufs()
+            except Exception:  # noqa: BLE001
+                pass
         logger.info(
             "Loading VLM %s via %s handler n_gpu_layers=%s%s (mmproj=%s)",
             model.name, handler_kind, resolved_layers,
             " (auto)" if self._gpu_auto_requested() and n_gpu_layers is None else "",
             mmproj.name,
         )
-        return llama_cls(**kwargs)
+        llm_inst = llama_cls(**kwargs)
+        if self._loader is None:
+            try:
+                meta = getattr(llm_inst, "metadata", None)
+                tmpl = meta.get("tokenizer.chat_template") if isinstance(meta, dict) else None
+                if isinstance(tmpl, str) and "enable_thinking" in tmpl and "{% set enable_thinking" not in tmpl:
+                    meta["tokenizer.chat_template"] = "{% set enable_thinking = false %}" + tmpl
+            except Exception:  # noqa: BLE001
+                pass
+        return llm_inst
 
     async def _ensure_model(self) -> bool:
         """Load the model on first use. Returns True when ready. Never raises."""
@@ -777,6 +834,60 @@ class VLMVisionPlugin(JarvisPlugin):
         )
         return extract_chat_content(response)
 
+    async def _probe_api(self) -> bool:
+        if self._loader is not None or self._handler_factory is not None or not self.api_base:
+            return False
+        if time.time() - self._api_last_check <= 5.0:
+            return self._api_available
+        from jarvis_one.platform.chat_backends import _get_keepalive_async_client  # noqa: PLC0415
+
+        client, should_close = _get_keepalive_async_client(self.api_base, 1.5, transport=self._api_transport)
+        try:
+            resp = await client.get(self.api_base.rstrip("/") + "/models", timeout=1.5)
+            if resp.status_code == 200:
+                data = resp.json()
+                ids = [str(item.get("id") or "") for item in (data.get("data") or []) if isinstance(item, dict)]
+                self._api_available = (not ids) or (self.api_model in ids)
+            else:
+                self._api_available = False
+        except Exception:  # noqa: BLE001
+            self._api_available = False
+        finally:
+            if should_close:
+                await client.aclose()
+        self._api_last_check = time.time()
+        return self._api_available
+
+    async def _chat_api(self, data_url: str, prompt: str, max_tokens: int, temperature: float) -> str:
+        from jarvis_one.platform.chat_backends import _get_keepalive_async_client  # noqa: PLC0415
+
+        payload = {
+            "model": self.api_model,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": data_url}},
+                    ],
+                },
+            ],
+            "max_tokens": int(max_tokens),
+            "temperature": float(temperature),
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        client, should_close = _get_keepalive_async_client(
+            str(self.api_base), float(self.api_timeout), transport=self._api_transport
+        )
+        try:
+            resp = await client.post(str(self.api_base).rstrip("/") + "/chat/completions", json=payload)
+            resp.raise_for_status()
+            return extract_chat_content(resp.json())
+        finally:
+            if should_close:
+                await client.aclose()
+
     async def _run_vision(
         self,
         image_b64: str,
@@ -784,19 +895,50 @@ class VLMVisionPlugin(JarvisPlugin):
         *,
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
+        max_side: Optional[int] = None,
     ) -> dict[str, Any]:
         try:
             raw, mime = decode_image_bytes(image_b64)
-            data_url, info = prepare_image(raw, mime, self.max_image_side)
+            effective_side = int(max_side) if max_side is not None else int(self.max_image_side)
+            data_url, info = prepare_image(raw, mime, effective_side)
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "error": f"invalid image: {exc}", "reason": f"invalid image: {exc}", "text": ""}
+
+        tokens = _positive_token_budget(max_tokens, _positive_token_budget(self.max_tokens, 512))
+        temp = float(self.temperature if temperature is None else temperature)
+
+        if await self._probe_api():
+            if self.model is not None:
+                self.unload()
+            start_api = time.perf_counter()
+            try:
+                text = await self._chat_api(data_url, prompt, tokens, temp)
+                elapsed_ms = (time.perf_counter() - start_api) * 1000.0
+                _, mmproj, _, _, _, _, _ = self._resolve_files()
+                return {
+                    "available": True,
+                    "error": None,
+                    "reason": None,
+                    "text": text,
+                    "content": text,
+                    "prompt": prompt,
+                    "model": self.api_model,
+                    "handler": "llama-swap",
+                    "backend": "llama-swap",
+                    "n_gpu_layers": -1,
+                    "active_n_gpu_layers": -1,
+                    "gpu_fallback_reason": None,
+                    "inference_ms": elapsed_ms,
+                    "image": {**info, "mime": "image/png", "size_bytes": len(raw)},
+                    "mmproj": mmproj.name if mmproj else None,
+                }
+            except Exception as exc:  # noqa: BLE001
+                self._api_last_check = 0.0
+                logger.warning("llama-swap VLM call failed (%s); falling back to local MTMD", exc)
 
         if not await self._ensure_model():
             reason = self.error or self.model_status()["reason"]
             return {"available": False, "error": reason, "reason": reason, "text": ""}
-
-        tokens = _positive_token_budget(max_tokens, _positive_token_budget(self.max_tokens, 512))
-        temp = float(self.temperature if temperature is None else temperature)
         loop = asyncio.get_running_loop()
         start = time.perf_counter()
         try:
@@ -872,9 +1014,10 @@ class VLMVisionPlugin(JarvisPlugin):
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
     ) -> dict[str, Any]:
+        describe_side = min(int(self.max_image_side or 768), 768) if int(self.max_image_side or 0) > 0 else 768
         result = await self._run_vision(
             image_b64, prompt or DEFAULT_DESCRIBE_PROMPT,
-            max_tokens=max_tokens, temperature=temperature,
+            max_tokens=max_tokens, temperature=temperature, max_side=describe_side,
         )
         result.setdefault("description", result.get("text", ""))
         if result.get("available"):

@@ -235,3 +235,50 @@ def test_read_only_config_reports_enable_and_sync(tmp_path, monkeypatch):
     synced = asyncio.run(plugin._tool_sync_config(approved=True))
     assert synced["ok"] is False
     assert "not writable" in synced["reason"]
+
+
+def test_upgrade_tool_custom_llm_and_rollback(tmp_path):
+    v2_code = (
+        "from typing import Any\n"
+        "from jarvis_one.platform.plugin import JarvisPlugin, PluginContext, ToolSpec\n"
+        "class UpToolPlugin(JarvisPlugin):\n"
+        "    name = 'up_tool'\n"
+        "    version = '0.2.0'\n"
+        "    async def setup(self, context: PluginContext) -> None:\n"
+        "        self.enabled = True\n"
+        "    def tools(self):\n"
+        "        return [\n"
+        "            ToolSpec('up_tool.ping', 'ping', self._ping, safety='safe'),\n"
+        "            ToolSpec('up_tool.v2', 'v2', self._v2, safety='safe'),\n"
+        "        ]\n"
+        "    async def _ping(self, message: str = 'ok') -> dict[str, Any]:\n"
+        "        return {'pong': True, 'echo': message}\n"
+        "    async def _v2(self) -> dict[str, Any]:\n"
+        "        return {'v': 2}\n"
+    )
+    v3_code = v2_code.replace("0.2.0", "0.3.0").replace("up_tool.v2", "up_tool.v3").replace("{'v': 2}", "{'v': 3}")
+
+    router = _FakeRouter(v3_code)
+    plugin = _plugin(tmp_path, models=router)
+    asyncio.run(plugin._tool_create(name="up_tool", description="initial", approved=True))
+
+    denied = asyncio.run(plugin._tool_upgrade(name="up_tool", mode="custom", code=v2_code, approved=False))
+    assert denied["decision"] == "approval_required"
+
+    builtin = asyncio.run(plugin._tool_upgrade(name="vision_vlm", mode="custom", code=v2_code, approved=True))
+    assert builtin["allowed"] is False
+
+    custom_ok = asyncio.run(plugin._tool_upgrade(name="up_tool", description="add v2", mode="custom", code=v2_code, approved=True))
+    assert custom_ok["ok"] is True
+    assert "up_tool.v2" in {t["name"] for t in custom_ok["validation"]["tools"]}
+
+    broken_code = "class UpToolPlugin:\n    pass\n"
+    bad_up = asyncio.run(plugin._tool_upgrade(name="up_tool", mode="custom", code=broken_code, approved=True))
+    assert bad_up["ok"] is False
+    assert bad_up["rolled_back"] is True
+    assert "up_tool.v2" in (tmp_path / "plugins" / "up_tool" / "plugin.py").read_text(encoding="utf-8")
+
+    llm_ok = asyncio.run(plugin._tool_upgrade(name="up_tool", description="upgrade to v3", mode="llm", approved=True))
+    assert llm_ok["ok"] is True
+    assert "up_tool.v3" in {t["name"] for t in llm_ok["validation"]["tools"]}
+    assert router.calls

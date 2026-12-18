@@ -261,6 +261,7 @@ def test_gated_posts_return_disabled_decisions_not_type_errors(client):
         ("/api/system/clipboard/read", {"approved": False}),
         ("/api/system/clipboard/write", {"text": "x", "approved": False}),
         ("/api/system/shell", {"argv": ["echo", "hi"], "approved": False}),
+        ("/api/system/files/write", {"path": "x.txt", "content": "hi", "approved": False}),
         ("/api/system/files/trash", {"path": "x", "approved": False}),
         ("/api/system/media", {"action": "next", "approved": False}),
         ("/api/system/volume/set", {"action": "mute", "approved": False}),

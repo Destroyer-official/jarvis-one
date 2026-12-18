@@ -34,6 +34,8 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
+import re
 import sqlite3
 import threading
 import time
@@ -252,6 +254,14 @@ class MemoryAPI:
         self._rerank_allow_download = _cfg_bool(
             memory_cfg.get("rerank_allow_model_download", False), False
         )
+        swap_cfg = dict((settings.get("model_backends") or {}).get("llama_swap") or {})
+        env_swap = (os.environ.get("JARVIS_LLAMA_SWAP_URL") or "").strip()
+        if bool(swap_cfg.get("enabled", False)) or env_swap:
+            self._rerank_api_base: Optional[str] = env_swap or str(
+                swap_cfg.get("base_url") or "http://127.0.0.1:8080/v1"
+            )
+        else:
+            self._rerank_api_base = None
         self._rerank_plugin: Any = None
         self._rerank_lock = threading.Lock()
 
@@ -300,6 +310,11 @@ class MemoryAPI:
         }
 
         logger.info("MemoryAPI initialized at %s", persist_dir)
+
+    @property
+    def knowledge_graph(self) -> Any:
+        """Backwards-compatible alias for `self.graph`."""
+        return self.graph
 
     # ── rerank config introspection ──────────────────────────────────────
 
@@ -361,6 +376,7 @@ class MemoryAPI:
         assistant_response: str,
         facts: Optional[list[dict[str, Any]]] = None,
         metadata: Optional[dict[str, Any]] = None,
+        importance: float = 0.5,
     ) -> str:
         """Store a conversation turn across working + episodic + archival tiers.
 
@@ -422,7 +438,7 @@ class MemoryAPI:
                     key=memory_id,
                     content=f"USER: {user_input}\nASSISTANT: {assistant_response}",
                     category="conversation",
-                    importance=0.5,
+                    importance=max(0.1, min(float(importance or 0.5), 1.0)),
                     task_id=session_id,
                 )
                 tiers_succeeded.append("working")
@@ -464,10 +480,21 @@ class MemoryAPI:
                     errors["episodic_vector"] = _msg(exc)
                     logger.debug("Episodic vector write skipped: %s", exc)
 
-            # 3. Semantic facts (if provided; per-fact failures aggregated)
-            if facts:
+            # 3. Semantic facts (explicit or auto-extracted durable personal facts)
+            effective_facts: list[dict[str, Any]] = list(facts) if facts else []
+            if facts is None and user_input:
+                effective_facts = [
+                    {
+                        "category": ef.category,
+                        "key": ef.key,
+                        "value": ef.value,
+                        "confidence": ef.confidence,
+                    }
+                    for ef in self._heuristic_facts(str(user_input))
+                ]
+            if effective_facts:
                 fact_errors: list[str] = []
-                for fact in facts:
+                for fact in effective_facts:
                     try:
                         if not isinstance(fact, dict) or "key" not in fact or "value" not in fact:
                             raise ValueError(
@@ -544,6 +571,8 @@ class MemoryAPI:
         query: str,
         tier: str,
         limit: int,
+        *,
+        cross_session: bool = False,
     ) -> list[MemoryItem]:
         """Gather dense-order candidates across tiers (the pre-rerank pool).
 
@@ -551,10 +580,15 @@ class MemoryAPI:
         by *limit* (how many candidates to pull per tier) instead of
         ``top_k`` so reranking can over-fetch. Returns items in dense
         order: relevance descending, then timestamp descending. Session
-        isolation and per-tier best-effort failure handling are unchanged.
+        isolation and per-tier best-effort failure handling are unchanged
+        unless ``cross_session=True`` is explicitly requested.
         """
         results: list[MemoryItem] = []
         seen_ids: set[str] = set()
+        query_tokens = [
+            tok for tok in re.findall(r"[a-z0-9_]+", (query or "").lower())
+            if len(tok) >= 3
+        ][:6]
 
         with self._lock:
             # Episodic (SQLite recent + keyword match)
@@ -562,23 +596,72 @@ class MemoryAPI:
                 try:
                     conn = sqlite3.connect(str(self.episodic_db))
                     conn.row_factory = sqlite3.Row
-                    rows = conn.execute(
-                        """
-                        SELECT memory_id, id, user_input, assistant_response, timestamp, metadata
-                        FROM conversations
-                        WHERE session_id = ?
-                          AND (user_input LIKE ? OR assistant_response LIKE ?)
-                        ORDER BY timestamp DESC
-                        LIMIT ?
-                        """,
-                        (session_id, f"%{query}%", f"%{query}%", limit),
-                    ).fetchall()
+                    if not cross_session:
+                        rows = conn.execute(
+                            """
+                            SELECT memory_id, id, session_id, user_input, assistant_response, timestamp, metadata
+                            FROM conversations
+                            WHERE session_id = ?
+                              AND (user_input LIKE ? OR assistant_response LIKE ?)
+                            ORDER BY timestamp DESC
+                            LIMIT ?
+                            """,
+                            (session_id, f"%{query}%", f"%{query}%", limit),
+                        ).fetchall()
+                    elif query_tokens:
+                        clauses = " OR ".join(
+                            "(user_input LIKE ? OR assistant_response LIKE ?)"
+                            for _ in query_tokens
+                        )
+                        sql_params: list[Any] = []
+                        for tok in query_tokens:
+                            like = f"%{tok}%"
+                            sql_params.extend([like, like])
+                        sql_params.append(max(limit * 4, 20))
+                        rows = conn.execute(
+                            f"""
+                            SELECT memory_id, id, session_id, user_input, assistant_response, timestamp, metadata
+                            FROM conversations
+                            WHERE {clauses}
+                            ORDER BY id DESC
+                            LIMIT ?
+                            """,
+                            sql_params,
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            """
+                            SELECT memory_id, id, session_id, user_input, assistant_response, timestamp, metadata
+                            FROM conversations
+                            WHERE user_input LIKE ? OR assistant_response LIKE ?
+                            ORDER BY id DESC
+                            LIMIT ?
+                            """,
+                            (f"%{query}%", f"%{query}%", max(limit * 2, limit)),
+                        ).fetchall()
                     conn.close()
-                    for r in rows:
+                    scored_rows: list[tuple[float, int, Any]] = []
+                    for idx, r in enumerate(rows):
+                        row_text = f"{r['user_input'] or ''} {r['assistant_response'] or ''}".lower()
+                        overlap = (
+                            sum(1 for tok in query_tokens if tok in row_text) / len(query_tokens)
+                            if query_tokens
+                            else 0.5
+                        )
+                        same_sess_bonus = 0.05 if (r["session_id"] == session_id) else 0.0
+                        scored_rows.append((overlap + same_sess_bonus, -idx, r))
+                    if cross_session:
+                        scored_rows.sort(reverse=True)
+                        scored_rows = scored_rows[:limit]
+                    for rel_score, _, r in scored_rows:
                         mid = r["memory_id"] or str(r["id"])
                         if mid in seen_ids:
                             continue
                         seen_ids.add(mid)
+                        row_meta = json.loads(r["metadata"] or "{}")
+                        row_sid = str(r["session_id"] or session_id)
+                        if cross_session and "session_id" not in row_meta:
+                            row_meta["session_id"] = row_sid
                         results.append(
                             MemoryItem(
                                 id=mid,
@@ -586,8 +669,9 @@ class MemoryAPI:
                                 content=f"{r['user_input']} | {r['assistant_response']}",
                                 summary=r["user_input"][:120],
                                 timestamp=r["timestamp"],
-                                session_id=session_id,
-                                metadata=json.loads(r["metadata"] or "{}"),
+                                session_id=row_sid,
+                                metadata=row_meta,
+                                relevance=round(float(rel_score), 4) if cross_session else 0.0,
                             )
                         )
                 except Exception as exc:  # noqa: BLE001
@@ -606,8 +690,8 @@ class MemoryAPI:
                             continue
                         metadata = h.get("metadata", {}) or {}
                         hit_session = metadata.get("session_id")
-                        # Never leak another session's turns into this one.
-                        if hit_session and hit_session != session_id:
+                        # Never leak another session's turns into this one unless cross_session=True.
+                        if (not cross_session) and hit_session and hit_session != session_id:
                             continue
                         seen_ids.add(mid)
                         # distance -> similarity (lower distance = higher relevance)
@@ -620,7 +704,7 @@ class MemoryAPI:
                                 content=h.get("text", ""),
                                 summary=h.get("text", "")[:120],
                                 timestamp=self._now(),
-                                session_id=session_id,
+                                session_id=str(hit_session or session_id),
                                 metadata=metadata,
                                 relevance=relevance,
                             )
@@ -639,18 +723,23 @@ class MemoryAPI:
                         if mid in seen_ids:
                             continue
                         seen_ids.add(mid)
+                        fact_text = f"{fact['category']} {fact['key']} {fact['value']}".lower()
+                        fact_rel = 0.0
+                        if cross_session and query_tokens:
+                            fact_rel = sum(1 for tok in query_tokens if tok in fact_text) / len(query_tokens)
                         results.append(
                             MemoryItem(
                                 id=mid,
                                 tier="semantic",
                                 content=f"{fact['key']}: {fact['value']}",
-                                summary=fact["value"][:120],
+                                summary=f"{fact['key']}: {fact['value']}"[:120] if cross_session else fact["value"][:120],
                                 timestamp=str(fact.get("timestamp", self._now())),
                                 session_id=session_id,
                                 metadata={
                                     "category": fact["category"],
                                     "confidence": fact["confidence"],
                                 },
+                                relevance=round(fact_rel, 4),
                             )
                         )
                 except Exception as exc:  # noqa: BLE001
@@ -668,7 +757,7 @@ class MemoryAPI:
                             continue
                         metadata = h.metadata or {}
                         hit_session = metadata.get("session_id")
-                        if hit_session and hit_session != session_id:
+                        if (not cross_session) and hit_session and hit_session != session_id:
                             continue
                         seen_ids.add(mid)
                         results.append(
@@ -678,7 +767,7 @@ class MemoryAPI:
                                 content=h.content,
                                 summary=h.content[:120],
                                 timestamp=h.timestamp or self._now(),
-                                session_id=session_id,
+                                session_id=str(hit_session or session_id),
                                 metadata=metadata,
                                 relevance=h.relevance_score,
                             )
@@ -771,6 +860,8 @@ class MemoryAPI:
 
             plugin = MemoryRerankPlugin(model_path=self._rerank_model_path)
             plugin.allow_model_download = self._rerank_allow_download
+            if self._rerank_api_base:
+                plugin.api_base = self._rerank_api_base
         except Exception as exc:  # noqa: BLE001 - honest reason, dense fallback
             return None, f"memory_rerank plugin unavailable: {exc or type(exc).__name__}"
         self._rerank_plugin = plugin
@@ -941,6 +1032,7 @@ class MemoryAPI:
         query: str,
         top_k: int = 5,
         tier: str = "all",
+        cross_session: bool = False,
     ) -> list[MemoryItem]:
         """Retrieve relevant memories for a query across tiers.
 
@@ -972,7 +1064,13 @@ class MemoryAPI:
             return []
         candidate_n = self._rerank_candidate_limit(final_n, overfetch=True) if enabled else final_n
         with self._lock:
-            dense = self._collect_candidates(session_id, query, tier, candidate_n)
+            dense = self._collect_candidates(
+                session_id,
+                query,
+                tier,
+                candidate_n,
+                cross_session=cross_session,
+            )
         items, info = self._apply_rerank(
             query,
             dense,
@@ -982,6 +1080,134 @@ class MemoryAPI:
         )
         self._record_recall(info, attempted=enabled)
         return items
+
+    def recent_turns(self, session_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Return recent conversation turns for `session_id` in chronological order."""
+        bounded = max(1, min(int(limit or 20), 200))
+        with self._lock:
+            try:
+                conn = sqlite3.connect(str(self.episodic_db))
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    """
+                    SELECT memory_id, id, user_input, assistant_response, timestamp, metadata
+                    FROM conversations
+                    WHERE session_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (session_id, bounded),
+                ).fetchall()
+                conn.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("recent_turns query failed: %s", exc)
+                return []
+        turns: list[dict[str, Any]] = []
+        for r in reversed(rows):
+            try:
+                meta = json.loads(r["metadata"] or "{}")
+            except Exception:  # noqa: BLE001
+                meta = {}
+            turns.append(
+                {
+                    "id": r["memory_id"] or str(r["id"]),
+                    "user_input": str(r["user_input"] or ""),
+                    "assistant_response": str(r["assistant_response"] or ""),
+                    "timestamp": str(r["timestamp"] or ""),
+                    "metadata": meta,
+                }
+            )
+        return turns
+
+    def clear_session(
+        self,
+        session_id: Optional[str] = None,
+        *,
+        clear_all: bool = False,
+        session_prefix: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Clear conversational/episodic history for one session, prefix, or all sessions.
+
+        Preserves durable `semantic` facts, `core` persona, and `knowledge_graph` entities.
+        """
+        deleted_sqlite = 0
+        deleted_working = 0
+        deleted_vec = 0
+        with self._lock:
+            try:
+                conn = sqlite3.connect(str(self.episodic_db))
+                if clear_all:
+                    cur = conn.execute("DELETE FROM conversations")
+                elif session_prefix:
+                    cur = conn.execute(
+                        "DELETE FROM conversations WHERE session_id LIKE ?",
+                        (f"{session_prefix}%",),
+                    )
+                elif session_id:
+                    cur = conn.execute(
+                        "DELETE FROM conversations WHERE session_id = ?",
+                        (session_id,),
+                    )
+                else:
+                    cur = None
+                if cur is not None:
+                    deleted_sqlite = int(cur.rowcount or 0)
+                    conn.commit()
+                conn.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("clear_session episodic SQLite failed: %s", exc)
+
+            try:
+                items = getattr(self.working, "_items", None)
+                if isinstance(items, dict):
+                    keys_to_del = [
+                        k for k, v in list(items.items())
+                        if clear_all
+                        or (session_prefix and str(getattr(v, "task_id", "") or "").startswith(session_prefix))
+                        or (session_id and getattr(v, "task_id", None) == session_id)
+                    ]
+                    for k in keys_to_del:
+                        items.pop(k, None)
+                    deleted_working = len(keys_to_del)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("clear_session working skipped: %s", exc)
+
+            # Purge matching Chroma episodic + archival documents without touching semantic facts
+            for coll in (
+                getattr(self.episodic_vec, "collection", None) if self.episodic_vec is not None else None,
+                getattr(self.archival, "conversations", None) if self.archival is not None else None,
+            ):
+                if coll is None:
+                    continue
+                try:
+                    if clear_all:
+                        found = coll.get()
+                        ids = list((found or {}).get("ids") or [])
+                    elif session_prefix:
+                        found = coll.get()
+                        raw_ids = list((found or {}).get("ids") or [])
+                        metas = list((found or {}).get("metadatas") or [])
+                        ids = [
+                            doc_id for doc_id, meta in zip(raw_ids, metas)
+                            if isinstance(meta, dict) and str(meta.get("session_id") or "").startswith(session_prefix)
+                        ]
+                    elif session_id:
+                        found = coll.get(where={"session_id": session_id})
+                        ids = list((found or {}).get("ids") or [])
+                    else:
+                        ids = []
+                    if ids:
+                        coll.delete(ids=ids)
+                        deleted_vec += len(ids)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("clear_session vector skipped: %s", exc)
+
+        return {
+            "ok": True,
+            "deleted_sqlite": deleted_sqlite,
+            "deleted_working": deleted_working,
+            "deleted_vectors": deleted_vec,
+        }
 
     def _items_from_dense_results(
         self, session_id: str, dense_results: Any
@@ -1190,6 +1416,17 @@ class MemoryAPI:
                             removed = True
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Semantic forget skipped: %s", exc)
+
+            # Archival ChromaDB (delete turns tagged with metadata.id == memory_id)
+            if self.archival is not None and getattr(self.archival, "conversations", None) is not None:
+                try:
+                    found = self.archival.conversations.get(where={"id": memory_id})  # type: ignore[attr-defined]
+                    del_ids = list((found or {}).get("ids") or [])
+                    if del_ids:
+                        self.archival.conversations.delete(ids=del_ids)  # type: ignore[attr-defined]
+                        removed = True
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Archival forget skipped: %s", exc)
 
             if removed:
                 self._stats["forgotten"] += 1
@@ -1400,6 +1637,8 @@ class MemoryAPI:
 
                 plugin = MemoryRerankPlugin(model_path=self._rerank_model_path)
                 plugin.allow_model_download = self._rerank_allow_download
+                if self._rerank_api_base:
+                    plugin.api_base = self._rerank_api_base
             plugin_status = plugin.model_status()
             status["available"] = bool(plugin_status.get("available"))
             status["reason"] = plugin_status.get("reason")

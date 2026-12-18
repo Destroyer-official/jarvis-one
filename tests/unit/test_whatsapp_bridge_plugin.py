@@ -168,6 +168,7 @@ def make_plugin(
         "allow_groups": allow_groups,
         "persist_chat": persist_chat,
         "audit_log": str(tmp_path / "logs" / "whatsapp_audit.jsonl"),
+        "history_log": str(tmp_path / "logs" / "whatsapp_history.jsonl"),
         "rate_limit_per_minute": 10,
     }
     ctx = PluginContext(
@@ -914,3 +915,16 @@ def test_duplicate_message_id_is_dropped_without_reexecuting(tmp_path):
     other = inbound(plugin, text="/help", message_id="dup-2")
     assert other["decision"] == "help"
     assert inbound(plugin, text="/help", message_id="dup-2")["decision"] == "duplicate"
+
+
+def test_whatsapp_clear_command_resets_session_history(tmp_path):
+    plugin = make_plugin(tmp_path)
+    sid = plugin._session_id(OWNER, OWNER_JID)
+    plugin._record_chat_turn(sid, "hello", "Step 1: Greeting via monitor.status was completed successfully.")
+    plugin._live_feed.append({"session_id": sid, "sender_last4": "0129", "message": "hello", "reply": "bad"})
+
+    res = inbound(plugin, text="/clear", message_id="clr-1")
+    assert res["decision"] == "cleared"
+    assert "Cleared" in res["reply"]
+    assert sid not in plugin._chat_history
+    assert [i.get("message") for i in plugin._live_feed if i.get("session_id") == sid] == ["/clear"]

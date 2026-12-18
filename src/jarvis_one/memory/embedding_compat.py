@@ -79,9 +79,39 @@ def install_transformers_compat() -> bool:
     return True
 
 
+_MODEL_CACHE_LOCK = None
+
+
+def _cache_lock():
+    global _MODEL_CACHE_LOCK
+    if _MODEL_CACHE_LOCK is None:
+        import threading
+
+        _MODEL_CACHE_LOCK = threading.Lock()
+    return _MODEL_CACHE_LOCK
+
+
+_EMBEDDER_CACHE: dict[str, Any] = {}
+
+
 def load_sentence_transformer(model_path: str | Any, **kwargs: Any):
-    """Load a local sentence-transformers model with the compatibility shim."""
+    """Load a local sentence-transformers model with the compatibility shim and process cache."""
+    from pathlib import Path
     from sentence_transformers import SentenceTransformer
 
     install_transformers_compat()
+    resolved = str(model_path)
+    try:
+        resolved = str(Path(resolved).resolve())
+    except OSError:
+        pass
+    # Reuse cached embedder when callers only pass standard loading flags
+    if set(kwargs.keys()) <= {"trust_remote_code"}:
+        with _cache_lock():
+            cached = _EMBEDDER_CACHE.get(resolved)
+            if cached is not None:
+                return cached
+            model = SentenceTransformer(str(model_path), **kwargs)
+            _EMBEDDER_CACHE[resolved] = model
+            return model
     return SentenceTransformer(str(model_path), **kwargs)

@@ -1,34 +1,23 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Local model inference — requires CMake + a Windows compiler (build from source)
-# Install ONLY when you want GGUF/Llama local inference:
-#   uv pip install -r requirements/models.txt --python artifacts\venv\Scripts\python.exe
+# Local model runtimes (GGUF + PyTorch CUDA/CPU + ONNX)
+# Machine-readable download manifest: configs/model_manifest.json
+# Automated fetcher: python scripts/setup/download_models.py --profile standard
 # ─────────────────────────────────────────────────────────────────────────────
 
-llama-cpp-python>=0.2.68
+llama-cpp-python>=0.3.38
+huggingface-hub>=0.25.0
 
-# Windows shortcut (verified on this machine): upstream publishes no plain
-# CPU win_amd64 wheel on PyPI, but the Vulkan build wheel (py3-none, includes
-# the CPU backend) installs cleanly and runs the on-disk GGUF models:
-#   uv pip install --python artifacts\venv\Scripts\python.exe `
-#     https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38-vulkan/llama_cpp_python-0.3.38-py3-none-win_amd64.whl
-
-# ── Optional local model files (downloaded manually; never fetched by code
-# unless a plugin's allow-download opt-in is set) ──────────────────────────
-# Qwen3-1.7B GGUF Q4_K_M (opt-in backend `gguf-qwen3`):
-#   https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf
-#   -> models/jarvis/research/qwen3-1.7b-q4_k_m.gguf
-#   sha256 b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897
-#   (official Qwen/Qwen3-1.7B-GGUF ships Q8_0 only; Unsloth provides Q4_K_M)
-# Qwen3-VL-2B vision-language (plugin `vision_vlm`, needs mmproj projector):
-#   https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/main/Qwen3VL-2B-Instruct-Q4_K_M.gguf
-#   https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/main/mmproj-Qwen3VL-2B-Instruct-F16.gguf
-#   -> models/vision/qwen3-vl-2b/
-# Qwen3-Reranker-0.6B (plugin `memory_rerank`, loaded via sentence-transformers
-# CrossEncoder from local dir only):
-#   snapshot_download("Qwen/Qwen3-Reranker-0.6B", local_dir="models/reranker/qwen3-reranker-0.6b")
-# Sherpa Moonshine tiny int8 (plugin `stt_sherpa`):
-#   snapshot_download("csukuangfj/sherpa-onnx-moonshine-tiny-en-int8",
-#                     local_dir="models/audio/sherpa/sherpa-onnx-moonshine-tiny-en-int8")
-#   NOTE: sherpa-onnx-nemo-parakeet-tdt-0.6b v2/v3 int8 crash every
-#   sherpa-onnx release 1.8.11-2.0.4 at load (int8 decoder lacks the
-#   vocab_size metadata InitDecoder requires) — use Moonshine above.
+# ── Verified Dec 2026 Specialist Fleet (downloaded by download_models.py) ─────
+# gguf-fast:     openbmb/MiniCPM5-1B-GGUF        (MiniCPM5-1B-Q4_K_M.gguf)
+# gguf-lfm:      LiquidAI/LFM3-1.7B-GGUF         (LFM3-1.7B-QAD-Q4_0.gguf)
+# gguf-coder:    openbmb/MiniCPM5-2B-GGUF        (MiniCPM5-2B-Q4_K_M.gguf)
+# gguf-brain:    unsloth/Qwen3.5-4B-GGUF         (Qwen3.5-4B-Q4_K_M.gguf)
+# vision_vlm:    LiquidAI/LFM3-VL-2B-GGUF        (LFM3-VL-2B-QAD-Q4_0.gguf + mmproj-LFM3-VL-2B-Q8_0.gguf)
+# reranker:      ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF (or Qwen/Qwen3-Reranker-0.6B safetensors)
+# memory_embed:  nomic-ai/nomic-embed-text-v1.5
+# tts_kokoro:    thewh1teagle/kokoro-onnx v1.0   (kokoro-v1.0.int8.onnx + voices-v1.0.bin)
+# stt_sherpa:    csukuangfj/sherpa-onnx-moonshine-base-en-int8
+# stt_indic:     manasdutta04/indic-conformer-600m-multilingual-onnx
+# stt_whisper:   Zoont/faster-whisper-large-v3-turbo-int8-ct2
+# vision_yolo:   ultralytics/assets v8.4.0       (yolo26n.pt)
+# omniparser:    microsoft/OmniParser-v2.0       (icon_detect/*)

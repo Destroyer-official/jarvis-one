@@ -12,8 +12,10 @@ to opt in to downloading. Model selection: `voice.stt_model`, else the
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import os
+import threading
 import time
 from typing import Any, AsyncIterator, Optional
 
@@ -42,6 +44,7 @@ class WhisperSTTPlugin(STTProvider):
         self.compute_type = "int8"
         self.allow_model_download = False
         self._load_error: Optional[str] = None
+        self._load_lock = threading.Lock()
         self._listening = False
         self._on_final: Optional[callable] = None
         self._ctx: Optional[PluginContext] = None
@@ -74,32 +77,71 @@ class WhisperSTTPlugin(STTProvider):
             self.model_name, self.device, "allowed" if self.allow_model_download else "local-only",
         )
 
+    def unload(self) -> bool:
+        """Release the loaded Whisper model from RAM/VRAM."""
+        with self._load_lock:
+            had = self.model is not None
+            old = self.model
+            self.model = None
+            del old
+        if had:
+            gc.collect()
+            logger.info("Unloaded Whisper STT model to free RAM")
+        return had
+
+    async def teardown(self) -> None:
+        self.unload()
+        self._listening = False
+        self._on_final = None
+        self._load_error = None
+
     def _ensure_model(self) -> bool:
         if self.model is not None:
             return True
-        try:
-            from faster_whisper import WhisperModel
+        with self._load_lock:
+            if self.model is not None:
+                return True
+            try:
+                from faster_whisper import WhisperModel
+            except Exception as exc:  # noqa: BLE001
+                self._load_error = (
+                    f"faster-whisper model {self.model_name!r} unavailable locally "
+                    f"(local_files_only={not self.allow_model_download}): {exc}"
+                )
+                logger.warning("Whisper STT unavailable: %s", self._load_error)
+                self.model = None
+                return False
+            try:
+                from jarvis_one.platform.chat_backends import (
+                    register_external_model,
+                    release_loaded_ggufs,
+                )
 
-            self.model = WhisperModel(
-                self.model_name,
-                device=self.device,
-                compute_type=self.compute_type,
-                local_files_only=not self.allow_model_download,
-            )
-            self._load_error = None
-            logger.info(
-                "Whisper STT loaded: model=%s device=%s compute=%s",
-                self.model_name, self.device, self.compute_type,
-            )
-            return True
-        except Exception as exc:  # noqa: BLE001
-            self._load_error = (
-                f"faster-whisper model {self.model_name!r} unavailable locally "
-                f"(local_files_only={not self.allow_model_download}): {exc}"
-            )
-            logger.warning("Whisper STT unavailable: %s", self._load_error)
-            self.model = None
-            return False
+                register_external_model(self)
+                release_loaded_ggufs()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                self.model = WhisperModel(
+                    self.model_name,
+                    device=self.device,
+                    compute_type=self.compute_type,
+                    local_files_only=not self.allow_model_download,
+                )
+                self._load_error = None
+                logger.info(
+                    "Whisper STT loaded: model=%s device=%s compute=%s",
+                    self.model_name, self.device, self.compute_type,
+                )
+                return True
+            except Exception as exc:  # noqa: BLE001
+                self._load_error = (
+                    f"faster-whisper model {self.model_name!r} unavailable locally "
+                    f"(local_files_only={not self.allow_model_download}): {exc}"
+                )
+                logger.warning("Whisper STT unavailable: %s", self._load_error)
+                self.model = None
+                return False
 
     def tools(self) -> list[ToolSpec]:
         return [
@@ -152,15 +194,11 @@ class WhisperSTTPlugin(STTProvider):
 
     # ── STTProvider interface ──────────────────────────────────────────
 
-    async def transcribe(self, audio: AudioChunk, language: Optional[str] = None) -> TranscriptionResult:
+    def _transcribe_sync(
+        self, samples: np.ndarray, language: Optional[str] = None
+    ) -> tuple[str, float, Optional[str]]:
         if not self._ensure_model():
-            return TranscriptionResult(
-                text="", confidence=0.0, is_final=True,
-            )
-        start = time.time()
-        samples = np.asarray(audio.samples, dtype=np.float32)
-        if samples.ndim > 1:
-            samples = samples.mean(axis=1)
+            return "", 0.0, None
         segments, info = self.model.transcribe(
             samples,
             language=language,
@@ -168,10 +206,20 @@ class WhisperSTTPlugin(STTProvider):
         )
         text = " ".join(seg.text for seg in segments)
         confidence = getattr(info, "language_probability", 0.0) or 0.0
+        return text.strip(), float(confidence), getattr(info, "language", None)
+
+    async def transcribe(self, audio: AudioChunk, language: Optional[str] = None) -> TranscriptionResult:
+        start = time.time()
+        samples = np.asarray(audio.samples, dtype=np.float32)
+        if samples.ndim > 1:
+            samples = samples.mean(axis=1)
+        text, confidence, detected_lang = await asyncio.to_thread(
+            self._transcribe_sync, samples, language
+        )
         return TranscriptionResult(
-            text=text.strip(),
-            confidence=float(confidence),
-            language=getattr(info, "language", None),
+            text=text,
+            confidence=confidence,
+            language=detected_lang,
             duration_seconds=time.time() - start,
             is_final=True,
         )
@@ -204,9 +252,24 @@ class WhisperSTTPlugin(STTProvider):
 
     async def _tool_transcribe(self, audio_b64: str, language: Optional[str] = None) -> dict:
         import base64
+        import io
 
         raw = base64.b64decode(audio_b64)
-        samples = np.frombuffer(raw, dtype=np.float32)
+        if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WAVE":
+            import soundfile as sf
+
+            audio_arr, sr = sf.read(io.BytesIO(raw), dtype="float32", always_2d=True)
+            samples = audio_arr.mean(axis=1) if audio_arr.shape[1] > 1 else audio_arr[:, 0]
+            if int(sr) != SAMPLE_RATE and samples.size > 0:
+                duration = samples.size / float(sr)
+                n_out = max(1, int(round(duration * SAMPLE_RATE)))
+                samples = np.interp(
+                    np.linspace(0.0, duration, num=n_out, endpoint=False),
+                    np.linspace(0.0, duration, num=samples.size, endpoint=False),
+                    samples,
+                ).astype(np.float32)
+        else:
+            samples = np.frombuffer(raw, dtype=np.float32)
         result = await self.transcribe(
             AudioChunk(samples=samples, sample_rate=SAMPLE_RATE),
             language=language,

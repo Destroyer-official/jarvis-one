@@ -14,10 +14,16 @@ timeout. It reports honestly when no model or no network is available.
 from __future__ import annotations
 
 import asyncio
+import html
+import ipaddress
 import logging
+import re
+import socket
 import time
 from typing import Any, Callable, Mapping, Optional
+from urllib.parse import urlparse
 
+import httpx
 import yaml
 
 from jarvis_one.platform.paths import REPO_ROOT
@@ -129,6 +135,25 @@ class ResearchDeepPlugin(JarvisPlugin):
                         "approved": {"type": "boolean"},
                     },
                     "required": ["topic"],
+                },
+                safety="caution",
+                category="research",
+            ),
+            ToolSpec(
+                name="research.fetch_url",
+                description=(
+                    "Fetch and extract bounded clean text from an HTTP/HTTPS web URL "
+                    "(SSRF-guarded against local/private IPs, approval-gated)."
+                ),
+                handler=self._tool_fetch_url,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "max_chars": {"type": "integer", "minimum": 200, "maximum": 32000},
+                        "approved": {"type": "boolean"},
+                    },
+                    "required": ["url"],
                 },
                 safety="caution",
                 category="research",
@@ -253,6 +278,91 @@ class ResearchDeepPlugin(JarvisPlugin):
             "chars": len(report),
             "duration_ms": duration,
             "report": report,
+        }
+
+    @staticmethod
+    def _validate_public_http_url(url: str) -> tuple[Optional[str], Optional[str]]:
+        raw = str(url or "").strip()
+        parsed = urlparse(raw)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return None, "url must be a valid http:// or https:// URL"
+        host = parsed.hostname.strip().lower()
+        if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+            return None, f"refusing local hostname: {host}"
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            return None, f"DNS resolution failed for {host}: {exc}"
+        for info in infos:
+            ip_str = info[4][0].split("%", 1)[0]
+            try:
+                ip_obj = ipaddress.ip_address(ip_str)
+            except ValueError:
+                continue
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            ):
+                return None, f"refusing non-public IP address ({ip_str}) for {host}"
+        return raw, None
+
+    @staticmethod
+    def _extract_html_text(body: str) -> tuple[str, str]:
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", body, flags=re.IGNORECASE | re.DOTALL)
+        title = html.unescape(re.sub(r"\s+", " ", title_match.group(1))).strip() if title_match else ""
+        cleaned = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", body, flags=re.IGNORECASE | re.DOTALL)
+        cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+        cleaned = html.unescape(re.sub(r"\s+", " ", cleaned)).strip()
+        return title, cleaned
+
+    async def _tool_fetch_url(
+        self,
+        url: str = "",
+        max_chars: int = 8000,
+        approved: bool = False,
+    ) -> dict[str, Any]:
+        if not self.enabled:
+            return {
+                "available": False,
+                "decision": "disabled",
+                "reason": "plugin disabled; set enabled: true in configs/plugins.yaml",
+            }
+        if self.require_approval and not approved:
+            return {
+                "available": False,
+                "decision": "approval_required",
+                "reason": "research.fetch_url performs outbound network requests and requires approved=true",
+            }
+        valid_url, err = self._validate_public_http_url(url)
+        if valid_url is None:
+            return {"available": False, "decision": "blocked_ssrf", "reason": err}
+        cap = max(200, min(int(max_chars or 8000), 32000))
+        req_timeout = min(float(self.timeout), 30.0)
+        try:
+            async with httpx.AsyncClient(timeout=req_timeout, follow_redirects=False) as client:
+                resp = await client.get(valid_url, headers={"User-Agent": "JARVIS-ONE/1.0"})
+        except Exception as exc:  # noqa: BLE001
+            return {"available": False, "decision": "error", "reason": f"{type(exc).__name__}: {exc}", "url": valid_url}
+        content_type = str(resp.headers.get("content-type") or "")
+        raw_text = resp.text or ""
+        if "html" in content_type.lower() or "<html" in raw_text[:400].lower():
+            title, extracted = self._extract_html_text(raw_text)
+        else:
+            title, extracted = "", re.sub(r"\s+", " ", raw_text).strip()
+        truncated = len(extracted) > cap
+        return {
+            "available": True,
+            "ok": 200 <= resp.status_code < 400,
+            "url": valid_url,
+            "status_code": resp.status_code,
+            "content_type": content_type,
+            "title": title,
+            "truncated": truncated,
+            "text": extracted[:cap],
         }
 
     async def _publish(self, event_type: str, payload: dict[str, Any]) -> None:

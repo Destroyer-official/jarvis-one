@@ -3,40 +3,48 @@
 
 local_gguf:
   directory: models/jarvis
-  default: null
+  default: minicpm5-1b
   models:
-    - id: qwen2.5-3b-instruct
-      file: null
+    - id: minicpm5-1b
+      file: models/jarvis/fast/MiniCPM5-1B-Q4_K_M.gguf
+      context: 4096
+      capabilities: [fast_chat, summaries, triage]
+    - id: lfm3-1.7b-qad
+      file: models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf
+      context: 4096
+      capabilities: [fast_chat, structured_summaries, tool_routing]
+    - id: minicpm5-2b
+      file: models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
       context: 8192
-      capabilities: [reasoning, coding, tool_calling]
-    - id: qwen2.5-coder-3b-instruct
-      file: null
-      context: 8192
-      capabilities: [coding, tool_calling]
-    - id: deepseek-r1-1.5b
-      file: null
-      context: 8192
-      capabilities: [reasoning]
+      capabilities: [coding, logic, deep_reasoning, math]
+    - id: qwen3.5-4b
+      file: models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
+      context: 4096
+      capabilities: [reasoning, planning, tool_calling, chat, knowledge]
 
 ollama:
   host: http://localhost:11434
   default: qwen2.5:3b
   models:
     - qwen2.5:3b
-    - deepseek-r1:1.5b
-    - llama3.1
 
 embeddings:
   provider: sentence_transformers
-  model: all-MiniLM-L6-v2
+  model: models/jarvis/memory_embedder
 
 tts:
   kokoro:
-    model: null
+    model: models/jarvis/voice/kokoro-v1.0.int8.onnx
+    voices: models/jarvis/voice/voices-v1.0.bin
   spark:
     service_url: http://127.0.0.1:8101
     enabled: false
 
 vision:
   yolo:
-    model: yolov8n
+    model: models/vision/yolo26n.pt
+  rfdetr:
+    model: models/vision/rf-detr-nano.onnx
+  vlm:
+    model: models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf
+    mmproj: models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf

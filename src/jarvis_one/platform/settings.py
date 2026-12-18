@@ -101,7 +101,7 @@ def load_settings(
     path: str | Path | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> dict:
-    """Load settings from YAML and apply environment overrides."""
+    """Load settings from YAML, optional profile overlay, and apply env overrides."""
     config_path = Path(path) if path else DEFAULT_CONFIG_PATH
     if config_path.exists():
         with config_path.open("r", encoding="utf-8") as handle:
@@ -111,4 +111,14 @@ def load_settings(
     else:
         loaded = {}
 
-    return apply_env_overrides(loaded, environ)
+    env = os.environ if environ is None else environ
+    profile = str(env.get("JARVIS_PROFILE") or "").strip()
+    if profile and path is None:
+        profile_path = CONFIG_DIR / "profiles" / f"{profile}.yaml"
+        if profile_path.is_file():
+            with profile_path.open("r", encoding="utf-8") as handle:
+                overlay = yaml.safe_load(handle) or {}
+            if isinstance(overlay, dict):
+                loaded = deep_merge(loaded, overlay)
+
+    return apply_env_overrides(loaded, env)

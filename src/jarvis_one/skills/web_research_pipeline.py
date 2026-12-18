@@ -48,22 +48,34 @@ class WebResearchPipeline:
         
         synthesized_data = []
         
-        # Step 1: Query Generation
-        queries = self._generate_search_queries(topic)
+        # Step 1: Query Generation (fast direct search for depth=1; multi-query for depth>=2)
+        if depth <= 1:
+            queries = [topic]
+            max_per_query = 3
+        else:
+            queries = self._generate_search_queries(topic)[: max(1, min(depth, 3))]
+            max_per_query = 2
         logger.info(f"Generated {len(queries)} search queries.")
-        
+
         for query in queries:
             # Step 2: Real Web Search
             logger.info(f"Executing search for: {query}")
             results = self._real_web_search(query)
-            
+
             # Step 3: Content Extraction & Synthesis
-            for result in results[:2]:  # Limit to top 2 per query for speed
-                content = self._extract_content(result)
-                if content:
-                    summary = self._synthesize_content(query, content)
-                    url = result.get("url", "unknown")
-                    synthesized_data.append(f"Source [{url}]:\n{summary}")
+            for result in results[:max_per_query]:
+                url = result.get("url", "unknown")
+                if depth <= 1:
+                    # Fast mode: combine snippet + lightweight extract without extra per-URL LLM round-trip
+                    content = (result.get("snippet") or "").strip() or self._extract_content(result)
+                    title = result.get("title", "")
+                    if content:
+                        synthesized_data.append(f"Title: {title}\nSource [{url}]:\n{content[:1200]}")
+                else:
+                    content = self._extract_content(result)
+                    if content:
+                        summary = self._synthesize_content(query, content)
+                        synthesized_data.append(f"Source [{url}]:\n{summary}")
                     
         # Final Step 4: Megasynthesis
         final_report = self._generate_final_report(topic, synthesized_data)

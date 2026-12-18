@@ -40,7 +40,8 @@ foreach ($name in @(
     'JARVIS_WHATSAPP_GROUPS',
     'JARVIS_WHATSAPP_SELFCHAT',
     'JARVIS_WHATSAPP_DISABLE',
-    'JARVIS_WHATSAPP_AUTH_DIR'
+    'JARVIS_WHATSAPP_AUTH_DIR',
+    'JARVIS_WHATSAPP_GATEWAY_TIMEOUT_MS'
 )) {
     if (-not [Environment]::GetEnvironmentVariable($name, 'Process')) {
         $machine = [Environment]::GetEnvironmentVariable($name, 'Machine')

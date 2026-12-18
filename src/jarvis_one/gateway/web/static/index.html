@@ -4,17 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JARVIS ONE Console</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Ctext x='32' y='42' font-family='monospace' font-size='28' fill='%235eead4' text-anchor='middle'%3EJ1%3C/text%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070d19'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%235eead4' stroke-width='2.5'/%3E%3Ctext x='32' y='39' font-family='monospace' font-size='22' font-weight='bold' fill='%235eead4' text-anchor='middle'%3EJ1%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/ui/styles.css">
 </head>
 <body>
+  <div class="ambient-grid" aria-hidden="true"></div>
   <div class="shell">
     <header class="topbar">
       <div class="brand">
-        <span class="logo" aria-hidden="true">J1</span>
+        <div class="arc-logo" aria-hidden="true">
+          <span class="arc-ring"></span>
+          <span class="logo">J1</span>
+        </div>
         <div>
-          <h1>JARVIS ONE</h1>
-          <p>local-first control console</p>
+          <div class="brand-row">
+            <h1>JARVIS ONE</h1>
+            <span class="version-pill">TACTICAL HUD · LOCAL AI</span>
+          </div>
+          <p>multi-slm worklist orchestrator · whatsapp · memory · desktop os</p>
         </div>
       </div>
       <div class="chips" id="health-chips">
@@ -22,73 +29,190 @@
       </div>
     </header>
 
+    <div id="runtime-alert" class="runtime-alert hidden" role="status">
+      <span id="runtime-alert-text"></span>
+      <button id="dismiss-alert" class="ghost" type="button">Dismiss</button>
+    </div>
+
+    <div id="auth-banner" class="auth-banner hidden" role="region" aria-label="Gateway token">
+      <div class="auth-copy">
+        <strong>Gateway Token Required</strong>
+        <span>Enter your <code>JARVIS_GATEWAY_TOKEN</code> to unlock API &amp; live telemetry.</span>
+      </div>
+      <form id="auth-form" class="auth-form">
+        <input id="token-input" type="password" placeholder="Paste bearer token…" autocomplete="off" required>
+        <button type="submit">Unlock</button>
+      </form>
+    </div>
+
     <main class="layout">
-      <aside class="panel models" aria-labelledby="models-title">
+      <!-- LEFT RAIL: MODEL ROUTING + MEMORY EXPLORER -->
+      <aside class="panel rail-left" aria-labelledby="models-title">
         <div class="panel-head">
-          <h2 id="models-title">Model routing</h2>
+          <h2 id="models-title">Model Routing</h2>
           <button id="refresh-models" class="ghost" type="button">Refresh</button>
         </div>
+
         <label class="field">
-          <span>Backend</span>
+          <span>Active Route</span>
           <select id="backend-select">
-            <option value="">Auto (recommended)</option>
+            <option value="">Auto Smart Cascade (Recommended)</option>
           </select>
         </label>
-        <p class="hint" id="routing-hint">Auto tries backends in order and fails over.</p>
+        <p class="hint" id="routing-hint">Smart cascade routes simple chat, reasoning, coding, and tool plans across local SLMs.</p>
+
         <ul id="backend-list" class="backend-list">
           <li class="muted">Loading backends…</li>
         </ul>
+
+        <div class="panel-head memory-head">
+          <h2>Memory Recall</h2>
+          <span class="badge" id="mem-tier-badge">5 tiers</span>
+        </div>
+        <form id="memory-form" class="memory-search">
+          <input id="memory-query" type="search" placeholder="Search remembered facts…">
+          <button type="submit" class="ghost">Find</button>
+        </form>
+        <ul id="memory-results" class="memory-results">
+          <li class="muted">Query long-term episodic &amp; vector memory.</li>
+        </ul>
       </aside>
 
+      <!-- CENTER STAGE: COMMAND CHAT + LIVE WORKLIST -->
       <section class="panel chat" aria-labelledby="chat-title">
-        <div class="panel-head">
-          <h2 id="chat-title">Chat</h2>
-          <span class="muted session" id="session-label"></span>
-        </div>
-        <div id="transcript" class="transcript" aria-live="polite">
-          <div class="empty" id="empty-state">
-            <strong>No messages yet.</strong>
-            <span>Ask a question to generate through the selected local backend.</span>
+        <div class="panel-head chat-head">
+          <div class="chat-title-group">
+            <h2 id="chat-title">Command Center</h2>
+            <span class="ws-pill" id="ws-status"><span class="ws-dot"></span>events</span>
+          </div>
+          <div class="chat-actions">
+            <span class="muted session" id="session-label"></span>
+            <button id="clear-chat" class="ghost" type="button" title="Clear this chat session history">Clear</button>
+            <button id="new-chat" class="ghost" type="button">New Chat</button>
           </div>
         </div>
+
+        <div class="quick-bar" id="quick-bar" aria-label="Quick commands">
+          <button type="button" class="quick-chip" data-prompt="check my OS info, CPU, RAM, and disks">OS &amp; Disks</button>
+          <button type="button" class="quick-chip" data-prompt="list running apps and top CPU processes">Apps &amp; Processes</button>
+          <button type="button" class="quick-chip" data-prompt="take a screenshot and describe what is on screen">Screen Vision</button>
+          <button type="button" class="quick-chip" data-prompt="search the internet for latest Python release notes">Web Research</button>
+          <button type="button" class="quick-chip" data-prompt="collaborate as a team to write and verify a Python backup script">Agent Team</button>
+        </div>
+
+        <div id="transcript" class="transcript" aria-live="polite">
+          <div class="empty" id="empty-state">
+            <div class="empty-core" aria-hidden="true">J1</div>
+            <strong>Ready for instructions</strong>
+            <span>Ask a question in Chat mode or give a multi-step goal in Auto Work List mode.</span>
+          </div>
+        </div>
+
         <form id="chat-form" class="composer">
-          <textarea id="message" rows="2" required
-            placeholder="Ask JARVIS… (Enter to send, Shift+Enter for a new line)"></textarea>
-          <button id="send" type="submit">Send</button>
+          <div class="composer-bar">
+            <div class="composer-controls">
+              <label class="mode-toggle" title="Auto builds and executes a multi-step work list when tools are needed">
+                <span>Mode</span>
+                <select id="mode-select">
+                  <option value="auto" selected>Auto (Work List + Chat)</option>
+                  <option value="chat">Chat Only (Fastest)</option>
+                </select>
+              </label>
+              <label class="mode-toggle checkbox-pill" title="Speak assistant replies aloud using local Kokoro v1.0 TTS">
+                <input type="checkbox" id="tts-toggle">
+                <span>Voice Reply</span>
+              </label>
+              <label class="mode-toggle checkbox-pill" title="Auto-approve caution tools (read-only/messaging) in this browser session">
+                <input type="checkbox" id="auto-caution-toggle">
+                <span>Auto Caution</span>
+              </label>
+            </div>
+            <span class="composer-status muted" id="live-status-text">Idle</span>
+          </div>
+
+          <div class="composer-row">
+            <button id="mic-btn" class="icon-btn ghost" type="button" title="Voice input (Speech-to-Text)">Mic</button>
+            <textarea id="message" rows="2" required
+              placeholder="Ask JARVIS or give a goal… (Enter to send, Shift+Enter for new line)"></textarea>
+            <button id="cancel-live" class="danger-btn hidden" type="button">Stop</button>
+            <button id="send" type="submit">Send</button>
+          </div>
         </form>
-        <p class="hint">
-          With no backend online the kernel returns an explicit degraded answer,
-          and the turn is still stored in memory.
-        </p>
       </section>
 
-      <aside class="panel runtime" aria-labelledby="runtime-title">
+      <!-- RIGHT RAIL: TABBED TELEMETRY / ACTIVITY & WHATSAPP / PLUGINS & MCP -->
+      <aside class="panel rail-right" aria-labelledby="runtime-title">
         <div class="panel-head">
-          <h2 id="runtime-title">Runtime</h2>
+          <div class="tabs" role="tablist" aria-label="Inspector views">
+            <button type="button" class="tab active" data-tab="telemetry" role="tab" aria-selected="true" id="runtime-title">Runtime</button>
+            <button type="button" class="tab" data-tab="activity" role="tab" aria-selected="false">Work &amp; WA</button>
+            <button type="button" class="tab" data-tab="plugins" role="tab" aria-selected="false">Plugins</button>
+          </div>
           <button id="refresh-runtime" class="ghost" type="button">Refresh</button>
         </div>
-        <dl class="runtime">
-          <div><dt>Gateway</dt><dd id="rt-gateway">…</dd></div>
-          <div><dt>Kernel</dt><dd id="rt-kernel">…</dd></div>
-          <div><dt>Plugins</dt><dd id="rt-plugins">…</dd></div>
-          <div><dt>Memory</dt><dd id="rt-memory">…</dd></div>
-          <div><dt>OS</dt><dd id="rt-os">…</dd></div>
-          <div><dt>CPU</dt><dd id="rt-cpu">…</dd></div>
-          <div><dt>RAM</dt><dd id="rt-ram">…</dd></div>
-          <div><dt>Schedules</dt><dd id="rt-schedules">…</dd></div>
-          <div><dt>Arming</dt><dd id="rt-automation">…</dd></div>
-          <div><dt>Security</dt><dd id="rt-security">…</dd></div>
-        </dl>
-        <p class="hint">
-          Desktop automation and Burp stay disabled until explicitly enabled and
-          approved in configs. This console never arms them.
-        </p>
+
+        <div class="tab-pane active" id="pane-telemetry">
+          <div class="telemetry-bars">
+            <div class="meter-card">
+              <div class="meter-head"><span>CPU Load</span><strong id="meter-cpu-val">…</strong></div>
+              <div class="meter-track"><div class="meter-fill" id="meter-cpu-bar"></div></div>
+            </div>
+            <div class="meter-card">
+              <div class="meter-head"><span>Memory</span><strong id="meter-ram-val">…</strong></div>
+              <div class="meter-track"><div class="meter-fill blue" id="meter-ram-bar"></div></div>
+            </div>
+          </div>
+
+          <dl class="runtime">
+            <div><dt>Gateway</dt><dd id="rt-gateway">…</dd></div>
+            <div><dt>Compute</dt><dd id="rt-gpu">…</dd></div>
+            <div><dt>Kernel</dt><dd id="rt-kernel">…</dd></div>
+            <div><dt>Plugins</dt><dd id="rt-plugins">…</dd></div>
+            <div><dt>Memory</dt><dd id="rt-memory">…</dd></div>
+            <div><dt>OS</dt><dd id="rt-os">…</dd></div>
+            <div><dt>CPU</dt><dd id="rt-cpu">…</dd></div>
+            <div><dt>RAM</dt><dd id="rt-ram">…</dd></div>
+            <div><dt>Schedules</dt><dd id="rt-schedules">…</dd></div>
+            <div><dt>Arming</dt><dd id="rt-automation">…</dd></div>
+            <div><dt>Security</dt><dd id="rt-security">…</dd></div>
+          </dl>
+          <p class="hint">
+            Desktop automation and Burp remain approval-gated. Session 1 interactive mode enables Vulkan GPU offload.
+          </p>
+        </div>
+
+        <div class="tab-pane" id="pane-activity">
+          <div class="subbar">
+            <div class="filter-pills">
+              <button type="button" class="pill active" data-filter="all">All</button>
+              <button type="button" class="pill" data-filter="runs">Work Lists</button>
+              <button type="button" class="pill" data-filter="wa">WhatsApp</button>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button id="refresh-activity" class="ghost" type="button">Sync</button>
+              <button id="clear-activity" class="ghost" type="button" title="Clear old Work List &amp; WhatsApp history">Clear</button>
+            </div>
+          </div>
+          <ul id="activity-list" class="activity-list">
+            <li class="muted">No recent activity yet.</li>
+          </ul>
+        </div>
+
+        <div class="tab-pane" id="pane-plugins">
+          <div class="subbar">
+            <span class="hint" id="plugins-summary" style="margin:0;">Scanning plugins &amp; MCP…</span>
+            <button id="refresh-plugins" class="ghost" type="button">Sync</button>
+          </div>
+          <ul id="plugins-list" class="plugins-list">
+            <li class="muted">Loading capabilities…</li>
+          </ul>
+        </div>
       </aside>
     </main>
 
     <footer>
-      <span>Local by default. Cloud is opt-in.</span>
-      <a href="/docs" target="_blank" rel="noreferrer">API docs</a>
+      <span>100% Local-First · Multi-SLM Orchestration · Zero Cloud Required</span>
+      <a href="/docs" target="_blank" rel="noreferrer">OpenAPI Docs</a>
     </footer>
   </div>
   <script src="/ui/app.js" defer></script>

@@ -343,3 +343,35 @@ def test_media_gated(tmp_path, monkeypatch):
     allowed = asyncio.run(plugin._tool_media(action="next", approved=True))
     assert allowed["ok"] is True
     assert calls == ["next"]
+
+
+def test_file_write_gated_and_confined(tmp_path, monkeypatch):
+    from jarvis_one.platform import system_ops
+
+    plugin = _plugin(tmp_path)
+    target = tmp_path / "notes" / "hello.txt"
+
+    denied = asyncio.run(plugin._tool_file_write(path=str(target), content="hi", approved=False))
+    assert denied["allowed"] is False
+    assert denied["decision"] == "approval_required"
+
+    # Confine home=tmp_path directly on write_text_file for isolated write/append/guard tests
+    wrote = system_ops.write_text_file(str(target), "hello", home=tmp_path)
+    assert wrote["ok"] is True and target.read_text(encoding="utf-8") == "hello"
+
+    blocked_ow = system_ops.write_text_file(str(target), "new", overwrite=False, home=tmp_path)
+    assert blocked_ow["ok"] is False
+
+    appended = system_ops.write_text_file(str(target), " world", append=True, home=tmp_path)
+    assert appended["ok"] is True and target.read_text(encoding="utf-8") == "hello world"
+
+    blocked_env = system_ops.write_text_file(str(tmp_path / ".env"), "SECRET=1", home=tmp_path)
+    assert blocked_env["ok"] is False
+
+    blocked_escape = system_ops.write_text_file(r"C:\Windows\Temp\evil.txt", "x", home=tmp_path)
+    assert blocked_escape["ok"] is False
+
+    # Plugin wrapper path via monkeypatched write_text_file
+    monkeypatch.setattr(plugin_module, "write_text_file", lambda p, c, **kw: {"available": True, "ok": True, "path": p})
+    allowed = asyncio.run(plugin._tool_file_write(path="artifacts/ok.txt", content="ok", approved=True))
+    assert allowed["ok"] is True

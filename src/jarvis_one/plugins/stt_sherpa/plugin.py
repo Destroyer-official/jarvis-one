@@ -80,15 +80,14 @@ from jarvis_one.platform.plugin import PluginContext, ToolSpec
 
 logger = logging.getLogger("jarvis_one.plugins.stt_sherpa")
 
-# Priority order for auto-detection. Parakeet-TDT v3 (patched int8, then
-# fp32) is proven working with sherpa-onnx 2.0.4 *via the NeMo transducer
-# path* (see module docstring); the generic transducer path aborts on it.
-# Moonshine remains the fallback.
+# Priority order for auto-detection. Moonshine-base (English, ~273 MB) loads
+# first for low RAM and crisp local dictation (while stt_whisper handles
+# multilingual). Parakeet-TDT v3 remains supported via the NeMo transducer path
+# if Moonshine is absent or selected via JARVIS_SHERPA_MODEL_DIR.
 _DEFAULT_MODEL_CANDIDATES = (
-    "parakeet-v3-patched",
-    "parakeet-v3-float",
     "sherpa-onnx-moonshine-base-en-int8",
     "sherpa-onnx-moonshine-tiny-en-int8",
+    "parakeet-v3-float",
 )
 _DEFAULT_MODEL_SUBDIR = _DEFAULT_MODEL_CANDIDATES[0]
 # Candidate encoder/decoder/joiner filenames, int8 preferred (smaller).
@@ -316,9 +315,22 @@ class SherpaSTTPlugin(STTProvider):
             self.num_threads = 4
         logger.info("Sherpa STT ready (lazy): model_dir=%s threads=%s", self.model_dir, self.num_threads)
 
-    async def teardown(self) -> None:
+    def unload(self) -> bool:
+        """Release the loaded sherpa-onnx recognizer to free RAM."""
+        import gc
+
+        had = self.model is not None
+        old = self.model
         self.model = None
         self.model_type = None
+        del old
+        if had:
+            gc.collect()
+            logger.info("Unloaded Sherpa STT recognizer to free RAM")
+        return had
+
+    async def teardown(self) -> None:
+        self.unload()
         self._listening = False
         self._on_final = None
 
@@ -423,6 +435,12 @@ class SherpaSTTPlugin(STTProvider):
         self.model = recognizer
         self.model_type = info["model_type"]
         self._load_error = None
+        try:
+            from jarvis_one.platform.chat_backends import register_external_model
+
+            register_external_model(self)
+        except Exception:  # noqa: BLE001
+            pass
         logger.info("Sherpa STT loaded: type=%s model_dir=%s", self.model_type, self.model_dir)
         return True
 

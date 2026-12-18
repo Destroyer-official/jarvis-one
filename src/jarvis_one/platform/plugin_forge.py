@@ -36,7 +36,11 @@ from .plugin import SAFETY_LEVELS
 logger = logging.getLogger("jarvis_one.platform.plugin_forge")
 
 BUILTIN_PLUGINS = {
-    "tts_kokoro", "tts_spark", "stt_whisper", "vision_yolo",
+    "tts_kokoro", "tts_spark", "tts_qwen3",
+    "stt_whisper", "stt_sherpa", "stt_indic",
+    "vad", "wake_word", "memory_rerank",
+    "vision_yolo", "vision_rfdetr", "vision_vlm", "vision_omniparser",
+    "document_paddleocr", "whatsapp_bridge",
     "research_avis", "research_papers", "research_deep",
     "security_burp", "automation_desktop", "model_backends",
     "system_os", "system_scheduler", "system_monitor", "system_watcher",
@@ -735,6 +739,102 @@ def sync_plugins_config(
         register_plugin_config(config_path, name, safety=safety if safety in SAFETY_LEVELS else "safe")
         added.append(name)
     return {"ok": True, "added": added, "present": present}
+
+
+def upgrade_plugin(
+    name: str,
+    *,
+    plugins_dir: Path,
+    tests_dir: Optional[Path] = None,
+    code: str,
+    description: str = "",
+    category: str = "custom",
+    update_test: bool = False,
+) -> dict[str, Any]:
+    """Safely upgrade an existing self-created plugin's code with rollback on failure.
+
+    Built-in plugins are always refused. Before writing the new code, an AST
+    safety scan runs and the existing files are snapshotted in memory; after
+    writing, `validate_plugin_dir()` verifies compile + subprocess import/setup/ping.
+    If validation fails, the snapshot is restored automatically.
+    """
+    ok_name, reason = validate_plugin_name(name)
+    if not ok_name:
+        return {"ok": False, "name": name, "rolled_back": False, "reason": reason}
+
+    package_dir = Path(plugins_dir) / name
+    plugin_py = package_dir / "plugin.py"
+    if not package_dir.is_dir() or not plugin_py.is_file():
+        return {
+            "ok": False,
+            "name": name,
+            "rolled_back": False,
+            "reason": f"plugin package not found: {package_dir}",
+        }
+
+    scan = scan_code_safety(code)
+    if not scan["ok"]:
+        return {
+            "ok": False,
+            "name": name,
+            "rolled_back": False,
+            "reason": "generated code failed the safety scan",
+            "findings": scan["findings"],
+        }
+
+    readme_path = package_dir / "README.md"
+    test_path = (Path(tests_dir) / f"test_{name}_plugin.py") if tests_dir is not None else None
+    prev_plugin_code = plugin_py.read_text(encoding="utf-8")
+    prev_readme = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else None
+    prev_test = test_path.read_text(encoding="utf-8") if (test_path is not None and test_path.is_file()) else None
+
+    def _rollback() -> None:
+        plugin_py.write_text(prev_plugin_code, encoding="utf-8")
+        if prev_readme is not None:
+            readme_path.write_text(prev_readme, encoding="utf-8")
+        if test_path is not None:
+            if prev_test is not None:
+                test_path.write_text(prev_test, encoding="utf-8")
+            elif test_path.exists():
+                test_path.unlink()
+
+    try:
+        plugin_py.write_text(code, encoding="utf-8")
+        if description:
+            readme_path.write_text(_render(_README_TEMPLATE, name, description, category), encoding="utf-8")
+        if update_test and test_path is not None:
+            test_path.parent.mkdir(parents=True, exist_ok=True)
+            test_path.write_text(_render(_TEST_CUSTOM_TEMPLATE, name, description, category), encoding="utf-8")
+    except OSError as exc:
+        try:
+            _rollback()
+        except OSError:
+            pass
+        return {"ok": False, "name": name, "rolled_back": True, "reason": str(exc)}
+
+    validation = validate_plugin_dir(package_dir)
+    if not validation.get("ok"):
+        try:
+            _rollback()
+        except OSError:
+            pass
+        return {
+            "ok": False,
+            "name": name,
+            "rolled_back": True,
+            "validation": validation,
+            "errors": validation.get("errors") or ["validation failed"],
+            "reason": "; ".join(str(e) for e in (validation.get("errors") or ["validation failed"])),
+        }
+
+    return {
+        "ok": True,
+        "name": name,
+        "rolled_back": False,
+        "validation": validation,
+        "previous_bytes": len(prev_plugin_code),
+        "new_bytes": len(code),
+    }
 
 
 def remove_plugin(

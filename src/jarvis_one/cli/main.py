@@ -53,7 +53,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _cmd_up(args: argparse.Namespace) -> int:
+    import os
     import uvicorn
+
+    if getattr(args, "profile", None):
+        os.environ["JARVIS_PROFILE"] = str(args.profile).strip()
 
     from jarvis_one.gateway.state import validate_bind_auth
     from jarvis_one.platform.settings import load_settings
@@ -353,6 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
     up = subparsers.add_parser("up", help="run the gateway")
     up.add_argument("--host")
     up.add_argument("--port", type=int)
+    up.add_argument("--profile", help="optional config profile under configs/profiles/ (e.g. assistant)")
     up.add_argument("--reload", action="store_true")
     up.add_argument("--log-level", default="info")
     up.set_defaults(func=_cmd_up)

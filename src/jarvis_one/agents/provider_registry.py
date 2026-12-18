@@ -77,8 +77,10 @@ class ProviderRegistry:
             ]
         }
 
-        # 2. Ollama Local Endpoint (Optional secondary)
-        ollama_available = self._check_ollama()
+        # 2. Ollama Local Endpoint (opt-in via JARVIS_ENABLE_OLLAMA=1; skipped by default
+        #    so a closed localhost:11434 port never incurs a ~2s Windows TCP refusal stall)
+        env_ollama = os.environ.get("JARVIS_ENABLE_OLLAMA", "").strip().lower() in {"1", "true", "yes", "on"}
+        ollama_available = self._check_ollama() if env_ollama else False
         self.providers[ModelProviderClass.OLLAMA] = {
             "name": "Ollama Local Service",
             "available": ollama_available,

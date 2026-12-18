@@ -15,6 +15,10 @@ plugins:
     enabled: false
     category: voice
     safety: caution
+  stt_indic:
+    enabled: false
+    category: voice
+    safety: caution
   vision_yolo:
     enabled: false
     category: vision
@@ -53,7 +57,7 @@ plugins:
     enabled: false
     category: models
     safety: safe
-    default: ollama
+    default: gguf-fast
   system_os:
     enabled: false          # read-only system tools still answer; actions need enabled + approval
     category: system

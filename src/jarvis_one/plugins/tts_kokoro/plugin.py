@@ -10,10 +10,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from pathlib import Path
 from typing import Any, AsyncIterator, Optional
 
 import numpy as np
 
+from jarvis_one.platform.paths import MODELS_DIR, REPO_ROOT
 from jarvis_one.platform.voice import (
     AudioChunk,
     SynthesisResult,
@@ -32,29 +34,70 @@ class KokoroTTSPlugin(TTSProvider):
 
     def __init__(self) -> None:
         self.pipeline = None
-        self.model_path = None
+        self.model_path: Optional[str] = None
+        self.voices_path: Optional[str] = None
         self.voice = "af_bella"  # default Kokoro voice
         self._playing = False
         self._stop_event = asyncio.Event()
         self._ctx: Optional[PluginContext] = None
+        self._load_error: Optional[str] = None
 
-    async def setup(self, context: PluginContext) -> None:
-        self._ctx = context
-        cfg = context.settings.get("voice", {}) if context.settings else {}
-        self.model_path = cfg.get("tts_model")
-        self.voice = cfg.get("kokoro_voice", "af_bella")
+    @staticmethod
+    def _resolve_asset(configured: Optional[str], *default_rels: Path) -> Optional[Path]:
+        if configured:
+            p = Path(str(configured))
+            if not p.is_absolute():
+                p = REPO_ROOT / p
+            return p if p.is_file() else None
+        for rel in default_rels:
+            candidate = MODELS_DIR / rel
+            if candidate.is_file():
+                return candidate
+        return None
 
+    def _ensure_pipeline(self) -> bool:
+        if self.pipeline is not None:
+            return True
+        if not self.model_path or not self.voices_path:
+            return False
         try:
             from kokoro_onnx import Kokoro
 
             self.pipeline = Kokoro(
                 model_path=self.model_path,
-                voices_path=None,  # uses bundled voices
+                voices_path=self.voices_path,
             )
-            logger.info("Kokoro TTS loaded: model=%s voice=%s", self.model_path, self.voice)
+            self._load_error = None
+            logger.info("Kokoro TTS loaded: model=%s voices=%s voice=%s", self.model_path, self.voices_path, self.voice)
+            return True
         except Exception as exc:  # noqa: BLE001
+            self._load_error = str(exc)
             logger.warning("Kokoro TTS unavailable: %s", exc)
             self.pipeline = None
+            return False
+
+    async def setup(self, context: PluginContext) -> None:
+        self._ctx = context
+        cfg = context.settings.get("voice", {}) if context.settings else {}
+        model_file = self._resolve_asset(
+            cfg.get("tts_model"),
+            Path("jarvis") / "voice" / "kokoro-v1.0.onnx",
+            Path("jarvis") / "voice" / "kokoro-v1.0.int8.onnx",
+            Path("jarvis") / "voice" / "kokoro-v0_19.onnx",
+        )
+        voices_file = self._resolve_asset(
+            cfg.get("kokoro_voices"),
+            Path("jarvis") / "voice" / "voices-v1.0.bin",
+            Path("jarvis") / "voice" / "voices.bin",
+        )
+        self.model_path = str(model_file) if model_file else None
+        self.voices_path = str(voices_file) if voices_file else None
+        self.voice = cfg.get("kokoro_voice", "af_bella")
+        if not self.model_path or not self.voices_path:
+            self._load_error = "Kokoro model or voices.bin not found under models/jarvis/voice/"
+            logger.warning("Kokoro TTS unavailable: %s", self._load_error)
+            return
+        logger.info("Kokoro TTS ready (lazy): model=%s voices=%s voice=%s", self.model_path, self.voices_path, self.voice)
 
     def tools(self) -> list[ToolSpec]:
         return [
@@ -96,10 +139,13 @@ class KokoroTTSPlugin(TTSProvider):
     # ── TTSProvider interface ──────────────────────────────────────────
 
     async def synthesize(self, text: str, voice: Optional[str] = None) -> SynthesisResult:
+        if self.pipeline is None and self._ctx is not None:
+            self._ensure_pipeline()
         if self.pipeline is None:
             return SynthesisResult(audio=np.array([], dtype=np.float32), sample_rate=SAMPLE_RATE)
         start = time.time()
-        voice_name = voice or self.voice
+        raw_v = str(voice or "").strip()
+        voice_name = self.voice if (not raw_v or raw_v.lower() in {"default", "auto", "none"}) else raw_v
         try:
             # Kokoro ONNX returns (samples, sample_rate)
             samples, sr = self.pipeline.create(text, voice=voice_name, speed=1.0, lang="en-us")

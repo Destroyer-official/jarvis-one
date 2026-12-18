@@ -79,10 +79,54 @@ class JarvisShell(cmd.Cmd):
         super().__init__()
         settings = load_settings()
         ensure_runtime_dirs()
+        self.settings = settings
         self.memory = MemoryAPI(settings)
-        self.integration = FinalSystemIntegration()
+        self.integration = FinalSystemIntegration(settings)
         self.status = self.integration.integrate_all_components()
         self.session_id = "cli_session"
+        self._orchestrator = None
+
+    def _get_orchestrator(self):
+        orch = getattr(self, "_orchestrator", None)
+        if orch is not None:
+            return orch
+        from jarvis_one.platform.events import EventBus
+        from jarvis_one.platform.model_router import ModelRouter
+        from jarvis_one.platform.orchestrator import WorklistOrchestrator
+        from jarvis_one.platform.plugin import PluginContext
+        from jarvis_one.platform.registry import PluginRegistry
+
+        settings = getattr(self, "settings", None) or load_settings()
+        events = EventBus()
+        models = ModelRouter(settings)
+        registry = PluginRegistry(
+            PluginContext(settings=settings, events=events, memory=self.memory, models=models)
+        )
+        registry.discover()
+        orch = WorklistOrchestrator(
+            settings=settings,
+            registry=registry,
+            models=models,
+            memory=self.memory,
+            events=events,
+        )
+        self._orchestrator = orch
+        return orch
+
+    @staticmethod
+    def _print_run(run) -> None:
+        data = run.to_dict() if hasattr(run, "to_dict") else dict(run)
+        print(f"\n[Run {data.get('run_id')}] status={data.get('status')} intent={data.get('intent')}")
+        for step in data.get("steps") or []:
+            print(f"  {step['id']}. [{step['status']}] {step['title']} ({step['tool']}, {step['safety']})")
+            if step.get("error"):
+                print(f"      error: {step['error']}")
+        if data.get("status") == "awaiting_approval" and data.get("pending_step"):
+            ps = data["pending_step"]
+            print(f"\nApproval needed for step {ps['id']} ({ps['tool']}): {ps['arguments']}")
+            print(f"Run: approve {data['run_id']}  or  deny {data['run_id']}")
+        elif data.get("final_answer"):
+            print(f"\n{data['final_answer']}\n")
 
     # ── commands ───────────────────────────────────────────────────────────
 
@@ -177,6 +221,63 @@ class JarvisShell(cmd.Cmd):
             return
         for k, v in h.items():
             print(f"  {k}: {v}")
+
+    def do_do(self, arg: str) -> None:
+        """do <goal>
+        Plan a work list from a prompt and execute steps one by one."""
+        goal = arg.strip()
+        if not goal:
+            print("Usage: do <goal>")
+            return
+        orch = self._get_orchestrator()
+        run = asyncio.run(orch.run(goal, session_id=self.session_id))
+        self._print_run(run)
+
+    def do_chat(self, arg: str) -> None:
+        """chat <message>
+        Send a message through the model router."""
+        msg = arg.strip()
+        if not msg:
+            print("Usage: chat <message>")
+            return
+        orch = self._get_orchestrator()
+        run = asyncio.run(orch.run(msg, session_id=self.session_id, max_steps=1))
+        self._print_run(run)
+
+    def do_approve(self, arg: str) -> None:
+        """approve <run_id>
+        Approve the pending step of a paused work list."""
+        run_id = arg.strip()
+        if not run_id:
+            print("Usage: approve <run_id>")
+            return
+        orch = self._get_orchestrator()
+        try:
+            run = asyncio.run(orch.approve(run_id, approved=True))
+            self._print_run(run)
+        except KeyError:
+            print(f"Unknown run_id: {run_id}")
+
+    def do_deny(self, arg: str) -> None:
+        """deny <run_id>
+        Deny and cancel the pending step of a paused work list."""
+        run_id = arg.strip()
+        if not run_id:
+            print("Usage: deny <run_id>")
+            return
+        orch = self._get_orchestrator()
+        try:
+            run = asyncio.run(orch.approve(run_id, approved=False))
+            self._print_run(run)
+        except KeyError:
+            print(f"Unknown run_id: {run_id}")
+
+    def do_runs(self, arg: str) -> None:
+        """runs
+        List recent work-list runs."""
+        orch = self._get_orchestrator()
+        for item in orch.list_runs(limit=10):
+            print(f"  {item['run_id']}  {item['status']:18}  {item['goal'][:60]}")
 
     def do_exit(self, arg: str) -> bool:
         """Exit the shell."""

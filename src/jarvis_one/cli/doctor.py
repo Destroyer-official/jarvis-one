@@ -169,11 +169,28 @@ def run_checks() -> list[tuple[str, bool, str, bool]]:
     label, ok, msg = _check_ollama()
     checks.append((label, ok, msg, True))
 
-    weights = MODELS_DIR / "vision" / "yolov8n.pt"
+    weights = MODELS_DIR / "vision" / "yolo26n.pt"
+    if not weights.is_file():
+        weights = MODELS_DIR / "vision" / "yolov8n.pt"
     label, ok, msg = _check_file(weights, "vision weights", optional=True)
     checks.append((label, ok, msg, True))
 
-    # GPU hint (optional)
+    # GPU hints (optional)
+    try:
+        from jarvis_one.platform.chat_backends import _gpu_offload_supported
+
+        gguf_gpu = bool(_gpu_offload_supported())
+        checks.append(
+            (
+                "GGUF GPU offload",
+                gguf_gpu,
+                "llama.cpp GPU offload enabled (Vulkan/CUDA/Metal)" if gguf_gpu else "llama.cpp running CPU-only",
+                True,
+            )
+        )
+    except Exception:
+        checks.append(("GGUF GPU offload", False, "llama_cpp runtime unavailable", True))
+
     try:
         import torch  # type: ignore
 

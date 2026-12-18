@@ -129,6 +129,30 @@ class PluginRegistry:
     async def setup_all(self) -> None:
         await self.ensure_setup()
 
+    async def ensure_plugin(self, plugin_name: str) -> bool:
+        """Set up a single registered plugin by name (registering its tools) if not yet set up."""
+        if plugin_name in self._setup_done:
+            return True
+        if plugin_name in self._failures:
+            return False
+        plugin = self._plugins.get(plugin_name)
+        if plugin is None:
+            return False
+        try:
+            await plugin.setup(self.context)
+        except Exception as exc:  # noqa: BLE001 - isolated per-plugin
+            self._failures[plugin_name] = f"setup: {exc}"
+            logger.exception("Plugin setup failed: %s", plugin_name)
+            return False
+        for spec in plugin.tools():
+            if spec.name in self._tools:
+                self._failures[plugin_name] = f"duplicate tool: {spec.name}"
+                logger.error("Duplicate tool %s from %s", spec.name, plugin_name)
+                return False
+            self._tools[spec.name] = spec
+        self._setup_done.add(plugin_name)
+        return True
+
     def refresh_discovery(self) -> list[str]:
         """Re-scan plugin packages; return newly registered plugin names.
 

@@ -132,11 +132,61 @@ class MemoryModule:
         """Get existing collection or create new one."""
         try:
             return self.client.get_collection(name=name)
-        except:
+        except Exception:
             return self.client.create_collection(
                 name=name,
                 metadata={"hnsw:space": "cosine"}
             )
+
+    @staticmethod
+    def _is_dim_mismatch(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return "expecting embedding with dimension" in msg or ("dimension" in msg and "got" in msg)
+
+    def _rebuild_collection_for_dim(self, attr_name: str, coll_name: str):
+        """Rebuild a Chroma collection when the active embedder's dimension changed, preserving documents."""
+        old_coll = getattr(self, attr_name, None)
+        snapshot: dict[str, Any] = {}
+        if old_coll is not None:
+            try:
+                snapshot = old_coll.get(include=["documents", "metadatas"]) or {}
+            except Exception:
+                snapshot = {}
+        try:
+            self.client.delete_collection(name=coll_name)
+        except Exception:
+            pass
+        new_coll = self.client.create_collection(
+            name=coll_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+        setattr(self, attr_name, new_coll)
+        ids = list(snapshot.get("ids") or [])
+        docs = list(snapshot.get("documents") or [])
+        metas = list(snapshot.get("metadatas") or [])
+        valid_ids: list[str] = []
+        valid_docs: list[str] = []
+        valid_metas: list[Any] = []
+        for idx, doc_id in enumerate(ids):
+            doc = docs[idx] if idx < len(docs) else None
+            if not isinstance(doc, str) or not doc:
+                continue
+            valid_ids.append(doc_id)
+            valid_docs.append(doc)
+            valid_metas.append(metas[idx] if idx < len(metas) else {})
+        if valid_ids:
+            try:
+                re_embs = self.embedding_model.encode(valid_docs, show_progress_bar=False).tolist()
+                new_coll.add(
+                    ids=valid_ids,
+                    embeddings=re_embs,
+                    documents=valid_docs,
+                    metadatas=valid_metas,
+                )
+            except Exception as exc:
+                log_warning(f"Migrating existing vectors for {coll_name} failed cleanly: {exc}")
+        log_info(f"Migrated Chroma collection {coll_name} to active embedding dimension")
+        return new_coll
     
     def _load_knowledge_graph(self) -> Dict:
         """Load knowledge graph from disk."""
@@ -187,20 +237,32 @@ class MemoryModule:
         
         # Store in ChromaDB (only if embeddings were generated)
         if user_embedding and assistant_embedding:
+            add_kwargs = {
+                "ids": [user_id, assistant_id],
+                "embeddings": [user_embedding, assistant_embedding],
+                "documents": [user_msg, assistant_msg],
+                "metadatas": [
+                    {"role": "user", "timestamp": timestamp, **metadata},
+                    {"role": "assistant", "timestamp": timestamp, **metadata},
+                ],
+            }
             try:
-                self.conversations.add(
-                    ids=[user_id, assistant_id],
-                    embeddings=[user_embedding, assistant_embedding],
-                    documents=[user_msg, assistant_msg],
-                    metadatas=[
-                        {"role": "user", "timestamp": timestamp, **metadata},
-                        {"role": "assistant", "timestamp": timestamp, **metadata}
-                    ]
-                )
+                self.conversations.add(**add_kwargs)
                 log_info("Conversation stored successfully")
             except Exception as e:
-                error = StorageError("store", "conversation", e)
-                log_error(error)
+                if self._is_dim_mismatch(e):
+                    try:
+                        self._rebuild_collection_for_dim(
+                            "conversations", self.collections_config["conversations"]
+                        )
+                        self.conversations.add(**add_kwargs)
+                        log_info("Conversation stored successfully after collection migration")
+                    except Exception as retry_err:
+                        error = StorageError("store", "conversation", retry_err)
+                        log_error(error)
+                else:
+                    error = StorageError("store", "conversation", e)
+                    log_error(error)
         
         # Add to short-term buffer (always do this, even if storage fails)
         try:
@@ -238,15 +300,16 @@ class MemoryModule:
         """
         # Get the appropriate collection
         if collection == "conversations":
-            coll = self.conversations
+            attr_name = "conversations"
         elif collection == "preferences":
-            coll = self.preferences
+            attr_name = "preferences"
         elif collection == "documents":
-            coll = self.documents
+            attr_name = "documents"
         elif collection == "code_snippets":
-            coll = self.code_snippets
+            attr_name = "code_snippets"
         else:
-            coll = self.conversations
+            attr_name = "conversations"
+        coll = getattr(self, attr_name)
         
         try:
             # Generate query embedding
@@ -258,10 +321,21 @@ class MemoryModule:
         
         try:
             # Query ChromaDB
-            results = coll.query(
-                query_embeddings=[query_embedding],
-                n_results=top_k
-            )
+            try:
+                results = coll.query(
+                    query_embeddings=[query_embedding],
+                    n_results=top_k
+                )
+            except Exception as q_err:
+                if self._is_dim_mismatch(q_err):
+                    coll_name = self.collections_config.get(attr_name, attr_name)
+                    coll = self._rebuild_collection_for_dim(attr_name, coll_name)
+                    results = coll.query(
+                        query_embeddings=[query_embedding],
+                        n_results=top_k
+                    )
+                else:
+                    raise
             
             # Convert to Memory objects
             memories = []
@@ -353,18 +427,28 @@ class MemoryModule:
         embedding = self.embedding_model.encode(preference, show_progress_bar=False).tolist()
         pref_id = f"pref_{category}_{timestamp}_{hash(preference) % 10000}"
         
+        pref_kwargs = {
+            "ids": [pref_id],
+            "embeddings": [embedding],
+            "documents": [preference],
+            "metadatas": [{
+                "category": category,
+                "timestamp": timestamp,
+                "priority": "high"
+            }],
+        }
         try:
-            self.preferences.add(
-                ids=[pref_id],
-                embeddings=[embedding],
-                documents=[preference],
-                metadatas=[{
-                    "category": category,
-                    "timestamp": timestamp,
-                    "priority": "high"
-                }]
-            )
+            self.preferences.add(**pref_kwargs)
         except Exception as e:
+            if self._is_dim_mismatch(e):
+                try:
+                    self._rebuild_collection_for_dim(
+                        "preferences", self.collections_config["preferences"]
+                    )
+                    self.preferences.add(**pref_kwargs)
+                    return
+                except Exception as retry_err:
+                    e = retry_err
             print(f"Warning: Could not store preference: {e}")
     
     def _extract_and_store_entities(self, user_msg: str, assistant_msg: str):
@@ -395,15 +479,16 @@ class MemoryModule:
         Returns:
             List of Entity objects
         """
-        # Lazy load spaCy model
+        # Lazy load spaCy model (cache miss as None so missing optional dep does not spam warnings)
         if not hasattr(self, 'nlp'):
             try:
                 import spacy
                 self.nlp = spacy.load("en_core_web_sm")
             except Exception as e:
-                print(f"Warning: Could not load spaCy model: {e}")
-                print("Run: python -m spacy download en_core_web_sm")
-                return []
+                self.nlp = None
+                log_warning(f"spaCy NER unavailable (falling back cleanly): {e}")
+        if self.nlp is None:
+            return []
         
         try:
             doc = self.nlp(text)

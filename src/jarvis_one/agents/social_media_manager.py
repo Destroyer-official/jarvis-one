@@ -1416,8 +1416,11 @@ Generate a friendly, helpful response (max 200 characters):"""
     def __del__(self):
         """Destructor to ensure cleanup."""
         try:
+            import sys
+            if getattr(sys, "is_finalizing", lambda: False)():
+                return
             self.cleanup()
-        except:
+        except Exception:
             pass
 
 

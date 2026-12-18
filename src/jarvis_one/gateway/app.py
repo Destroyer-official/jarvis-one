@@ -11,7 +11,10 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import logging
 import os
+from pathlib import Path
 import re
+import time
+import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,8 +27,9 @@ from jarvis_one.platform.chat_backends import ChatBackendError
 from jarvis_one.platform.memory_api import MemoryAPI
 from jarvis_one.platform.events import EventBus
 from jarvis_one.platform.model_router import ModelRouter, ModelRouterError
+from jarvis_one.platform.orchestrator import WorklistOrchestrator
 from jarvis_one.platform.settings import load_settings
-from jarvis_one.platform.paths import ensure_runtime_dirs, LOG_DIR
+from jarvis_one.platform.paths import ensure_runtime_dirs, DATA_DIR, LOG_DIR
 from jarvis_one.core.final_integration import FinalSystemIntegration
 from jarvis_one.platform.registry import PluginRegistry
 from jarvis_one.platform.plugin import PluginContext
@@ -188,10 +192,45 @@ class _DynamicTrustedHostMiddleware(TrustedHostMiddleware):
 # Lifespan
 # ─────────────────────────────────────────────────────────────────────────────
 
+_BACKGROUND_RUNTIME_PLUGINS = (
+    "model_backends",
+    "system_os",
+    "automation_desktop",
+    "system_scheduler",
+    "system_monitor",
+    "system_watcher",
+    "plugin_forge",
+    "research_deep",
+)
+
+_PROACTIVE_EVENT_TOPICS = (
+    "system.alert",
+    "watcher.event",
+    "schedule.ran",
+    "schedule.failed",
+    "forge.created",
+    "agent.done",
+    "agent.awaiting_approval",
+)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = load_settings()
     ensure_runtime_dirs()
+    # Bound stale screenshot growth on unattended 24/7 deployments (keep newest 200).
+    try:
+        shot_dir = DATA_DIR / "screenshots"
+        if shot_dir.is_dir():
+            shots = sorted(
+                (p for p in shot_dir.glob("*.png") if p.is_file()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for old_shot in shots[200:]:
+                old_shot.unlink(missing_ok=True)
+    except OSError:
+        pass
 
     memory = MemoryAPI(settings)
     events = EventBus()
@@ -199,31 +238,136 @@ async def lifespan(app: FastAPI):
     integration = FinalSystemIntegration(settings)
     status = integration.integrate_all_components()
 
-    # Plugin registry: plugins are set up lazily on first use (model downloads
-    # can be slow and should not block server startup)
+    # Plugin registry: plugins stay lazy for heavy model weights, while
+    # explicitly enabled lightweight runtime/proactive plugins start cleanly below.
     plugin_registry = PluginRegistry(
         PluginContext(settings=settings, events=events, memory=memory, models=models)
     )
-    plugin_registry.discover()  # just discover, don't set up yet
+    plugin_registry.discover()
+    orchestrator = WorklistOrchestrator(
+        settings=settings,
+        registry=plugin_registry,
+        models=models,
+        memory=memory,
+        events=events,
+    )
+
+    # Allow scheduled jobs and plugins to invoke `agent.run` safely through
+    # `context.tool_resolver` / `context.tool_runner` while forbidding unattended dangerous tools.
+    from jarvis_one.platform.plugin import ToolSpec
+
+    async def _agent_run_tool(
+        goal: str = "",
+        session_id: str = "scheduler",
+        auto_approve_caution: bool = True,
+    ) -> dict[str, Any]:
+        run = await orchestrator.run(
+            str(goal or ""),
+            session_id=str(session_id or "scheduler"),
+            auto_approve_caution=bool(auto_approve_caution),
+            forbid_dangerous=True,
+        )
+        return run.to_dict()
+
+    agent_run_spec = ToolSpec(
+        name="agent.run",
+        description="Execute an adaptive multi-step JARVIS goal (unattended dangerous tools forbidden).",
+        handler=_agent_run_tool,
+        parameters={
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string"},
+                "session_id": {"type": "string"},
+            },
+            "required": ["goal"],
+        },
+        safety="caution",
+        category="agent",
+    )
+    base_resolver = plugin_registry.context.tool_resolver
+    base_runner = plugin_registry.context.tool_runner
+
+    async def _resolver_with_agent(tool_name: str):
+        if tool_name == "agent.run":
+            return agent_run_spec
+        return await base_resolver(tool_name)
+
+    async def _runner_with_agent(tool_name: str, **kwargs: Any):
+        if tool_name == "agent.run":
+            return await _agent_run_tool(
+                goal=str(kwargs.get("goal") or ""),
+                session_id=str(kwargs.get("session_id") or "scheduler"),
+                auto_approve_caution=bool(kwargs.get("auto_approve_caution", True)),
+            )
+        return await base_runner(tool_name, **kwargs)
+
+    plugin_registry.context.tool_resolver = _resolver_with_agent
+    plugin_registry.context.tool_runner = _runner_with_agent
+
+    # Start configured lightweight runtime/proactive plugins (never triggers heavy downloads)
+    started_plugins: list[str] = []
+    for pname in _BACKGROUND_RUNTIME_PLUGINS:
+        section = settings.get(pname)
+        if isinstance(section, dict) and section.get("enabled") is True:
+            if await plugin_registry.ensure_plugin(pname):
+                started_plugins.append(pname)
+
+    from collections import deque
+
+    proactive_alerts: deque[dict[str, Any]] = deque(maxlen=30)
+    _state["proactive_alerts"] = proactive_alerts
+
+    # Forward proactive EventBus notifications to connected `__events__` WebSocket listeners
+    for topic in _PROACTIVE_EVENT_TOPICS:
+        async def _forward_event(ev, _t=topic):
+            if _t in {"system.alert", "watcher.event", "schedule.failed", "agent.awaiting_approval"}:
+                proactive_alerts.appendleft(
+                    {
+                        "type": _t,
+                        "source": ev.source,
+                        "timestamp": ev.timestamp,
+                        "data": ev.data,
+                    }
+                )
+            try:
+                await manager.broadcast(
+                    "__events__",
+                    {
+                        "type": _t,
+                        "source": ev.source,
+                        "timestamp": ev.timestamp,
+                        "data": ev.data,
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+        events.subscribe(topic, _forward_event)
 
     _state["memory"] = memory
     _state["events"] = events
     _state["models"] = models
     _state["integration"] = integration
     _state["plugin_registry"] = plugin_registry
+    _state["orchestrator"] = orchestrator
     _state["settings"] = settings
     _state["integration_status"] = status
+    _state["started_at"] = time.time()
+    _state.setdefault("requests_total", 0)
+    _state.setdefault("requests_5xx", 0)
+    _state.setdefault("latency_total_ms", 0.0)
 
     gateway_cfg = settings.get("gateway") or {}
     validate_bind_auth(str(gateway_cfg.get("host", "127.0.0.1")))
 
     logger.info(
         "Gateway started: integrated=%s modules=%d/%d plugins_discovered=%d "
-        "auth=%s trusted_hosts=%d",
+        "proactive_started=%s auth=%s trusted_hosts=%d",
         status.is_integrated,
         status.integrated_modules,
         status.total_modules,
         len(plugin_registry.plugins),
+        ",".join(started_plugins) or "none",
         "on" if gateway_token() else "off",
         len(_configured_trusted_hosts()),
     )
@@ -427,7 +571,19 @@ async def _token_gate(request, call_next):
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )
-    return await call_next(request)
+    req_id = str(request.headers.get("x-request-id") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", req_id):
+        req_id = uuid.uuid4().hex[:12]
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    _state["requests_total"] = int(_state.get("requests_total") or 0) + 1
+    _state["latency_total_ms"] = float(_state.get("latency_total_ms") or 0.0) + elapsed_ms
+    if response.status_code >= 500:
+        _state["requests_5xx"] = int(_state.get("requests_5xx") or 0) + 1
+    response.headers.setdefault("X-Request-ID", req_id)
+    response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.1f}"
+    return response
 
 
 app.add_middleware(

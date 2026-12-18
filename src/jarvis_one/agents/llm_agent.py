@@ -96,16 +96,32 @@ class LLMAgent:
                 log_error(e, context={"operation": "model_unload", "role": previous_role})
 
         import glob
-        import os
-        files = glob.glob(f"my_jarvis_models/{role}/*.gguf")
+        from pathlib import Path
+        from jarvis_one.platform.paths import MODELS_DIR
+
+        def _find_role_ggufs(role_name: str) -> list[str]:
+            candidates: list[str] = []
+            for base in (MODELS_DIR / "jarvis" / role_name, Path(f"models/jarvis/{role_name}"), Path(f"my_jarvis_models/{role_name}")):
+                if base.is_dir():
+                    candidates.extend(str(p) for p in sorted(base.glob("*.gguf")))
+            if not candidates and role_name == "friend":
+                research_dir = MODELS_DIR / "jarvis" / "research"
+                if research_dir.is_dir():
+                    candidates.extend(str(p) for p in sorted(research_dir.glob("*.gguf")))
+            if not candidates:
+                candidates.extend(glob.glob(f"my_jarvis_models/*/archive_old_models/{role_name}/*.gguf"))
+                candidates.extend(glob.glob(f"my_jarvis_models/archive_old_models/{role_name}/*.gguf"))
+            return candidates
+
+        files = _find_role_ggufs(role)
         if not files:
-            files = glob.glob(f"my_jarvis_models/*/archive_old_models/{role}/*.gguf") + glob.glob(f"my_jarvis_models/archive_old_models/{role}/*.gguf")
-        if not files:
-            error = ModelLoadError(role, f"my_jarvis_models/{role}/", Exception(f"No GGUF found for {role}"))
+            error = ModelLoadError(role, str(MODELS_DIR / "jarvis" / role), Exception(f"No GGUF found for {role}"))
             print(f"\n❌ {error.user_message}")
             return False
-            
-        conf = {"path": files[0], "gpu_layers": -1, "context": 8192 if role in ['coder', 'brain'] else 4096}
+
+        # Prefer Q4_K_M when multiple quants exist in a role directory
+        files = sorted(files, key=lambda p: (0 if "q4_k_m" in p.lower() else 1, p))
+        conf = {"path": files[0], "gpu_layers": 0, "context": 8192 if role in ['coder', 'brain'] else 4096}
         
         try:
             self.model = Llama(
@@ -127,13 +143,12 @@ class LLMAgent:
             # If we had a previous model and swap failed, try to reload it
             if previous_role and previous_role != role:
                 print(f"🔄 Attempting to restore {previous_role} agent...")
-                prev_files = glob.glob(f"my_jarvis_models/{previous_role}/*.gguf")
-                if not prev_files: prev_files = glob.glob(f"my_jarvis_models/archive_old_models/{previous_role}/*.gguf")
+                prev_files = _find_role_ggufs(previous_role)
                 if prev_files:
                     try:
                         self.model = Llama(
                             model_path=prev_files[0],
-                            n_gpu_layers=-1,
+                            n_gpu_layers=0,
                             n_ctx=8192 if previous_role in ['coder', 'brain'] else 4096,
                             verbose=False
                         )
@@ -209,40 +224,26 @@ class LLMAgent:
         """Executes intelligent model routing based on task complexity with automatic failover."""
         template = template or self.current_role or "friend"
         prompt = history[-1]["content"] if history else ""
-        
-        provider, model_name = self.smart_router.select_model(prompt, history)
-        from jarvis_one.agents.provider_registry import ModelProviderClass
-        
-        if provider == ModelProviderClass.LOCAL_GGUF:
-            # Route to local GGUF
-            if not self.model or self.current_role != template:
-                self.load(template)
+
+        if self.smart_router:
+            tier, model_name = self.smart_router.select_model(prompt, history)
+            selected_role = tier.value if hasattr(tier, "value") else str(tier)
+        else:
+            selected_role = template
+            model_name = "qwen2.5:3b"
+
+        # Prefer local GGUF for the selected role first; fall back to Ollama.
+        if self.load(selected_role) or self.model is not None:
             return self.chat(history, use_smart_routing=False)
-            
-        # Route to cloud/API with automatic failover
-        print(f"\n⚡ [Smart Router] Routing task to {provider.name} ({model_name})...")
-        try:
-            response = self.provider_registry.generate(provider, model_name, history, temperature=0.7)
-            print(f"[{template.upper()} (via {provider.name})]: {response}")
-            return response
-        except Exception as e:
-            log_warning(f"Primary provider {provider.name} failed: {e}. Trying failover chain...")
-            
-            # Try automatic failover through all available providers
+
+        if self.provider_registry:
             try:
-                response = self.provider_registry.generate_with_fallback(
+                return self.provider_registry.generate_with_fallback(
                     model_name, history, temperature=0.7
                 )
-                print(f"[{template.upper()} (via failover)]: {response}")
-                return response
             except Exception as fallback_error:
                 log_error(fallback_error, context={"provider": "failover_chain"})
-                print(f"❌ All cloud providers failed. Falling back to local model.")
-            
-            # Ultimate fallback: local GGUF
-            if not self.model or self.current_role != template:
-                self.load(template)
-            return self.chat(history, use_smart_routing=False)
+        return ""
 
     def chat_silent(self, history: List[Dict[str, str]], memory_context: Optional[str] = None, use_smart_routing: bool = True) -> str:
         """Generates a response WITHOUT printing to stdout."""

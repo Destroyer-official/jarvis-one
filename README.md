@@ -1,234 +1,75 @@
 # JARVIS ONE
 
-**One local-first AI platform built from eight separate projects** - chat,
-voice, vision, research, desktop automation, and authorized security testing
-sharing one kernel, one memory, and one plugin system.
-
-> **Status:** `v1.0.0` (2026-12-13). All nine phases complete.
-> See [`CHANGELOG.md`](CHANGELOG.md) and
-> [`docs/architecture/master-plan.md`](docs/architecture/master-plan.md).
+Local-first autonomous AI platform combining multi-SLM orchestration (`llama-swap` + `llama-server`), five-tier shared memory (`MemoryAPI`), self-creating/self-upgrading plugins (`plugin_forge`), desktop OS & vision automation, multilingual voice routing, deep research, and WhatsApp Phone-to-PC control — behind one FastAPI gateway + Tactical HUD (`http://127.0.0.1:8000/`) and MCP server (`jarvis mcp`).
 
 ---
 
-## Why this repo exists
+## Architecture Overview (Shared-Brain Multi-SLM Design)
 
-The workspace grew into independent projects that could not talk to each other.
-JARVIS ONE unifies them without deleting the originals:
+JARVIS ONE avoids giant monolithic models by coordinating small domain specialists through **one shared memory & blackboard layer**:
 
-| Original project | Role in JARVIS ONE |
-|---|---|
-| `legacy/personal_assistance/` (JARVIS) | **Kernel** - planner, memory, safety, local models, MCP |
-| `apps/web/` | **AVIS research visualiser** (React; standalone, separate from the gateway console) |
-| `legacy/agi/` | **Research + AVIS** verification engine |
-| `integrations/burp/` | **Security plugin** via MCP (opt-in, authorized labs only) |
-| `vendor/Spark-TTS/` | **Voice-cloning TTS** plugin (isolated Python 3.12 + CUDA service) |
-| `src/jarvis_one/` | **Modern kernel** - platform, gateway, plugins, memory, CLI |
-
-Original code is preserved under `legacy/` and `vendor/`; heavy assets live in
-`archive/` and `models/` and are not tracked.
+1. **Serving Plane (`configs/llama-swap.yaml` -> `127.0.0.1:8080/v1`)**
+   - Always-hot micro-models (`ttl: 0`): `gguf-fast` (triage/greetings/translation) and `gguf-lfm` (hybrid talk + strict JSON tool routing).
+   - Swappable specialists via `matrix` coexistence rules (`ttl: 180-300`): `gguf-coder` / `gguf-thinker` (`MiniCPM5-2B`), `gguf-brain` / `gguf-local` (`Qwen3.5-4B`), `vision_vlm` (`LFM3-VL-2B`), and `reranker` (`Qwen3-Reranker-0.6B-Q8_0`).
+2. **Reflex Plane (CPU ONNX Runtime / CTranslate2)**
+   - Voice: `tts_kokoro` (EN TTS), `stt_sherpa` (`moonshine-base-en-int8`), `stt_indic` (`indic-conformer-600m-multilingual-onnx` for Hindi/Bengali/Indic), `stt_whisper` (`faster-whisper-large-v3-turbo-int8`, lazy eviction-wired), `vad` (Silero v5).
+   - Vision: `yolo26n`, `rf-detr-nano.onnx`, `OmniParser-v2.0` (`icon_detect`), plus optional isolated `document_paddleocr`.
+3. **Shared Brain & Orchestrator (`src/jarvis_one/platform/`)**
+   - **`MemoryAPI`** ([memory_api.py](src/jarvis_one/platform/memory_api.py)): 5-tier store (Working TTL RAM, Episodic SQLite + ChromaDB, Semantic SQLite facts, Archival ChromaDB vectors, and JSON `KnowledgeGraph`). Supports default session isolation and `cross_session=True` historical recall across Web, CLI, and WhatsApp.
+   - **`WorklistOrchestrator`** ([orchestrator.py](src/jarvis_one/platform/orchestrator.py)): plans structured worklists, maintains per-run shared `blackboard` state across tool/agent calls (`agent.think`, `agent.code`, `agent.verify`, `agent.collaborate`), heals failed tool arguments, replans adaptively, and clears history safely via `POST /api/chat/clear` or WhatsApp `/clear`.
+   - **`PluginForge`** ([plugin_forge.py](src/jarvis_one/platform/plugin_forge.py)): scaffolds (`forge.create`) and safely upgrades (`forge.upgrade`) custom plugins using AST allowlist scanning, isolated subprocess validation, and automatic rollback on failure. All 26 shipped built-in plugins are protected.
 
 ---
 
-## Capabilities
+## Verified Model Roster (Ungated, Dec 2026)
 
-| Area | What works | Default |
-|---|---|---|
-| Kernel | Plugin discovery (25 plugins, 131 plugin tools), lazy per-tool setup, events, safety levels | on |
-| Gateway | FastAPI REST + WebSocket + SSE, built-in console at `/`, OpenAPI docs (115 routes) | on |
-| Memory | Five-tier memory, 2,035 migrated turns, backup/restore; cross-encoder reranking (BM25+RRF fusion, then Qwen3-Reranker-0.6B) | on (rerank on; lazy, local weights) |
-| Chat | Kernel router over local Ollama / legacy HF backends; streaming | on (needs a backend) |
-| Voice | Whisper STT, sherpa-onnx STT, Kokoro TTS, Spark-TTS adapter, Qwen3-TTS (llama-server), wake word, VAD | off |
-| Vision | YOLO and RF-DETR (ONNX) detection, OmniParser GUI-element boxes (detector-only; Florence captioner blocked by transformers 5.x), screenshot capture, image description incl. Qwen3-VL describe/OCR, PaddleOCR-VL document parsing (isolated env, slow CPU) | off |
-| Research | AVIS verification, local paper index, deep web research | AVIS on; deep off |
-| Security | Burp MCP client, scope allowlist, approval, audit | off |
-| Models | Selectable Ollama / kernel / legacy HF / local GGUF backends | off |
-| Automation | Arm/disarm, step budget, screenshots, window control | off |
-| System | OS info, processes, disks, network, user files, file ops (copy/move/trash/archive), clipboard (gated), notifications, wallpaper/appearance/volume, app inventory; shell/launch/terminate/power/autostart gated | most reads on; mutations gated |
-| Monitor / Watcher | Metrics polling with threshold alerts; folder file-event watching | off |
-| Scheduler | Interval/daily/one-shot jobs that run safe and caution tools unattended (dangerous refused) | off |
-| Messaging (WhatsApp) | Phone -> PC control over WhatsApp via a local Node/Baileys linked-device bridge (no server, no cloud hosting): allowlisted sender only, free chat cannot run tools, `/run` safe/caution tools gated by single-use approval codes, dangerous/forge/Burp/desktop tools refused, body-free audit; fail-closed without gateway token | plugin on (deny-all until `whatsapp.allow_from` + bridge pairing) |
-| Self-create | Forge creates/validates/enables/removes new plugins (template, custom, or LLM-drafted); self-audit + config sync | off |
-| MCP server | All plugin tools over MCP (`jarvis mcp`, stdio/HTTP) plus the MCP Apps dashboard (`mcp.dashboard` tool + `ui://jarvis/dashboard` resource, rendered at read time); dangerous tools refused unless explicitly opted in | on demand |
+Model weights are **not** stored in Git (`models/` and `artifacts/` are gitignored). Every repo below is verified public (`gated: false`) in [`configs/model_manifest.json`](configs/model_manifest.json):
 
-Every optional capability reports `available: false` with a concrete reason
-when its dependency, model or service is missing. Nothing is downloaded
-implicitly.
-
-The seven newest plugins (`memory_rerank` — the only one enabled by default;
-`vision_vlm`, `stt_sherpa`, `vision_rfdetr`, `tts_qwen3`,
-`vision_omniparser`, `document_paddleocr` — off) are exposed
-as plugin tools (`rerank.*`, `vlm.*`, `stt_sherpa.*`, `rfdetr.*`,
-`tts_qwen3.*`, `omniparser.*`, `document_paddleocr.*`) via the registry/MCP;
-reranking also runs inside memory recall. OmniParser grounding is
-detector-only in this environment (its Florence-2 captioner is blocked by
-transformers 5.x, so captions are empty and labelled unavailable), and
-PaddleOCR-VL runs in an isolated `artifacts/paddle-env` subprocess with slow
-CPU inference. The WhatsApp bridge (`whatsapp_bridge` plugin + local Node
-sidecar under `integrations/whatsapp-bridge/`) adds one REST route
-(`POST /api/whatsapp/inbound`); smoke reports 115 routes.
-
-### Phone control over WhatsApp (no server)
-
-The PC is the server: a local Baileys sidecar links a WhatsApp number as a
-**linked device** (Settings -> Linked devices -> Link a device, QR scan) and
-POSTs allowlisted inbound messages to `http://127.0.0.1:8000/api/whatsapp/inbound`
-with the gateway bearer token. Replies return on WhatsApp. Setup, pairing,
-environment variables, revocation and security model are in
-[`integrations/whatsapp-bridge/README.md`](integrations/whatsapp-bridge/README.md).
-Summary of the security posture:
-
-- **Dedicated bot number recommended**; self-chat mode is off by default and
-  carries documented risks.
-- **Allowlist exact digits-only E.164** in both bridge (`JARVIS_WHATSAPP_ALLOW`)
-  and gateway (`whatsapp.allow_from`); empty = deny-all, strangers get no reply.
-- **Fail-closed**: bridge needs a >=32-char `JARVIS_GATEWAY_TOKEN`; the plugin
-  refuses inbound when no gateway token is configured. Loopback bind only.
-- **No action from chat**: free text is LLM chat with no tool access and no
-  long-term memory persistence by default (`whatsapp.persist_chat: false`).
-- **Commands**: `/help`, `/status`, `/schedules`, `/memory <q>`,
-  `/run <tool.name> <json-args>`, `YES <code>` / `/approve <code>`, `/cancel`.
-  Approval codes are 8-char Crockford base32, 180 s TTL, stored hash-only,
-  single-use, sender+chat+args bound, burned after 5 wrong attempts.
-- **Never via WhatsApp**: `plugin_forge.*`, Burp/security active calls,
-  desktop automation, clipboard, file trash/move, env/registry writes,
-  autostart, and any `dangerous` tool. Groups are dropped unless explicitly
-  enabled and never honour approvals; forwarded/quoted messages are chat-only.
-- **Audit**: `data/logs/whatsapp_audit.jsonl` via `SecurityAuditLog` with
-  hashed sender/chat/message ids and lengths only — never message bodies.
-- **Kill switches**: `JARVIS_WHATSAPP_DISABLE=1` (bridge refuses connection,
-  `/send` 503), stop the bridge, or clear the allowlist. Revoke on the phone
-  (Linked devices -> Log out) before deleting local auth.
-- **Node sidecar hardening**: replay dedup, message-id server dedup, rate
-  limit (10/min/sender), loopback control API with optional
-  `JARVIS_WHATSAPP_BRIDGE_TOKEN`, reconnect backoff + circuit breaker,
-  body-free logs. Start/stop scripts: `scripts/dev/start-whatsapp-bridge.ps1`
-  and `scripts/dev/stop-whatsapp-bridge.ps1`.
+| Slot / Plugin | Source Repository & File(s) | Target Path | Purpose |
+| --- | --- | --- | --- |
+| `gguf-fast` | `openbmb/MiniCPM5-1B-GGUF` (`MiniCPM5-1B-Q4_K_M.gguf`) | `models/jarvis/fast/` | Ultra-fast triage, greetings, simple chat |
+| `gguf-lfm` | `LiquidAI/LFM3-1.7B-GGUF` (`LFM3-1.7B-QAD-Q4_0.gguf`) | `models/jarvis/fast/` | Fast hybrid chat & JSON tool routing |
+| `gguf-coder` / `gguf-thinker` | `openbmb/MiniCPM5-2B-GGUF` (`MiniCPM5-2B-Q4_K_M.gguf`) | `models/jarvis/coder/` | Code generation, debugging & reasoning |
+| `gguf-brain` / `gguf-local` | `unsloth/Qwen3.5-4B-GGUF` (`Qwen3.5-4B-Q4_K_M.gguf`) | `models/jarvis/brain/` | Master worklist planner & general chat |
+| `vision_vlm` | `LiquidAI/LFM3-VL-2B-GGUF` (`LFM3-VL-2B-QAD-Q4_0.gguf` + `mmproj-LFM3-VL-2B-Q8_0.gguf`) | `models/vision/lfm3-vl-2b/` | Screen UI understanding & dense OCR |
+| `reranker` | `ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF` + `Qwen/Qwen3-Reranker-0.6B` | `models/reranker/` | `/v1/rerank` & CPU fallback reranker |
+| `memory_embedder` | `nomic-ai/nomic-embed-text-v1.5` | `models/jarvis/memory_embedder/` | 768-dim ChromaDB embeddings |
+| `tts_kokoro` | `thewh1teagle/kokoro-onnx` `model-files-v1.0` (`kokoro-v1.0.int8.onnx` + `voices-v1.0.bin`) | `models/jarvis/voice/` | Offline neural TTS |
+| `stt_sherpa` | `csukuangfj/sherpa-onnx-moonshine-base-en-int8` | `models/audio/sherpa/sherpa-onnx-moonshine-base-en-int8/` | Primary English STT |
+| `stt_indic` | `manasdutta04/indic-conformer-600m-multilingual-onnx` | `models/audio/indic_conformer/` | Hindi / Bengali / Indic STT |
+| `stt_whisper` | `Zoont/faster-whisper-large-v3-turbo-int8-ct2` | `models/audio/whisper/large-v3-turbo-int8/` | Multilingual / LID fallback STT |
+| `vision_yolo` | `ultralytics/assets` `v8.4.0` (`yolo26n.pt`) | `models/vision/yolo26n.pt` | Fast 80-class detector |
+| `vision_omniparser` | `microsoft/OmniParser-v2.0` (`icon_detect/*`) | `models/vision/omniparser/` | GUI widget box detector |
 
 ---
 
-## Quick start
+## Setup & Running
 
-```powershell
-uv venv --python 3.12 artifacts\venv
-uv pip install -r requirements\core.txt -r requirements\dev.txt `
-  --python artifacts\venv\Scripts\python.exe
-
-# optional feature sets
-uv pip install -r requirements\voice.txt  --python artifacts\venv\Scripts\python.exe
-uv pip install -r requirements\vision.txt --python artifacts\venv\Scripts\python.exe
+### 1. Codex Cloud / Linux Setup
+```bash
+bash scripts/setup/setup_cloud.sh                 # core + dev test environment (no model downloads)
+# Optional: download verified models into models/
+python3 scripts/setup/download_models.py --profile minimal   # gguf-fast + gguf-lfm + nomic-embedder
+python3 scripts/setup/download_models.py --profile standard  # core LLM + VLM + voice + vision
+python3 scripts/setup/download_models.py --profile full      # complete specialist fleet
+python3 scripts/setup/download_models.py --verify            # verify local files
 ```
 
-```powershell
-artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main doctor   # environment check
-artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main up       # http://127.0.0.1:8000 (API + console)
-artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main chat     # terminal shell
-artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main smoke    # fast acceptance test
+### 2. Local Inference (`llama-swap` + `llama-server`)
+Update the binary path in [`configs/llama-swap.yaml`](configs/llama-swap.yaml) if needed and run:
+- Windows interactive desktop mode (recommended for GPU Vulkan + GUI tools):
+  ```powershell
+  .\scripts\dev\start-jarvis.ps1
+  ```
+- Direct gateway + CLI:
+  ```bash
+  PYTHONPATH=src python -m jarvis_one.cli.main up --profile assistant
+  PYTHONPATH=src python -m jarvis_one.platform.mcp_server --transport stdio
+  ```
+
+### 3. Tests & Static Checks
+```bash
+python -m compileall -q src tests
+PYTHONPATH=src pytest -q tests
 ```
-
-With an editable install (`uv pip install -e .`), use `jarvis doctor`,
-`jarvis up`, `jarvis chat`, `jarvis status`, `jarvis smoke`, `jarvis backup`
-and `jarvis restore`.
-
-Full instructions: [`docs/quickstart.md`](docs/quickstart.md).
-Docker: [`docker/README.md`](docker/README.md).
-
----
-
-## Repository map
-
-```
-src/jarvis_one/
-  agents/       model providers and LLM agent
-  core/         kernel integration
-  gateway/      FastAPI app, routes, state
-  memory/       memory tiers
-  platform/     plugin SDK, settings, events, voice, vision,
-                chat backends, MCP client, audit, redaction, backup
-  plugins/      tts_kokoro, tts_spark, tts_qwen3, stt_whisper, stt_sherpa,
-                wake_word, vad, memory_rerank,
-                vision_yolo, vision_vlm, vision_rfdetr, vision_omniparser,
-                document_paddleocr,
-                research_avis, research_papers, research_deep,
-                security_burp, model_backends, automation_desktop,
-                system_os, system_scheduler, system_monitor, system_watcher,
-                whatsapp_bridge, plugin_forge
-  safety/       policy engine
-  skills/       desktop control and automation helpers
-  tools/        tool registry
-  cli/          `jarvis` commands and interactive shell
-configs/        canonical runtime configuration
-requirements/   split dependency sets (core, voice, vision, cloud, dev, spark, models)
-tests/          unit, integration and e2e tests
-docs/           plan, ADRs, phase reports, guides
-docker/         Dockerfile and Compose notes
-integrations/   Burp MCP extension + WhatsApp Baileys bridge sidecar
-legacy/         original projects, preserved without import side effects
-vendor/         third-party source (Spark-TTS)
-archive/        frozen heavy assets (git-ignored)
-```
-
----
-
-## Tests
-
-```powershell
-artifacts\venv\Scripts\python.exe -m pytest tests -q
-artifacts\venv\Scripts\python.exe scripts\dev\coverage_report.py
-artifacts\venv\Scripts\python.exe scripts\dev\test_gateway_e2e.py
-artifacts\venv\Scripts\python.exe scripts\dev\validate_containers.py
-```
-
-The e2e script starts a real gateway on port 8099 and exercises kernel,
-chat, console, voice, vision, research, security, models, automation and
-streaming routes. The integration tests also run the real app lifespan through
-`TestClient`; the e2e script additionally proves the packaged server and HTTP
-stack.
-
-Coverage is measured with branch coverage and gated at 55% for
-`platform` + `plugins` + `gateway` (currently 65.8% unit-suite measurement);
-the overall 27.7% is
-reported honestly because legacy modules still have thin tests.
-
-Real desktop and Burp acceptance tests are opt-in; see
-[`docs/quickstart.md`](docs/quickstart.md#9-validate-the-build).
-
-Capability honesty notes: features always report `available: false` with a
-reason when the host cannot do them. On the development machine there is no
-Wi-Fi adapter (Wi-Fi reporting unavailable) and no activatable audio
-endpoint (volume *read* unavailable; media-key control works when an output
-device exists). The gateway binds loopback by default. An optional bearer
-token (`JARVIS_GATEWAY_TOKEN` env, or `gateway.auth_token` in
-`configs/jarvis.yaml`) gates `/api/*` (except `/api/health`) plus `/docs` and
-`/openapi.json` when configured, and a non-loopback bind without a token
-refuses to start. TrustedHost rejects non-allowlisted `Host` headers with
-400 (loopback names by default; add hosts via `gateway.allowed_hosts` or
-`JARVIS_GATEWAY_ALLOWED_HOSTS`), and CORS is limited to loopback origins —
-never expose the port.
-
----
-
-## Safety
-
-- Local-first by default; cloud is opt-in and off.
-- `caution` and `dangerous` tools require explicit approval.
-- Desktop automation has a kill switch, hard step limits and safe-mode default.
-- The Burp plugin is passive-first, scope-limited, audited and off by default.
-- Camera and microphone are off unless explicitly started.
-- Backups exclude logs, caches and screenshots; model weights are opt-in.
-
-Read [`docs/security-policy.md`](docs/security-policy.md) before enabling
-security or automation features.
-
----
-
-## Documentation
-
-| Document | Purpose |
-|---|---|
-| [`docs/quickstart.md`](docs/quickstart.md) | Install, verify, run, enable features |
-| [`docs/architecture/master-plan.md`](docs/architecture/master-plan.md) | Architecture, phases, timeline, risks |
-| [`docs/plugin-authoring.md`](docs/plugin-authoring.md) | Build and test a plugin |
-| [`docs/security-policy.md`](docs/security-policy.md) | Safety levels, approval, audit |
-| [`docs/troubleshooting.md`](docs/troubleshooting.md) | Common failures and fixes |
-| [`docs/reports/phase-9.md`](docs/reports/phase-9.md) | Release report and known gaps |
-| [`docs/adr/ADR-001-unified-architecture.md`](docs/adr/ADR-001-unified-architecture.md) | Kernel + plugin mesh decision |
+All unit/integration tests degrade cleanly or mock/skip when model weights are absent so CI and Codex Cloud sandboxes stay fast and deterministic.

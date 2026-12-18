@@ -191,6 +191,7 @@ def _looks_complete(path: Path) -> bool:
 
 def _default_cross_encoder_factory(model_path: str, *, device: Optional[str], max_length: Optional[int]):
     """Real factory: lazily import sentence-transformers and load the model."""
+    import torch  # noqa: PLC0415 - optional/heavy dep
     from sentence_transformers import CrossEncoder  # noqa: PLC0415 - optional/heavy dep
 
     kwargs: dict[str, Any] = {"local_files_only": True, "trust_remote_code": False}
@@ -198,6 +199,9 @@ def _default_cross_encoder_factory(model_path: str, *, device: Optional[str], ma
         kwargs["device"] = device
     if max_length:
         kwargs["max_length"] = int(max_length)
+    # Emulated bfloat16 on pre-AVX512 CPUs (e.g. Zen+) is ~6x slower than float32.
+    if (device or "").lower() != "cuda" and not torch.cuda.is_available():
+        kwargs["model_kwargs"] = {"dtype": torch.float32}
     return CrossEncoder(model_path, **kwargs)
 
 
@@ -233,6 +237,12 @@ class MemoryRerankPlugin(JarvisPlugin):
         self.batch_size: int = 32
         self.allow_model_download: bool = False
         self.default_top_n: int = 10
+        self.api_base: Optional[str] = None
+        self.api_model: str = "reranker"
+        self.api_timeout: float = 30.0
+        self._api_last_check: float = 0.0
+        self._api_available: bool = False
+        self._api_client: Any = None
 
     # ── lifecycle ──────────────────────────────────────────────────────
 
@@ -252,17 +262,40 @@ class MemoryRerankPlugin(JarvisPlugin):
         self.batch_size = int(cfg.get("batch_size", 32))
         self.allow_model_download = bool(cfg.get("allow_model_download", False))
         self.default_top_n = int(cfg.get("default_top_n", 10))
+        swap_cfg = dict((settings.get("model_backends") or {}).get("llama_swap") or {})
+        env_swap = (os.environ.get("JARVIS_LLAMA_SWAP_URL") or "").strip()
+        if cfg.get("api_base"):
+            self.api_base = str(cfg["api_base"])
+        elif swap_cfg.get("enabled") or env_swap:
+            self.api_base = env_swap or str(swap_cfg.get("base_url") or "http://127.0.0.1:8080/v1")
+        if cfg.get("api_model"):
+            self.api_model = str(cfg["api_model"])
+        self.api_timeout = float(cfg.get("api_timeout", self.api_timeout))
         logger.info(
-            "memory_rerank ready (lazy): model=%s device=%s downloads=%s",
+            "memory_rerank ready (lazy): model=%s device=%s api_base=%s downloads=%s",
             self.resolved_model_path(),
             self.device or "auto",
+            self.api_base or "local-in-process",
             "allowed" if self.allow_model_download else "local-only",
         )
 
-    async def teardown(self) -> None:
+    def unload(self) -> bool:
+        """Release the loaded cross-encoder to free CPU/UMA memory."""
+        import gc  # noqa: PLC0415
+
         with self._load_lock:
+            had = self._cross_encoder is not None
+            old = self._cross_encoder
             self._cross_encoder = None
-            self._load_error = None
+            del old
+        if had:
+            gc.collect()
+            logger.info("Unloaded reranker model to free RAM")
+        return had
+
+    async def teardown(self) -> None:
+        self.unload()
+        self._load_error = None
 
     # ── model resolution / lazy loading ────────────────────────────────
 
@@ -291,8 +324,74 @@ class MemoryRerankPlugin(JarvisPlugin):
             "memory_rerank.allow_model_download=true / JARVIS_RERANKER_MODEL"
         )
 
+    def _get_sync_api_client(self):
+        import httpx  # noqa: PLC0415
+
+        if self._api_client is None or getattr(self._api_client, "is_closed", False):
+            self._api_client = httpx.Client(
+                timeout=self.api_timeout,
+                limits=httpx.Limits(max_connections=8, max_keepalive_connections=4, keepalive_expiry=120.0),
+            )
+        return self._api_client
+
+    def _probe_api(self) -> bool:
+        import time as _time  # noqa: PLC0415
+
+        if self._cross_encoder_factory is not _default_cross_encoder_factory:
+            return False
+        if self._cross_encoder is not None and not self.api_base:
+            return False
+        api_base = self.api_base
+        if api_base is None and self._ctx is None:
+            env_swap = (os.environ.get("JARVIS_LLAMA_SWAP_URL") or "").strip()
+            if env_swap:
+                api_base = env_swap
+                self.api_base = env_swap
+        if not api_base:
+            return False
+        if _time.time() - self._api_last_check <= 5.0:
+            return self._api_available
+        try:
+            client = self._get_sync_api_client()
+            resp = client.get(api_base.rstrip("/") + "/models", timeout=1.5)
+            if resp.status_code == 200:
+                ids = [str(item.get("id") or "") for item in (resp.json().get("data") or []) if isinstance(item, dict)]
+                self._api_available = (not ids) or (self.api_model in ids)
+            else:
+                self._api_available = False
+        except Exception:  # noqa: BLE001
+            self._api_available = False
+        self._api_last_check = _time.time()
+        return self._api_available
+
+    def _predict_scores_api(self, query: str, texts: Sequence[str]) -> Optional[list[float]]:
+        if not self._probe_api():
+            return None
+        try:
+            client = self._get_sync_api_client()
+            resp = client.post(
+                str(self.api_base).rstrip("/") + "/rerank",
+                json={"model": self.api_model, "query": query, "documents": [str(t) for t in texts]},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            scores = [0.0] * len(texts)
+            for item in data.get("results") or []:
+                idx = int(item.get("index", -1))
+                if 0 <= idx < len(scores):
+                    scores[idx] = float(item.get("relevance_score", item.get("score", 0.0)))
+            if self._cross_encoder is not None:
+                self.unload()
+            return scores
+        except Exception as exc:  # noqa: BLE001
+            self._api_last_check = 0.0
+            logger.warning("llama-swap rerank call failed (%s); falling back to local CrossEncoder", exc)
+            return None
+
     def _ensure_model(self) -> bool:
         """Load the cross-encoder on first use. Returns True when usable."""
+        if self._probe_api():
+            return True
         if self._cross_encoder is not None:
             return True
         with self._load_lock:
@@ -303,6 +402,14 @@ class MemoryRerankPlugin(JarvisPlugin):
                 if path is None:
                     self._load_error = self._unavailable_reason()
                     return False
+                if self._cross_encoder_factory is _default_cross_encoder_factory:
+                    try:
+                        from jarvis_one.platform.chat_backends import register_external_model, release_loaded_ggufs  # noqa: PLC0415
+
+                        register_external_model(self)
+                        release_loaded_ggufs()
+                    except Exception:  # noqa: BLE001
+                        pass
                 self._cross_encoder = self._cross_encoder_factory(
                     path, device=self.device, max_length=self.max_length
                 )
@@ -321,7 +428,10 @@ class MemoryRerankPlugin(JarvisPlugin):
             return False
 
     def _predict_scores(self, query: str, texts: Sequence[str]) -> list[float]:
-        """Raw cross-encoder scores for (query, text) pairs. Model must be loaded."""
+        """Raw cross-encoder scores for (query, text) pairs. Prefers llama-swap /rerank when live."""
+        api_scores = self._predict_scores_api(query, texts)
+        if api_scores is not None:
+            return api_scores
         pairs = [(query, text) for text in texts]
         raw = self._cross_encoder.predict(
             pairs, batch_size=self.batch_size, show_progress_bar=False
@@ -497,13 +607,16 @@ class MemoryRerankPlugin(JarvisPlugin):
     def model_status(self) -> dict[str, Any]:
         """Status without loading the model (cheap to call anywhere)."""
         path = self.resolved_model_path()
+        api_ok = self._probe_api()
+        available = api_ok or (path is not None) or (self._cross_encoder is not None)
         return {
             "plugin": self.name,
-            "available": path is not None or self._cross_encoder is not None,
-            "reason": None if (path is not None or self._cross_encoder is not None)
-            else self._unavailable_reason(),
+            "available": available,
+            "reason": None if available else self._unavailable_reason(),
             "model_path": path,
             "model_loaded": self._cross_encoder is not None,
+            "api_base": self.api_base,
+            "api_model": self.api_model if api_ok else None,
             "device": self.device or "auto",
             "batch_size": self.batch_size,
             "load_error": self._load_error,

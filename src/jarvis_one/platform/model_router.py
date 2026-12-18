@@ -43,10 +43,20 @@ def _dedupe(names: Sequence[str]) -> list[str]:
 
 
 class ModelRouter:
-    """Ordered, failover-capable local model router."""
+    """Ordered, failover-capable local model router with optional task-aware routing."""
 
     __jarvis_router__ = True
     name = "kernel"
+
+    _CATEGORY_BACKEND_PREFERENCE: dict[str, tuple[str, ...]] = {
+        "coding": ("gguf-coder", "gguf-brain", "gguf-local", "gguf-lfm"),
+        "deep_reasoning": ("gguf-thinker", "gguf-brain", "gguf-local", "gguf-lfm"),
+        "reasoning": ("gguf-brain", "gguf-thinker", "gguf-local", "gguf-lfm"),
+        "research": ("gguf-brain", "gguf-local", "gguf-thinker", "gguf-lfm"),
+        "tool_calling": ("gguf-brain", "gguf-thinker", "gguf-coder", "gguf-local", "gguf-lfm"),
+        "creative": ("gguf-local", "gguf-brain", "gguf-lfm"),
+        "simple": ("gguf-fast", "gguf-lfm", "gguf-local", "gguf-brain"),
+    }
 
     def __init__(
         self,
@@ -61,9 +71,35 @@ class ModelRouter:
             self.settings, models=None, include_kernel=False
         )
         cfg = dict(settings.get("model_backends") or {})
-        self.default = str(cfg.get("default") or "ollama")
+        self.default = str(cfg.get("default") or "gguf-fast")
         fallbacks = [str(name) for name in (cfg.get("fallbacks") or []) if name]
         self.preference = _dedupe([self.default, *fallbacks, *self.registry.names])
+        self.smart_routing = bool(cfg.get("smart_routing", False))
+        self._task_router: Any = None
+        if self.smart_routing:
+            self._init_task_router()
+
+    def _init_task_router(self) -> Any:
+        if self._task_router is None:
+            try:
+                from jarvis_one.core.smart_model_router import SmartModelRouter
+
+                self._task_router = SmartModelRouter()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("SmartModelRouter unavailable: %s", exc)
+                self._task_router = False
+        return self._task_router if self._task_router is not False else None
+
+    def classify_task(self, prompt: str, *, task_hint: Optional[str] = None) -> tuple[int, str]:
+        """Classify prompt complexity (1-10) and task category."""
+        router = self._init_task_router()
+        if router is not None:
+            complexity, category = router.analyze_task(prompt)
+        else:
+            complexity, category = 2, "simple"
+        if task_hint:
+            category = str(task_hint).strip().lower() or category
+        return int(complexity), str(category)
 
     # ── introspection ──────────────────────────────────────────────────────
 
@@ -79,16 +115,32 @@ class ModelRouter:
             "name": self.name,
             "router": True,
             "default": self.default,
+            "smart_routing": self.smart_routing,
             "preference": self.preference,
             "backends": backends,
             "available": available,
             "ready": bool(available),
         }
 
-    def _order(self, backend: Optional[str]) -> list[str]:
+    def _order(
+        self,
+        backend: Optional[str],
+        *,
+        prompt: str = "",
+        smart: Optional[bool] = None,
+        task_hint: Optional[str] = None,
+    ) -> tuple[list[str], Optional[dict[str, Any]]]:
         if backend:
-            return [backend]
-        return list(self.preference)
+            return [backend], None
+        use_smart = self.smart_routing if smart is None else bool(smart)
+        if not use_smart or (not prompt and not task_hint):
+            return list(self.preference), None
+        complexity, category = self.classify_task(prompt, task_hint=task_hint)
+        preferred = self._CATEGORY_BACKEND_PREFERENCE.get(category, ())
+        registered = set(self.registry.names)
+        ordered = [name for name in preferred if name in registered]
+        order = _dedupe([*ordered, *self.preference])
+        return order, {"category": category, "complexity": complexity}
 
     # ── generation ─────────────────────────────────────────────────────────
 
@@ -102,15 +154,22 @@ class ModelRouter:
         backend: Optional[str] = None,
         fallback: Optional[bool] = None,
         json_schema: Optional[dict[str, Any]] = None,
+        smart: Optional[bool] = None,
+        task_hint: Optional[str] = None,
+        messages: Optional[list[dict[str, str]]] = None,
     ) -> dict[str, Any]:
         """Generate with the first backend that answers.
 
         An explicit `backend` is strict by default; automatic routing fails over.
+        When `smart_routing` (or `smart=True`) is enabled, specialist backends
+        are ordered by task category and complexity before the fallback chain.
         """
         if not (prompt or "").strip():
             raise ModelRouterError("prompt must not be empty")
 
-        order = self._order(backend)
+        order, task_meta = self._order(
+            backend, prompt=prompt, smart=smart, task_hint=task_hint
+        )
         if fallback is None:
             fallback = backend is None
         if not fallback:
@@ -119,13 +178,18 @@ class ModelRouter:
         attempts: list[dict[str, str]] = []
         for name in order:
             try:
+                gen_kwargs: dict[str, Any] = {
+                    "system": system,
+                    "temperature": float(temperature),
+                    "max_tokens": int(max_tokens),
+                    "json_schema": json_schema,
+                }
+                if messages is not None:
+                    gen_kwargs["messages"] = messages
                 result = await self.registry.generate(
                     name,
                     prompt,
-                    system=system,
-                    temperature=float(temperature),
-                    max_tokens=int(max_tokens),
-                    json_schema=json_schema,
+                    **gen_kwargs,
                 )
             except ChatBackendError as exc:
                 attempts.append({"backend": name, "error": str(exc)})
@@ -136,11 +200,14 @@ class ModelRouter:
                 logger.debug("Backend %s crashed: %s", name, exc)
                 continue
 
-            result["routing"] = {
+            routing_info: dict[str, Any] = {
                 "requested": backend or "auto",
                 "selected": name,
                 "attempts": attempts,
             }
+            if task_meta is not None:
+                routing_info["task"] = task_meta
+            result["routing"] = routing_info
             return result
 
         detail = "; ".join(f"{a['backend']}: {a['error']}" for a in attempts) or "no backends configured"
@@ -156,10 +223,13 @@ class ModelRouter:
         backend: Optional[str] = None,
         fallback: Optional[bool] = None,
         json_schema: Optional[dict[str, Any]] = None,
+        smart: Optional[bool] = None,
+        task_hint: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Flatten a role/content conversation into a prompt and generate."""
+        """Forward multi-turn messages (and a flattened prompt fallback) to generate."""
         system_parts: list[str] = [system] if system else []
         turns: list[str] = []
+        normalized_messages: list[dict[str, str]] = []
         for message in messages or []:
             if isinstance(message, Mapping):
                 role = str(message.get("role") or "user").lower()
@@ -171,8 +241,12 @@ class ModelRouter:
                 system_parts.append(content)
             elif role == "assistant":
                 turns.append(f"ASSISTANT: {content}")
+                if content:
+                    normalized_messages.append({"role": "assistant", "content": content})
             else:
                 turns.append(f"USER: {content}")
+                if content:
+                    normalized_messages.append({"role": "user", "content": content})
 
         prompt = "\n".join(turns)
         return await self.generate(
@@ -183,6 +257,9 @@ class ModelRouter:
             backend=backend,
             fallback=fallback,
             json_schema=json_schema,
+            smart=smart,
+            task_hint=task_hint,
+            messages=normalized_messages or None,
         )
 
     def chat_silent(self, history=None, *, messages=None, **kwargs: Any) -> str:

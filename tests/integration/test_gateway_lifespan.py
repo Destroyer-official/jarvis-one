@@ -17,12 +17,30 @@ def client():
 
 
 def test_health_reports_kernel_and_memory(client):
-    response = client.get("/api/health")
+    response = client.get("/api/health", headers={"X-Request-ID": "prod-check-1"})
     assert response.status_code == 200
+    assert response.headers.get("X-Request-ID") == "prod-check-1"
+    assert response.headers.get("X-Process-Time-Ms") is not None
     payload = response.json()
     assert payload["ok"] is True
     assert "memory" in payload
     assert "archival_vector" in payload["memory"]
+    assert "gpu_offload_supported" in payload
+
+
+def test_ready_and_metrics_endpoints(client):
+    ready = client.get("/api/ready")
+    assert ready.status_code == 200
+    rpayload = ready.json()
+    assert rpayload["ready"] is True
+    assert rpayload["integrated"] is True
+
+    metrics = client.get("/api/metrics")
+    assert metrics.status_code == 200
+    mpayload = metrics.json()
+    assert mpayload["requests_total"] >= 1
+    assert "uptime_seconds" in mpayload
+    assert "avg_latency_ms" in mpayload
 
 
 def test_status_reports_modules(client):

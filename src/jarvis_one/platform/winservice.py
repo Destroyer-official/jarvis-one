@@ -89,6 +89,7 @@ def gateway_server() -> Any:
     """Build the uvicorn server for the gateway app (settings-driven host/port)."""
     import uvicorn
 
+    os.environ.setdefault("JARVIS_PROFILE", "assistant")
     from jarvis_one.gateway.app import app
     from jarvis_one.platform.settings import load_settings
 

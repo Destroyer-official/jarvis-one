@@ -22,9 +22,7 @@ providers:
   default: local_gguf
   fallback:
     - local_gguf
-    - ollama
   cloud_enabled: false
-  ollama_host: http://localhost:11434
   model_config: configs/models.yaml
 
 memory:
@@ -49,7 +47,7 @@ gateway:
   host: 127.0.0.1
   port: 8000
   cors_origins: []
-  request_timeout: 120
+  request_timeout: 240
   # Optional bearer token for /api/* (prefer env JARVIS_GATEWAY_TOKEN; never
   # commit a real value here). Required when host is not loopback.
   # auth_token: ""
@@ -66,7 +64,7 @@ voice:
 
 vision:
   enabled: false
-  model: yolov8n
+  model: yolo26n
   device: cpu             # cpu | cuda | auto
   camera_index: 0
   confidence_threshold: 0.25
@@ -98,39 +96,55 @@ security_burp:
 
 model_backends:
   enabled: false           # enable to expose models.generate
-  default: ollama
-  ollama:
-    host: http://localhost:11434
-    model: qwen2.5:3b
-    timeout: 120
+  default: gguf-fast
+  smart_routing: true      # route by task category/complexity across small local models
+  max_loaded_ggufs: auto   # keep 2 small GGUFs resident across shared GPU when >=4 GiB RAM free, else 1
+  n_gpu_layers: -1         # offload all GGUF layers to GPU when Vulkan/CUDA/Metal is available
+  fallbacks:
+    - gguf-fast
+    - gguf-lfm
+    - gguf-local
+    - gguf-brain
+    - gguf-coder
+    - gguf-thinker
   legacy:
-    # Offline-only: point path at a local Hugging Face model directory.
-    - name: dialogpt
-      model: microsoft/DialoGPT-small
-      path: models/legacy/dialogpt
-      device: -1
-    - name: phi-1_5
-      model: microsoft/phi-1_5
-      path: models/legacy/phi-1_5
-      device: -1
-    # Local GGUF via llama-cpp-python (requirements/models.txt; needs a C
-    # toolchain to build). Reports available:false with the exact reason
-    # when the runtime or file is missing — never downloads.
-    # Default local GGUF: Qwen3-1.7B (Unsloth Q4_K_M; official Qwen repo ships
-    # Q8_0 only). Promoted from the former opt-in gguf-qwen3 entry after the
-    # 2026-12-15 A/B (artifacts/qwen3-swap-decision.md): gguf suite 4/4 (tie
-    # with qwen2.5) and plain prompts 3/3 clean vs 2/3 with the fixed backend.
+    # Consolidated 4-LLM Dec 2026 Roster (5.76 GB total on disk; 6 logical slots share 4 GGUFs cleanly):
+    # Ultra-fast edge triage & summaries (MiniCPM5-1B Q4_K_M, ~656 MB):
+    - name: gguf-fast
+      kind: gguf
+      model: MiniCPM5-1B-Q4_K_M.gguf
+      path: models/jarvis/fast/MiniCPM5-1B-Q4_K_M.gguf
+      n_ctx: 4096
+    # Fast LiquidAI hybrid conversational & JSON tool specialist (LFM3-1.7B-QAD-Q4_0, ~1.00 GB):
+    - name: gguf-lfm
+      kind: gguf
+      model: LFM3-1.7B-QAD-Q4_0.gguf
+      path: models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf
+      n_ctx: 4096
+    # Everyday smart conversation & general knowledge (shares Qwen3.5-4B Q4_K_M in non-thinking mode):
     - name: gguf-local
       kind: gguf
-      model: qwen3-1.7b-q4_k_m.gguf
-      path: models/jarvis/research/qwen3-1.7b-q4_k_m.gguf
-      n_ctx: 8192
-    # Former default, kept selectable: Qwen2.5-1.5B-Instruct Q4_K_M.
-    - name: gguf-qwen25
-      kind: gguf
-      model: qwen2.5-1.5b-instruct-q4_k_m.gguf
-      path: models/jarvis/research/qwen2.5-1.5b-instruct-q4_k_m.gguf
+      model: Qwen3.5-4B-Q4_K_M.gguf
+      path: models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
       n_ctx: 4096
+    # Master agentic planner, tool-caller & high-knowledge brain (Qwen3.5-4B Q4_K_M, ~2.61 GB):
+    - name: gguf-brain
+      kind: gguf
+      model: Qwen3.5-4B-Q4_K_M.gguf
+      path: models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
+      n_ctx: 4096
+    # Coding & logic specialist (MiniCPM5-2B Q4_K_M, ~1.49 GB, 70.8% MMLU-Pro, 21.9% low hallucination):
+    - name: gguf-coder
+      kind: gguf
+      model: MiniCPM5-2B-Q4_K_M.gguf
+      path: models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
+      n_ctx: 8192
+    # Mathematical & deep reasoning verifier (shares MiniCPM5-2B Q4_K_M):
+    - name: gguf-thinker
+      kind: gguf
+      model: MiniCPM5-2B-Q4_K_M.gguf
+      path: models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
+      n_ctx: 8192
 
 automation_desktop:
   enabled: false
@@ -158,6 +172,7 @@ whatsapp:
   bridge_token: ""          # optional; must match JARVIS_WHATSAPP_BRIDGE_TOKEN
   allow_groups: false       # groups never honour approvals
   persist_chat: false       # WhatsApp chat is not written to long-term memory
+  auto_agent: true          # plain 1:1 messages plan tools/worklists when action is requested
   require_approval: true
   rate_limit_per_minute: 10
   pending_ttl_seconds: 180

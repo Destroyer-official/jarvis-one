@@ -220,3 +220,22 @@ def test_whatsapp_inbound_503_when_registry_missing(client, monkeypatch):
     )
     assert response.status_code == 503
     assert response.json()["detail"] == "WhatsApp bridge plugin not available"
+
+
+def test_whatsapp_status_and_chats_routes(client, monkeypatch):
+    monkeypatch.setenv("JARVIS_GATEWAY_TOKEN", TOKEN)
+    monkeypatch.delenv("JARVIS__GATEWAY__AUTH_TOKEN", raising=False)
+
+    unauth = client.get("/api/whatsapp/status")
+    assert unauth.status_code == 401
+
+    reg = gw_state.get_plugin_registry()
+    assert reg is not None
+    status_res = client.get("/api/whatsapp/status", headers=_auth())
+    assert status_res.status_code == 200
+    assert "enabled" in status_res.json()
+
+    chats_res = client.get("/api/whatsapp/chats?limit=5", headers=_auth())
+    assert chats_res.status_code == 200
+    body = chats_res.json()
+    assert "items" in body and isinstance(body["items"], list)

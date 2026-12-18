@@ -184,3 +184,56 @@ def test_assistant_db_schema():
     conn.close()
     assert "conversations" in tables
     assert "user_preferences" in tables
+
+
+def test_cross_session_recall_and_graph_persistence(tmp_path):
+    from jarvis_one.memory.knowledge_graph import Entity, Relationship
+
+    mem_dir = tmp_path / "mem"
+    api1 = MemoryAPI({"memory": {"persist_directory": str(mem_dir)}})
+    assert api1.knowledge_graph is api1.graph
+
+    api1.remember(
+        "session_a",
+        "my name is Ada and project phoenix uses port 9091",
+        "Noted, Ada — project phoenix is on port 9091.",
+        importance=0.9,
+    )
+    assert api1.knowledge_graph is not None
+    api1.knowledge_graph.add_entity(Entity(entity_type="project", name="Phoenix"))
+    api1.knowledge_graph.add_entity(Entity(entity_type="port", name="Port9091"))
+    assert api1.knowledge_graph.add_relationship(
+        Relationship(source="Phoenix", target="Port9091", relationship_type="runs_on")
+    )
+
+    # Default recall remains strictly session-isolated for episodic turns
+    isolated = api1.recall("session_b", "9091", top_k=5, tier="episodic")
+    assert isolated == []
+
+    # Re-open a fresh MemoryAPI instance (simulates process/gateway restart)
+    api2 = MemoryAPI({"memory": {"persist_directory": str(mem_dir)}})
+    cross = api2.recall("session_b", "phoenix port 9091", top_k=5, tier="all", cross_session=True)
+    joined = " ".join(item.content.lower() for item in cross)
+    assert "9091" in joined
+    assert "ada" in joined
+    related = api2.knowledge_graph.get_related_entities("Phoenix")
+    assert any(e.name == "Port9091" for e in related)
+
+
+def test_clear_session_preserves_other_sessions_and_semantic_facts(tmp_path):
+    mem_dir = tmp_path / "mem_clear"
+    api = MemoryAPI({"memory": {"persist_directory": str(mem_dir)}})
+    api.remember(
+        "wa_s1",
+        "hello",
+        "hi there",
+        facts=[{"category": "personal", "key": "owner_city", "value": "Kolkata"}],
+    )
+    api.remember("web_s2", "other secret", "kept safe")
+
+    cleared = api.clear_session(session_id="wa_s1")
+    assert cleared["ok"] is True
+    assert cleared["deleted_sqlite"] >= 1
+    assert api.recent_turns("wa_s1") == []
+    assert len(api.recent_turns("web_s2")) == 1
+    assert any(f.get("value") == "Kolkata" for f in api.semantic.get_facts())

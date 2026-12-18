@@ -585,6 +585,23 @@ def running_windows(
     }
 
 
+def _folder_targets(folder: str, home_path: Path) -> list[Path]:
+    """Return valid existing folder paths for a user folder (handles Windows OneDrive Desktop/Documents)."""
+    rel = USER_FOLDERS[folder]
+    candidates = [(home_path / rel).resolve()]
+    if folder in {"desktop", "documents", "pictures"}:
+        onedrive = (home_path / "OneDrive" / rel).resolve()
+        if onedrive not in candidates:
+            candidates.append(onedrive)
+    out: list[Path] = []
+    for cand in candidates:
+        if not (cand == home_path or home_path in cand.parents):
+            continue
+        if cand.is_dir():
+            out.append(cand)
+    return out
+
+
 def list_user_files(
     folder: str = "home",
     query: str = "",
@@ -599,39 +616,51 @@ def list_user_files(
             "files": [],
         }
     home_path = (home or Path.home()).resolve()
-    target = (home_path / USER_FOLDERS[folder]).resolve()
-    if not (target == home_path or home_path in target.parents):
+    primary = (home_path / USER_FOLDERS[folder]).resolve()
+    if not (primary == home_path or home_path in primary.parents):
         return {"available": False, "reason": "folder escapes the user home directory", "files": []}
-    if not target.is_dir():
-        return {"available": False, "reason": f"folder does not exist: {target}", "folder": folder, "files": []}
+    targets = _folder_targets(folder, home_path)
+    if not targets:
+        return {"available": False, "reason": f"folder does not exist: {primary}", "folder": folder, "files": []}
+    import fnmatch as _fnmatch
+
     limit = max(1, min(int(limit or 50), 200))
-    needle = (query or "").lower()
+    needle = (query or "").strip().lower()
+    use_glob = any(ch in needle for ch in ("*", "?"))
     rows: list[dict[str, Any]] = []
-    try:
-        entries = list(target.iterdir())
-    except OSError as exc:
-        return {"available": False, "reason": str(exc), "folder": folder, "files": []}
-    for entry in entries:
-        if needle and needle not in entry.name.lower():
-            continue
+    seen_paths: set[str] = set()
+    for target in targets:
         try:
-            stat = entry.stat()
-            rows.append(
-                {
-                    "name": entry.name,
-                    "path": str(entry),
-                    "is_dir": entry.is_dir(),
-                    "size": stat.st_size if entry.is_file() else None,
-                    "modified": _iso(stat.st_mtime),
-                    "_mtime": stat.st_mtime,
-                }
-            )
+            entries = list(target.iterdir())
         except OSError:
             continue
+        for entry in entries:
+            key = str(entry.resolve())
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            if needle:
+                name_low = entry.name.lower()
+                if not (_fnmatch.fnmatch(name_low, needle) if use_glob else (needle in name_low)):
+                    continue
+            try:
+                stat = entry.stat()
+                rows.append(
+                    {
+                        "name": entry.name,
+                        "path": str(entry),
+                        "is_dir": entry.is_dir(),
+                        "size": stat.st_size if entry.is_file() else None,
+                        "modified": _iso(stat.st_mtime),
+                        "_mtime": stat.st_mtime,
+                    }
+                )
+            except OSError:
+                continue
     rows.sort(key=lambda r: r["_mtime"], reverse=True)
     for row in rows:
         row.pop("_mtime", None)
-    return {"available": True, "folder": folder, "path": str(target), "files": rows[:limit]}
+    return {"available": True, "folder": folder, "path": str(targets[0]), "files": rows[:limit]}
 
 
 # ── clipboard & notifications ───────────────────────────────────────────────
@@ -1558,6 +1587,109 @@ def trash_path(
     return {"available": True, "ok": True, "trashed": str(target), "still_exists": target.exists()}
 
 
+def _resolve_readable_file(value: str, home: Path | None = None) -> Optional[Path]:
+    """Resolve an existing file confined to repo or user home (checking Desktop / OneDrive Desktop)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    direct = _resolve_within(raw, home)
+    if direct is not None and direct.is_file():
+        return direct
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        home_path = (home or Path.home()).resolve()
+        for base in (home_path, home_path / "OneDrive", home_path / "Desktop", home_path / "OneDrive" / "Desktop"):
+            cand = (base / p).resolve()
+            if (cand == home_path or home_path in cand.parents) and cand.is_file():
+                return cand
+    return None
+
+
+def _is_sensitive_path(path: Path) -> bool:
+    name = path.name.lower()
+    parts = {part.lower() for part in path.parts}
+    if ".git" in parts or ".ssh" in parts or ("whatsapp" in parts and "auth" in parts):
+        return True
+    if name in {".env", ".env.local", "id_rsa", "id_ed25519"} or name.endswith((".pem", ".key", ".p12", ".pfx")):
+        return True
+    return False
+
+
+def read_text_file(path: str, *, max_bytes: int = 32768, home: Path | None = None) -> dict[str, Any]:
+    """Read bounded UTF-8/text content from a confined file inside repo or home."""
+    resolved = _resolve_readable_file(path, home)
+    if resolved is None:
+        return {"available": False, "ok": False, "reason": f"file not found or outside allowed roots: {path}"}
+    if _is_sensitive_path(resolved):
+        return {"available": False, "ok": False, "reason": f"refusing to read sensitive path: {resolved.name}"}
+    limit = max(256, min(int(max_bytes or 32768), 262144))
+    try:
+        raw = resolved.read_bytes()
+    except OSError as exc:
+        return {"available": False, "ok": False, "reason": str(exc), "path": str(resolved)}
+    truncated = len(raw) > limit
+    text = raw[:limit].decode("utf-8", errors="replace")
+    return {
+        "available": True,
+        "ok": True,
+        "path": str(resolved),
+        "name": resolved.name,
+        "size": len(raw),
+        "truncated": truncated,
+        "content": text,
+    }
+
+
+def write_text_file(
+    path: str,
+    content: str,
+    *,
+    append: bool = False,
+    overwrite: bool = True,
+    encoding: str = "utf-8",
+    create_dirs: bool = True,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """Write or append bounded UTF-8 text to a confined file inside repo or user home."""
+    raw_path = str(path or "").strip()
+    target = _resolve_within(raw_path, home)
+    if target is None:
+        return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}
+    if target in _roots(home):
+        return {"available": False, "ok": False, "reason": "refusing to write directly to repo root or home directory"}
+    if _is_sensitive_path(target):
+        return {"available": False, "ok": False, "reason": f"refusing to write sensitive path: {target.name}"}
+    if target.is_symlink():
+        return {"available": False, "ok": False, "reason": "refusing to write through a symbolic link"}
+    if target.exists() and target.is_dir():
+        return {"available": False, "ok": False, "reason": f"path is a directory: {target}"}
+    if target.exists() and not append and not overwrite:
+        return {"available": False, "ok": False, "reason": f"destination exists: {target} (set overwrite=true or append=true)"}
+    text = str(content if content is not None else "")
+    if len(text) > 2_097_152:
+        return {"available": False, "ok": False, "reason": "content exceeds 2 MiB text write limit"}
+    try:
+        if create_dirs:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        elif not target.parent.is_dir():
+            return {"available": False, "ok": False, "reason": f"parent directory does not exist: {target.parent}"}
+        if append and target.exists():
+            existing = target.read_text(encoding=encoding, errors="replace")
+            target.write_text(existing + text, encoding=encoding)
+        else:
+            target.write_text(text, encoding=encoding)
+    except (OSError, LookupError) as exc:
+        return {"available": False, "ok": False, "reason": str(exc), "path": str(target)}
+    return {
+        "available": True,
+        "ok": True,
+        "appended": bool(append),
+        "bytes_written": len(text.encode(encoding, errors="replace")),
+        "file": _path_info(target),
+        "path": str(target),
+    }
+
+
 def search_files(
     folder: str = "home",
     query: str = "",
@@ -1567,20 +1699,32 @@ def search_files(
     max_depth: int = 4,
     max_dirs: int = 2000,
 ) -> dict[str, Any]:
-    folder = (folder or "home").lower()
-    if folder not in USER_FOLDERS:
-        return {"available": False, "reason": f"unknown folder {folder!r}; choices: {', '.join(sorted(USER_FOLDERS))}", "files": []}
+    import fnmatch as _fnmatch
+
+    raw_folder = str(folder or "home").strip()
+    folder_key = raw_folder.lower()
     home_path = (home or Path.home()).resolve()
-    base = (home_path / USER_FOLDERS[folder]).resolve()
-    if not (base == home_path or home_path in base.parents):
-        return {"available": False, "reason": "folder escapes the user home directory", "files": []}
-    if not base.is_dir():
-        return {"available": False, "reason": f"folder does not exist: {base}", "folder": folder, "files": []}
+    if folder_key in USER_FOLDERS:
+        primary = (home_path / USER_FOLDERS[folder_key]).resolve()
+        if not (primary == home_path or home_path in primary.parents):
+            return {"available": False, "reason": "folder escapes the user home directory", "files": []}
+        targets = _folder_targets(folder_key, home_path)
+    else:
+        custom = _resolve_within(raw_folder, home_path)
+        if custom is None or not custom.is_dir():
+            return {"available": False, "reason": f"unknown folder {raw_folder!r}; choices: {', '.join(sorted(USER_FOLDERS))} or valid repo/home dir", "files": []}
+        primary = custom
+        targets = [custom]
+    if not targets:
+        return {"available": False, "reason": f"folder does not exist: {primary}", "folder": raw_folder, "files": []}
+    base = targets[0]
     limit = max(1, min(int(limit or 50), 200))
-    needle = (query or "").lower()
+    needle = (query or "").strip().lower()
+    use_glob = any(ch in needle for ch in ("*", "?"))
     rows: list[dict[str, Any]] = []
     visited = 0
-    stack: list[tuple[Path, int]] = [(base, 0)]
+    seen_paths: set[str] = set()
+    stack: list[tuple[Path, int]] = [(t, 0) for t in reversed(targets)]
     while stack and visited < max_dirs and len(rows) < limit * 4:
         current, depth = stack.pop()
         visited += 1
@@ -1589,13 +1733,19 @@ def search_files(
         except OSError:
             continue
         for entry in entries:
+            key = str(entry.resolve())
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
             if depth > max_depth:
                 continue
             is_dir = entry.is_dir()
             if is_dir and entry.name not in _SKIP_DIRS:
                 stack.append((entry, depth + 1))
-            if needle and needle not in entry.name.lower():
-                continue
+            if needle:
+                name_low = entry.name.lower()
+                if not (_fnmatch.fnmatch(name_low, needle) if use_glob else (needle in name_low)):
+                    continue
             try:
                 stat = entry.stat()
                 rows.append(
@@ -1622,15 +1772,21 @@ def search_files(
     }
 
 
-def archive_create(src: str, dst: str, *, home: Path | None = None, max_files: int = 10_000) -> dict[str, Any]:
+def archive_create(src: Any, dst: str, *, home: Path | None = None, max_files: int = 10_000) -> dict[str, Any]:
     import zipfile
 
-    source = _resolve_within(src, home)
+    raw_sources = list(src) if isinstance(src, (list, tuple)) else [src]
+    sources: list[Path] = []
+    for item in raw_sources:
+        resolved = _resolve_within(str(item), home)
+        if resolved is None:
+            return {"available": False, "ok": False, "reason": "source and destination must be inside the repo or user home"}
+        if not resolved.exists():
+            return {"available": False, "ok": False, "reason": f"source does not exist: {resolved}"}
+        sources.append(resolved)
     target = _resolve_within(dst, home)
-    if source is None or target is None:
+    if not sources or target is None:
         return {"available": False, "ok": False, "reason": "source and destination must be inside the repo or user home"}
-    if not source.exists():
-        return {"available": False, "ok": False, "reason": f"source does not exist: {source}"}
     if target.suffix.lower() != ".zip":
         target = target.with_suffix(target.suffix + ".zip")
     if target.exists():
@@ -1639,16 +1795,21 @@ def archive_create(src: str, dst: str, *, home: Path | None = None, max_files: i
         target.parent.mkdir(parents=True, exist_ok=True)
         count = 0
         with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as handle:
-            if source.is_file():
-                handle.write(source, arcname=source.name)
-                count = 1
-            else:
-                for path in sorted(source.rglob("*")):
-                    if path.is_file():
-                        handle.write(path, arcname=str(path.relative_to(source)))
-                        count += 1
-                        if count >= max_files:
-                            break
+            for source in sources:
+                if source.is_file():
+                    handle.write(source, arcname=source.name)
+                    count += 1
+                    if count >= max_files:
+                        break
+                else:
+                    for path in sorted(source.rglob("*")):
+                        if path.is_file():
+                            handle.write(path, arcname=str(path.relative_to(source)))
+                            count += 1
+                            if count >= max_files:
+                                break
+                    if count >= max_files:
+                        break
     except (OSError, RuntimeError) as exc:
         return {"available": False, "ok": False, "reason": str(exc)}
     return {"available": True, "ok": True, "archive": _path_info(target), "entries": count}

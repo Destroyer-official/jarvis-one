@@ -58,7 +58,7 @@ class YOLOVisionPlugin(VisionProvider):
         cfg = (context.settings.get("vision", {}) if context.settings else {}) or {}
         self.config = VisionConfig(
             enabled=bool(cfg.get("enabled", False)),
-            model=str(cfg.get("model", "yolov8n")),
+            model=str(cfg.get("model", "yolo26n")),
             device=str(cfg.get("device", "cpu")),
             camera_index=int(cfg.get("camera_index", 0)),
             confidence_threshold=float(

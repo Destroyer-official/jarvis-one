@@ -185,3 +185,59 @@ def test_scan_bans_subprocess_creation_and_getattr():
     assert shell["ok"] is False
     dyn = forge.scan_code_safety("x = getattr(__import__('os'), 'sy' + 'stem')\n")
     assert dyn["ok"] is False
+
+
+def test_builtin_plugins_protected_and_upgrade_with_rollback(tmp_path):
+    assert forge.validate_plugin_name("document_paddleocr")[0] is False
+    assert forge.validate_plugin_name("memory_rerank")[0] is False
+    assert forge.validate_plugin_name("whatsapp_bridge")[0] is False
+
+    plugins_dir = tmp_path / "plugins"
+    tests_dir = tmp_path / "tests"
+    forge.scaffold_plugin("up_probe", "Initial", "probe", plugins_dir=plugins_dir, tests_dir=tests_dir)
+
+    v2_code = (
+        "from typing import Any\n"
+        "from jarvis_one.platform.plugin import JarvisPlugin, PluginContext, ToolSpec\n"
+        "class UpProbePlugin(JarvisPlugin):\n"
+        "    name = 'up_probe'\n"
+        "    version = '0.2.0'\n"
+        "    async def setup(self, context: PluginContext) -> None:\n"
+        "        self.enabled = True\n"
+        "    def tools(self):\n"
+        "        return [\n"
+        "            ToolSpec('up_probe.ping', 'ping', self._ping, safety='safe'),\n"
+        "            ToolSpec('up_probe.extra', 'extra tool', self._extra, safety='safe'),\n"
+        "        ]\n"
+        "    async def _ping(self, message: str = 'ok') -> dict[str, Any]:\n"
+        "        return {'pong': True, 'echo': message}\n"
+        "    async def _extra(self) -> dict[str, Any]:\n"
+        "        return {'upgraded': True}\n"
+    )
+    ok_res = forge.upgrade_plugin("up_probe", plugins_dir=plugins_dir, tests_dir=tests_dir, code=v2_code)
+    assert ok_res["ok"] is True
+    assert ok_res["rolled_back"] is False
+    tool_names = {t["name"] for t in ok_res["validation"]["tools"]}
+    assert tool_names == {"up_probe.ping", "up_probe.extra"}
+
+    broken_code = (
+        "from jarvis_one.platform.plugin import JarvisPlugin, ToolSpec\n"
+        "class UpProbePlugin(JarvisPlugin):\n"
+        "    name = 'up_probe'\n"
+        "    def tools(self):\n"
+        "        return [ToolSpec('wrong_prefix.bad', 'bad', self._bad)]\n"
+        "    async def _bad(self):\n"
+        "        return {}\n"
+    )
+    bad_res = forge.upgrade_plugin("up_probe", plugins_dir=plugins_dir, tests_dir=tests_dir, code=broken_code)
+    assert bad_res["ok"] is False
+    assert bad_res["rolled_back"] is True
+    assert "up_probe.extra" in (plugins_dir / "up_probe" / "plugin.py").read_text(encoding="utf-8")
+
+    unsafe_res = forge.upgrade_plugin("up_probe", plugins_dir=plugins_dir, code="import os\n")
+    assert unsafe_res["ok"] is False
+    assert unsafe_res["findings"]
+    assert "up_probe.extra" in (plugins_dir / "up_probe" / "plugin.py").read_text(encoding="utf-8")
+
+    builtin_res = forge.upgrade_plugin("system_os", plugins_dir=plugins_dir, code=v2_code)
+    assert builtin_res["ok"] is False

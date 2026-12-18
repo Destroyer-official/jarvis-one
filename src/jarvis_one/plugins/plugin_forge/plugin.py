@@ -155,15 +155,75 @@ class PluginForgePlugin(JarvisPlugin):
         self._ctx = None
 
     def tools(self) -> list[ToolSpec]:
+        name_schema = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Valid snake_case plugin name (3-40 chars)"},
+                "approved": {"type": "boolean"},
+            },
+            "required": ["name"],
+        }
         return [
             ToolSpec("forge.audit", "Audit plugin dirs vs config vs tests (self-diagnostics).", self._tool_audit, safety="safe", category="forge"),
-            ToolSpec("forge.create", "Scaffold/draft a new plugin (template|custom|llm), validate, register disabled.", self._tool_create, safety="dangerous", category="forge"),
-            ToolSpec("forge.validate", "Validate an existing plugin package in a subprocess.", self._tool_validate, safety="dangerous", category="forge"),
-            ToolSpec("forge.enable", "Set enabled: true for a plugin in configs/plugins.yaml.", self._tool_enable, safety="dangerous", category="forge"),
-            ToolSpec("forge.disable", "Set enabled: false for a plugin in configs/plugins.yaml.", self._tool_disable, safety="dangerous", category="forge"),
-            ToolSpec("forge.remove", "Remove a self-created plugin package, its test and config entry.", self._tool_remove, safety="dangerous", category="forge"),
+            ToolSpec(
+                "forge.create",
+                "Scaffold/draft a new plugin/tool (mode: template|custom|llm), validate in subprocess, register disabled.",
+                self._tool_create,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Valid snake_case package name e.g. unit_converter"},
+                        "description": {"type": "string", "description": "What tools and behavior to generate"},
+                        "category": {"type": "string"},
+                        "safety": {"type": "string", "enum": ["safe", "caution", "dangerous"]},
+                        "mode": {"type": "string", "enum": ["template", "custom", "llm"]},
+                        "code": {"type": "string"},
+                    },
+                    "required": ["name", "description"],
+                },
+                safety="dangerous",
+                category="forge",
+            ),
+            ToolSpec(
+                "forge.upgrade",
+                "Safely upgrade a self-created plugin's code (mode: custom|llm) with AST check + subprocess validation + rollback on failure.",
+                self._tool_upgrade,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Self-created snake_case plugin name"},
+                        "description": {"type": "string", "description": "What to improve, fix, or add"},
+                        "mode": {"type": "string", "enum": ["custom", "llm"]},
+                        "code": {"type": "string"},
+                        "update_test": {"type": "boolean"},
+                        "approved": {"type": "boolean"},
+                    },
+                    "required": ["name"],
+                },
+                safety="dangerous",
+                category="forge",
+            ),
+            ToolSpec("forge.validate", "Validate an existing plugin package in a subprocess.", self._tool_validate, parameters=name_schema, safety="dangerous", category="forge"),
+            ToolSpec("forge.enable", "Set enabled: true for a plugin in configs/plugins.yaml.", self._tool_enable, parameters=name_schema, safety="dangerous", category="forge"),
+            ToolSpec("forge.disable", "Set enabled: false for a plugin in configs/plugins.yaml.", self._tool_disable, parameters=name_schema, safety="dangerous", category="forge"),
+            ToolSpec(
+                "forge.remove",
+                "Remove a self-created plugin package, its test and config entry.",
+                self._tool_remove,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "confirm": {"type": "string", "description": "Must match name"},
+                        "approved": {"type": "boolean"},
+                    },
+                    "required": ["name", "confirm"],
+                },
+                safety="dangerous",
+                category="forge",
+            ),
             ToolSpec("forge.sync_config", "Add missing disabled config entries for discovered plugins.", self._tool_sync_config, safety="caution", category="forge"),
-            ToolSpec("forge.create_tests", "Generate + run a smoke test for an existing plugin (rolled back on failure).", self._tool_create_tests, safety="caution", category="forge"),
+            ToolSpec("forge.create_tests", "Generate + run a smoke test for an existing plugin (rolled back on failure).", self._tool_create_tests, parameters=name_schema, safety="caution", category="forge"),
         ]
 
     # ── helpers ─────────────────────────────────────────────────────────
@@ -214,6 +274,15 @@ class PluginForgePlugin(JarvisPlugin):
             config_path=self.config_path,
             tests_dir=self.tests_dir,
         )
+        active_settings = getattr(self._ctx, "settings", None) if self._ctx else None
+        if isinstance(active_settings, dict):
+            for entry in result.get("plugins") or []:
+                pname = entry.get("name")
+                section = active_settings.get(pname) if pname else None
+                if isinstance(section, dict) and "enabled" in section:
+                    entry["profile_enabled"] = bool(section.get("enabled"))
+                else:
+                    entry["profile_enabled"] = bool(entry.get("config_enabled"))
         return {"enabled": self.enabled, **result}
 
     async def _tool_create(
@@ -229,6 +298,8 @@ class PluginForgePlugin(JarvisPlugin):
     ) -> dict[str, Any]:
         action = "create"
         mode = (mode or "template").lower()
+        if code and mode == "template":
+            mode = "custom"
         params = {"name": name, "mode": mode, "dry_run": bool(dry_run), "code_chars": len(code or "")}
         blocked = self._guard(action, approved)
         if blocked is not None:
@@ -327,7 +398,11 @@ class PluginForgePlugin(JarvisPlugin):
         for attempt in range(1, self.llm_attempts + 1):
             try:
                 text = await asyncio.to_thread(
-                    router.chat_silent, messages, max_tokens=self.llm_max_tokens
+                    router.chat_silent,
+                    messages,
+                    max_tokens=self.llm_max_tokens,
+                    smart=True,
+                    task_hint="coding",
                 )
             except Exception as exc:  # noqa: BLE001
                 reason = f"model generation failed: {exc}"
@@ -404,6 +479,159 @@ class PluginForgePlugin(JarvisPlugin):
             "errors": last_errors,
             "rolled_back": True,
             "reason": "LLM draft did not pass scan+validation; nothing was registered",
+        }
+
+    async def _tool_upgrade(
+        self,
+        name: str = "",
+        description: str = "",
+        mode: str = "",
+        code: Optional[str] = None,
+        update_test: bool = False,
+        approved: bool = False,
+    ) -> dict[str, Any]:
+        action = "upgrade"
+        chosen_mode = str(mode or ("custom" if code is not None else "llm")).lower()
+        params = {
+            "name": name,
+            "description": str(description or "")[:120],
+            "mode": chosen_mode,
+            "update_test": bool(update_test),
+        }
+        blocked = self._guard(action, approved)
+        if blocked is not None:
+            return self._block(action, blocked, params)
+
+        ok_name, reason = forge_ops.validate_plugin_name(name)
+        if not ok_name:
+            return self._block(action, {"allowed": False, "decision": "invalid_name", "reason": reason}, params)
+
+        plugin_py = self.plugins_dir / name / "plugin.py"
+        if not plugin_py.is_file():
+            self._audit(action=action, decision="not_found", params=params, outcome="error", detail=f"{name} missing")
+            return {"allowed": True, "ok": False, "name": name, "reason": f"plugin {name!r} does not exist"}
+        existing_code = plugin_py.read_text(encoding="utf-8")
+
+        if chosen_mode not in {"custom", "llm"}:
+            return self._block(
+                action,
+                {"allowed": False, "decision": "invalid_mode", "reason": "mode must be custom or llm"},
+                params,
+            )
+
+        if chosen_mode == "custom":
+            if not code or not str(code).strip():
+                return self._block(
+                    action,
+                    {"allowed": False, "decision": "missing_code", "reason": "custom upgrade requires code"},
+                    params,
+                )
+            scan = forge_ops.scan_code_safety(code)
+            if not scan["ok"]:
+                return self._block(
+                    action,
+                    {
+                        "allowed": False,
+                        "decision": "unsafe_code",
+                        "reason": "generated code failed the safety scan",
+                        "findings": scan["findings"],
+                    },
+                    params,
+                )
+            upgraded = await asyncio.to_thread(
+                forge_ops.upgrade_plugin,
+                name,
+                plugins_dir=self.plugins_dir,
+                tests_dir=self.tests_dir,
+                code=code,
+                description=str(description or ""),
+                update_test=bool(update_test),
+            )
+            if not upgraded.get("ok"):
+                self._audit(
+                    action=action,
+                    decision="validation_failed",
+                    params=params,
+                    outcome="error",
+                    detail=str(upgraded.get("reason") or "")[:300],
+                )
+                return {"allowed": True, "mode": "custom", **upgraded}
+            self._audit(action=action, decision="allowed", params=params, outcome="ok")
+            await self._publish("forge.upgraded", {"name": name, "mode": "custom"})
+            return {"allowed": True, "mode": "custom", **upgraded}
+
+        router = getattr(self._ctx, "models", None) if self._ctx else None
+        if router is None:
+            self._audit(action=action, decision="unavailable", params=params, outcome="error", detail="no model router")
+            return {"allowed": True, "ok": False, "available": False, "name": name, "mode": "llm", "reason": "no model router attached"}
+
+        class_name = "".join(part.capitalize() for part in name.split("_")) + "Plugin"
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are upgrading an existing JARVIS ONE plugin's plugin.py. Return ONLY one ```python code block "
+                    f"defining class {class_name}(JarvisPlugin) with name = {name!r} and setup(context). "
+                    f"Every tool name MUST start with '{name}.'. Preserve working existing tools unless explicitly replaced. "
+                    "Import ONLY from jarvis_one.platform.plugin, logging, typing, dataclasses, json, re, math, datetime, collections, pathlib, asyncio, enum, time. "
+                    "NEVER import os, sys, subprocess, socket, urllib, requests, jarvis_one.platform.system_ops, or call eval/exec/open/getattr."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"Upgrade plugin {name!r}.\n"
+                    f"Requested changes: {description or 'improve diagnostics and keep existing tools'}\n\n"
+                    f"Current plugin.py:\n```python\n{existing_code[:3500]}\n```"
+                ),
+            },
+        ]
+        last_errors: list[str] = []
+        for attempt in range(1, self.llm_attempts + 1):
+            try:
+                text = await asyncio.to_thread(
+                    router.chat_silent,
+                    messages,
+                    max_tokens=self.llm_max_tokens,
+                    smart=True,
+                    task_hint="coding",
+                )
+            except Exception as exc:  # noqa: BLE001
+                reason = f"model generation failed: {exc}"
+                self._audit(action=action, decision="error", params=params, outcome="error", detail=reason[:300])
+                return {"allowed": True, "ok": False, "available": False, "name": name, "mode": "llm", "attempt": attempt, "reason": reason}
+            candidate_code = forge_ops.extract_python_code(str(text or ""))
+            if not candidate_code:
+                last_errors = ["model reply contained no python code block"]
+                messages.append({"role": "assistant", "content": str(text)[:2000]})
+                messages.append({"role": "user", "content": "Return ONLY the complete upgraded plugin.py in one ```python code block."})
+                continue
+            upgraded = await asyncio.to_thread(
+                forge_ops.upgrade_plugin,
+                name,
+                plugins_dir=self.plugins_dir,
+                tests_dir=self.tests_dir,
+                code=candidate_code,
+                description=str(description or ""),
+                update_test=bool(update_test),
+            )
+            if upgraded.get("ok"):
+                self._audit(action=action, decision="allowed", params={**params, "attempt": attempt}, outcome="ok")
+                await self._publish("forge.upgraded", {"name": name, "mode": "llm", "attempt": attempt})
+                return {"allowed": True, "mode": "llm", "attempt": attempt, **upgraded}
+            last_errors = list(upgraded.get("findings") or upgraded.get("errors") or [str(upgraded.get("reason"))])
+            messages.append({"role": "assistant", "content": candidate_code[:2000]})
+            messages.append({"role": "user", "content": f"Upgrade failed checks: {'; '.join(last_errors)}. Fix those errors and emit the full plugin.py."})
+        self._audit(action=action, decision="validation_failed", params=params, outcome="blocked", detail="; ".join(last_errors)[:300])
+        return {
+            "allowed": True,
+            "ok": False,
+            "name": name,
+            "mode": "llm",
+            "attempts": self.llm_attempts,
+            "errors": last_errors,
+            "rolled_back": True,
+            "reason": "; ".join(last_errors) or "llm upgrade failed validation",
         }
 
     async def _tool_validate(self, name: str = "", approved: bool = False) -> dict[str, Any]:

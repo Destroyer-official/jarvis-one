@@ -80,9 +80,12 @@ def test_tools_are_declared():
     assert {spec.name for spec in plugin.tools()} == {
         "research.deep_status",
         "research.deep_run",
+        "research.fetch_url",
     }
     run = next(spec for spec in plugin.tools() if spec.name == "research.deep_run")
     assert run.safety == "caution"
+    fetch = next(spec for spec in plugin.tools() if spec.name == "research.fetch_url")
+    assert fetch.safety == "caution"
 
 
 # ── gates ───────────────────────────────────────────────────────────────────
@@ -182,3 +185,48 @@ def test_status_reports_router_readiness():
     assert status["router_attached"] is True
     assert status["router_ready"] is True
     assert status["available_backends"] == ["fake"]
+
+
+def test_fetch_url_ssrf_and_html_extraction(monkeypatch):
+    import socket
+    from jarvis_one.plugins.research_deep import plugin as rd_mod
+
+    plugin = make_plugin()
+    # Approval gate
+    unapproved = asyncio.run(plugin._tool_fetch_url(url="https://example.com"))
+    assert unapproved["decision"] == "approval_required"
+
+    # Blocks local/private IPs & non-HTTP schemes
+    local_blocked = asyncio.run(plugin._tool_fetch_url(url="http://127.0.0.1:8080/v1/models", approved=True))
+    assert local_blocked["decision"] == "blocked_ssrf"
+
+    meta_blocked = asyncio.run(plugin._tool_fetch_url(url="http://169.254.169.254/latest/meta-data", approved=True))
+    assert meta_blocked["decision"] == "blocked_ssrf"
+
+    scheme_blocked = asyncio.run(plugin._tool_fetch_url(url="file:///etc/passwd", approved=True))
+    assert scheme_blocked["decision"] == "blocked_ssrf"
+
+    # Mock DNS + HTTP client for deterministic HTML extraction test
+    monkeypatch.setattr(
+        rd_mod.socket,
+        "getaddrinfo",
+        lambda host, port, type=None: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+
+    class _FakeResp:
+        status_code = 200
+        headers = {"content-type": "text/html; charset=utf-8"}
+        text = "<html><head><title>Example Doc</title><script>evil()</script></head><body><h1>Hello JARVIS</h1></body></html>"
+
+    class _FakeClient:
+        def __init__(self, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, url, headers=None): return _FakeResp()
+
+    monkeypatch.setattr(rd_mod.httpx, "AsyncClient", _FakeClient)
+    fetched = asyncio.run(plugin._tool_fetch_url(url="https://example.com/doc", approved=True))
+    assert fetched["ok"] is True
+    assert fetched["title"] == "Example Doc"
+    assert "Hello JARVIS" in fetched["text"]
+    assert "evil()" not in fetched["text"]
