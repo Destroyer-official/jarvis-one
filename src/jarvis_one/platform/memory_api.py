@@ -210,6 +210,10 @@ class MemoryAPI:
             logger.warning("Knowledge graph unavailable: %s", exc)
             self.graph = None
 
+        # Procedural & Reflexion stores (4th cognitive layer)
+        self.procedural_db = persist_dir / "procedural.sqlite"
+        self._init_procedural_db()
+
         # Fact extraction (LLM-backed, degrades to keyword heuristics)
         self.decision_engine = MemoryDecisionEngine(
             persist_dir=str(persist_dir / "facts")
@@ -359,6 +363,40 @@ class MemoryAPI:
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_conv_time ON conversations(timestamp)"
+        )
+        conn.commit()
+        conn.close()
+
+    def _init_procedural_db(self) -> None:
+        conn = sqlite3.connect(str(self.procedural_db))
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS procedures (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT UNIQUE NOT NULL,
+                trigger_goal TEXT NOT NULL,
+                playbook TEXT NOT NULL,
+                tool_chain TEXT DEFAULT '[]',
+                source_path TEXT DEFAULT '',
+                git_commit TEXT DEFAULT '',
+                session_id TEXT DEFAULT '__global__',
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS reflexions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL,
+                goal TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                error TEXT NOT NULL,
+                rule TEXT NOT NULL,
+                session_id TEXT DEFAULT '__global__',
+                created_at TEXT NOT NULL
+            )
+            """
         )
         conn.commit()
         conn.close()
@@ -649,16 +687,19 @@ class MemoryAPI:
                             else 0.5
                         )
                         same_sess_bonus = 0.05 if (r["session_id"] == session_id) else 0.0
-                        scored_rows.append((overlap + same_sess_bonus, -idx, r))
+                        row_meta = json.loads(r["metadata"] or "{}")
+                        row_score = overlap + same_sess_bonus
+                        if row_meta.get("status") == "failed":
+                            row_score = max(0.0, row_score - 0.35)
+                        scored_rows.append((row_score, -idx, r, row_meta))
                     if cross_session:
-                        scored_rows.sort(reverse=True)
+                        scored_rows.sort(key=lambda item: (item[0], item[1]), reverse=True)
                         scored_rows = scored_rows[:limit]
-                    for rel_score, _, r in scored_rows:
+                    for rel_score, _, r, row_meta in scored_rows:
                         mid = r["memory_id"] or str(r["id"])
                         if mid in seen_ids:
                             continue
                         seen_ids.add(mid)
-                        row_meta = json.loads(r["metadata"] or "{}")
                         row_sid = str(r["session_id"] or session_id)
                         if cross_session and "session_id" not in row_meta:
                             row_meta["session_id"] = row_sid
@@ -823,6 +864,56 @@ class MemoryAPI:
                         )
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Core recall skipped: %s", exc)
+
+            # Procedural & Reflexion rules
+            if tier in {"all", "procedural"}:
+                try:
+                    for proc in self.recall_procedures(
+                        query,
+                        top_k=limit,
+                        session_id=session_id,
+                        cross_session=cross_session,
+                    ):
+                        mid = f"proc:{proc['name']}"
+                        if mid in seen_ids:
+                            continue
+                        seen_ids.add(mid)
+                        results.append(
+                            MemoryItem(
+                                id=mid,
+                                tier="procedural",
+                                content=f"{proc['name']} ({proc['trigger_goal']}): {proc['playbook']}",
+                                summary=f"[playbook] {proc['name']}: {proc['playbook']}"[:120],
+                                timestamp=str(proc.get("updated_at") or self._now()),
+                                session_id=str(proc.get("session_id") or session_id),
+                                metadata={"tool_chain": proc.get("tool_chain", []), "git_commit": proc.get("git_commit", "")},
+                                relevance=float(proc.get("relevance", 0.75)),
+                            )
+                        )
+                    for ref in self.recall_reflexions(
+                        query,
+                        top_k=limit,
+                        session_id=session_id,
+                        cross_session=cross_session,
+                    ):
+                        mid = f"reflexion:{ref['id']}"
+                        if mid in seen_ids:
+                            continue
+                        seen_ids.add(mid)
+                        results.append(
+                            MemoryItem(
+                                id=mid,
+                                tier="procedural",
+                                content=f"[lesson:{ref['tool']}] {ref['rule']}",
+                                summary=f"[lesson] {ref['rule']}"[:120],
+                                timestamp=str(ref.get("created_at") or self._now()),
+                                session_id=str(ref.get("session_id") or session_id),
+                                metadata={"run_id": ref.get("run_id"), "tool": ref.get("tool")},
+                                relevance=float(ref.get("relevance", 0.72)),
+                            )
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Procedural recall skipped: %s", exc)
 
         # Sort by relevance desc, then timestamp desc (dense order)
         results.sort(key=lambda m: (m.relevance, m.timestamp), reverse=True)
@@ -1529,6 +1620,199 @@ class MemoryAPI:
         )
         return summary
 
+    @staticmethod
+    def _rank_procedural_rows(
+        rows: list[sqlite3.Row],
+        text_fn: Any,
+        query: str,
+        top_k: int,
+    ) -> list[dict[str, Any]]:
+        tokens = [t for t in re.findall(r"[a-z0-9_]+", (query or "").lower()) if len(t) >= 3][:8]
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for row in rows:
+            item = dict(row)
+            hay = text_fn(item).lower()
+            if not tokens:
+                scored.append((0.6, item))
+                continue
+            hits = sum(1 for tok in tokens if tok in hay)
+            if hits > 0:
+                rel = 0.55 + 0.4 * (hits / len(tokens))
+                item["relevance"] = round(rel, 4)
+                scored.append((rel, item))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [item for _, item in scored[: max(1, int(top_k or 3))]]
+
+    def record_procedure(
+        self,
+        name: str,
+        trigger_goal: str,
+        playbook: str,
+        *,
+        tool_chain: Sequence[str] = (),
+        source_path: str = "",
+        git_commit: str = "",
+        session_id: str = "__global__",
+    ) -> bool:
+        """Persist or update a verified reusable procedure/playbook in the 4th memory tier."""
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return False
+        now_iso = self._now()
+        with self._lock:
+            conn = sqlite3.connect(str(self.procedural_db))
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO procedures (name, trigger_goal, playbook, tool_chain, source_path, git_commit, session_id, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(name) DO UPDATE SET
+                        trigger_goal=excluded.trigger_goal,
+                        playbook=excluded.playbook,
+                        tool_chain=excluded.tool_chain,
+                        source_path=excluded.source_path,
+                        git_commit=excluded.git_commit,
+                        session_id=excluded.session_id,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        clean_name,
+                        str(trigger_goal or ""),
+                        str(playbook or ""),
+                        json.dumps(list(tool_chain or [])),
+                        str(source_path or ""),
+                        str(git_commit or ""),
+                        str(session_id or "__global__"),
+                        now_iso,
+                    ),
+                )
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
+    def recall_procedures(
+        self,
+        query: str,
+        *,
+        top_k: int = 3,
+        session_id: Optional[str] = None,
+        cross_session: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Retrieve relevant procedural playbooks (respecting session isolation when requested)."""
+        with self._lock:
+            conn = sqlite3.connect(str(self.procedural_db))
+            conn.row_factory = sqlite3.Row
+            try:
+                if cross_session or not session_id:
+                    rows = conn.execute("SELECT * FROM procedures ORDER BY id DESC LIMIT 100").fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM procedures WHERE session_id = ? ORDER BY id DESC LIMIT 100",
+                        (session_id,),
+                    ).fetchall()
+            finally:
+                conn.close()
+        ranked = self._rank_procedural_rows(
+            rows,
+            lambda r: f"{r.get('name', '')} {r.get('trigger_goal', '')} {r.get('playbook', '')}",
+            query,
+            top_k,
+        )
+        for item in ranked:
+            try:
+                item["tool_chain"] = json.loads(item.get("tool_chain") or "[]")
+            except Exception:  # noqa: BLE001
+                item["tool_chain"] = []
+        return ranked
+
+    def record_reflexion(
+        self,
+        run_id: str,
+        goal: str,
+        tool: str,
+        error: str,
+        rule: str,
+        *,
+        session_id: str = "__global__",
+    ) -> bool:
+        """Record a distilled failure/recovery rule so future plans avoid repeating the mistake."""
+        clean_rule = str(rule or "").strip()[:500]
+        if not clean_rule:
+            return False
+        now_iso = self._now()
+        with self._lock:
+            conn = sqlite3.connect(str(self.procedural_db))
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO reflexions (run_id, goal, tool, error, rule, session_id, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(run_id or ""),
+                        str(goal or "")[:300],
+                        str(tool or ""),
+                        str(error or "")[:300],
+                        clean_rule,
+                        str(session_id or "__global__"),
+                        now_iso,
+                    ),
+                )
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
+    def recall_reflexions(
+        self,
+        query: str,
+        *,
+        top_k: int = 3,
+        session_id: Optional[str] = None,
+        cross_session: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Retrieve relevant Reflexion failure rules matching `query`."""
+        with self._lock:
+            conn = sqlite3.connect(str(self.procedural_db))
+            conn.row_factory = sqlite3.Row
+            try:
+                if cross_session or not session_id:
+                    rows = conn.execute("SELECT * FROM reflexions ORDER BY id DESC LIMIT 100").fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM reflexions WHERE session_id = ? ORDER BY id DESC LIMIT 100",
+                        (session_id,),
+                    ).fetchall()
+            finally:
+                conn.close()
+        return self._rank_procedural_rows(
+            rows,
+            lambda r: f"{r.get('tool', '')} {r.get('goal', '')} {r.get('rule', '')}",
+            query,
+            top_k,
+        )
+
+    def consolidate_all(self, *, limit_sessions: int = 10) -> dict[str, Any]:
+        """Consolidate recent active sessions during idle maintenance."""
+        sessions: list[str] = []
+        with self._lock:
+            try:
+                conn = sqlite3.connect(str(self.episodic_db))
+                rows = conn.execute(
+                    "SELECT session_id, MAX(id) AS last_id FROM conversations GROUP BY session_id ORDER BY last_id DESC LIMIT ?",
+                    (max(1, int(limit_sessions or 10)),),
+                ).fetchall()
+                sessions = [str(r[0]) for r in rows if r and r[0]]
+                conn.close()
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "sessions": 0, "error": str(exc)}
+        facts_total = 0
+        for sid in sessions:
+            res = self.consolidate(sid)
+            facts_total += int(res.get("facts_extracted", 0))
+        return {"ok": True, "sessions": len(sessions), "facts_extracted": facts_total}
+
     def profile(self, user_id: str = "default_user") -> dict[str, Any]:
         """Return the user profile: core facts + preferences + graph entities.
 
@@ -1674,6 +1958,7 @@ class MemoryAPI:
             "episodic_sqlite": Path(self.episodic_db).exists(),
             "episodic_vector": self.episodic_vec is not None,
             "semantic_sqlite": True,
+            "procedural_sqlite": self.procedural_db.exists(),
             "archival_vector": self.archival is not None,
             "graph": self.graph is not None,
             "stats": dict(self._stats),

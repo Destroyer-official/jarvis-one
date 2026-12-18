@@ -488,6 +488,8 @@ class PluginForgePlugin(JarvisPlugin):
         mode: str = "",
         code: Optional[str] = None,
         update_test: bool = False,
+        run_tests: bool = False,
+        auto_git_commit: bool = False,
         approved: bool = False,
     ) -> dict[str, Any]:
         action = "upgrade"
@@ -546,6 +548,8 @@ class PluginForgePlugin(JarvisPlugin):
                 code=code,
                 description=str(description or ""),
                 update_test=bool(update_test),
+                run_tests=bool(run_tests),
+                auto_git_commit=bool(auto_git_commit),
             )
             if not upgraded.get("ok"):
                 self._audit(
@@ -614,6 +618,8 @@ class PluginForgePlugin(JarvisPlugin):
                 code=candidate_code,
                 description=str(description or ""),
                 update_test=bool(update_test),
+                run_tests=bool(run_tests),
+                auto_git_commit=bool(auto_git_commit),
             )
             if upgraded.get("ok"):
                 self._audit(action=action, decision="allowed", params={**params, "attempt": attempt}, outcome="ok")

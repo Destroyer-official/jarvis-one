@@ -20,6 +20,14 @@ servers:
     auto_connect: false
     timeout: 30
 
+  - name: playwright
+    transport: stdio
+    command: npx
+    args: ["-y", "@playwright/mcp@latest", "--headless"]
+    enabled: false
+    auto_connect: false
+    timeout: 30
+
   - name: burp
     transport: sse
     url: http://127.0.0.1:9876/sse

@@ -25,6 +25,7 @@ import fnmatch
 import json
 import logging
 import re
+import sqlite3
 import time
 import uuid
 from collections import OrderedDict
@@ -38,6 +39,7 @@ import yaml
 from .events import EventBus
 from .model_router import ModelRouterError
 from .paths import CONFIG_DIR, DATA_DIR, REPO_ROOT
+from .system_ops import is_delete_command, snapshot_for_undo, undo_run_edits
 
 logger = logging.getLogger("jarvis_one.platform.orchestrator")
 
@@ -164,11 +166,6 @@ _ADAPTIVE_GOAL_RE = re.compile(
 _FOLLOWUP_ACTION_RE = re.compile(
     r"\b(then|after\s+that|based\s+on|using\s+that|send|whatsapp|forward|deliver|write|create|save|"
     r"move|copy|delete|trash|remove|zip|archive|extract|read|open|summarize|ocr|describe|verify|run|execute)\b",
-    re.IGNORECASE,
-)
-
-_DELETE_SHELL_RE = re.compile(
-    r"\b(?:rm|del|erase|rmdir|rd|unlink|remove-item|shutil\.rmtree|send2trash)\b|os\.(?:remove|unlink)\(",
     re.IGNORECASE,
 )
 
@@ -534,8 +531,92 @@ class WorklistOrchestrator:
         self._runs: "OrderedDict[str, WorklistRun]" = OrderedDict()
         self._cancelled_runs: set[str] = set()
         self._mcp_tools_cache: dict[str, dict[str, Any]] = {}
+        self._sqlite_path: Optional[Path] = (
+            (self.checkpoint_dir / "worklists.sqlite")
+            if (self.memory is not None or self.checkpoint_dir != (DATA_DIR / "worklists"))
+            else None
+        )
+        if self._sqlite_path is not None:
+            self._init_sqlite_db()
 
-    # ── run store & disk checkpoints ────────────────────────────────────────
+    # ── run store & disk/SQLite checkpoints + audit ──────────────────────────
+
+    def _init_sqlite_db(self) -> None:
+        if self._sqlite_path is None:
+            return
+        try:
+            self._sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self._sqlite_path))
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS worklist_runs (
+                    run_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    goal TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS execution_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    step_id INTEGER NOT NULL,
+                    tool TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    duration_ms REAL DEFAULT 0.0,
+                    error TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+            conn.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("worklist sqlite init failed: %s", exc)
+
+    def _record_execution_audit(self, run: WorklistRun, step: WorklistStep) -> None:
+        if self._sqlite_path is None:
+            return
+        try:
+            conn = sqlite3.connect(str(self._sqlite_path))
+            conn.execute(
+                """
+                INSERT INTO execution_audit (run_id, step_id, tool, status, duration_ms, error, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run.run_id,
+                    int(step.id),
+                    step.tool,
+                    step.status,
+                    float(step.duration_ms or 0.0),
+                    str(step.error or "")[:400],
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            conn.commit()
+            conn.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("execution audit insert failed: %s", exc)
+
+    def list_execution_audit(self, limit: int = 50) -> list[dict[str, Any]]:
+        if self._sqlite_path is None or not self._sqlite_path.is_file():
+            return []
+        try:
+            conn = sqlite3.connect(str(self._sqlite_path))
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT run_id, step_id, tool, status, duration_ms, error, created_at FROM execution_audit ORDER BY id DESC LIMIT ?",
+                (max(1, min(int(limit or 50), 500)),),
+            ).fetchall()
+            conn.close()
+            return [dict(r) for r in rows]
+        except Exception:  # noqa: BLE001
+            return []
 
     def _checkpoint_path(self, run_id: str) -> Optional[Path]:
         if self.memory is None and self.checkpoint_dir == (DATA_DIR / "worklists"):
@@ -574,6 +655,31 @@ class WorklistOrchestrator:
             tmp.write_text(json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8")
             tmp.replace(path)
             self._prune_checkpoints(path.parent)
+            if self._sqlite_path is not None:
+                try:
+                    conn = sqlite3.connect(str(self._sqlite_path))
+                    conn.execute(
+                        """
+                        INSERT INTO worklist_runs (run_id, session_id, goal, status, payload, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(run_id) DO UPDATE SET
+                            status=excluded.status,
+                            payload=excluded.payload,
+                            updated_at=excluded.updated_at
+                        """,
+                        (
+                            run.run_id,
+                            run.session_id,
+                            run.goal,
+                            run.status,
+                            json.dumps(data, ensure_ascii=False, default=str),
+                            datetime.now(timezone.utc).isoformat(),
+                        ),
+                    )
+                    conn.commit()
+                    conn.close()
+                except Exception as sql_exc:  # noqa: BLE001
+                    logger.debug("sqlite checkpoint write failed: %s", sql_exc)
         except Exception as exc:  # noqa: BLE001
             logger.debug("worklist checkpoint write failed: %s", exc)
 
@@ -594,13 +700,22 @@ class WorklistOrchestrator:
             pass
 
     def _load_checkpoint(self, run_id: str) -> Optional[WorklistRun]:
+        data: Any = None
         path = self._checkpoint_path(run_id)
-        if path is None or not path.is_file():
-            return None
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            return None
+        if path is not None and path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                data = None
+        if data is None and self._sqlite_path is not None and self._sqlite_path.is_file():
+            try:
+                conn = sqlite3.connect(str(self._sqlite_path))
+                row = conn.execute("SELECT payload FROM worklist_runs WHERE run_id = ?", (run_id,)).fetchone()
+                conn.close()
+                if row and row[0]:
+                    data = json.loads(row[0])
+            except Exception:  # noqa: BLE001
+                data = None
         if not isinstance(data, Mapping):
             return None
         steps = [
@@ -697,6 +812,20 @@ class WorklistOrchestrator:
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         items = list(reversed(self._runs.values()))[: max(1, int(limit or 20))]
         return [run.to_dict() for run in items]
+
+    def undo_run(self, run_id: str) -> dict[str, Any]:
+        """Restore pre-edit snapshots captured for `run_id`."""
+        return undo_run_edits(run_id, undo_dir=self.checkpoint_dir / "undo")
+
+    def run_idle_maintenance(self) -> dict[str, Any]:
+        """Run unattended idle maintenance: consolidate sessions & report audit stats."""
+        cons: dict[str, Any] = {"ok": False, "reason": "memory unavailable"}
+        if self.memory is not None and hasattr(self.memory, "consolidate_all"):
+            cons = self.memory.consolidate_all(limit_sessions=10)
+        elif self.memory is not None and hasattr(self.memory, "consolidate"):
+            cons = self.memory.consolidate("default")
+        audit_count = len(self.list_execution_audit(limit=200))
+        return {"ok": True, "consolidated": cons, "recent_audit_entries": audit_count}
 
     # ── capability discovery (plugins + MCP) ──────────────────────────────────
 
@@ -1215,6 +1344,50 @@ class WorklistOrchestrator:
         parts.append(f"User Request:\n{goal}")
         return system, "\n\n".join(parts)
 
+    @staticmethod
+    def _try_fast_plan(
+        goal: str,
+        by_name: Mapping[str, Mapping[str, Any]],
+    ) -> Optional[tuple[str, list[WorklistStep]]]:
+        """0 ms deterministic fast-path for clean single-intent read-only queries."""
+        text = re.sub(r"\s+", " ", (goal or "").strip().lower()).rstrip("?.!")
+        if not text or len(text) > 85:
+            return None
+        if re.search(r"\b(and|then|after|create|write|edit|delete|remove|trash|send|whatsapp|run|execute|research|screenshot)\b", text):
+            if "files and folders" not in text:
+                return None
+
+        def _make(tool: str, title: str, arguments: Optional[dict[str, Any]] = None) -> Optional[tuple[str, list[WorklistStep]]]:
+            meta = by_name.get(tool)
+            if meta is None:
+                return None
+            return title, [
+                WorklistStep(
+                    id=1,
+                    title=title,
+                    tool=tool,
+                    arguments=dict(arguments or {}),
+                    safety=str(meta.get("safety") or "safe"),
+                )
+            ]
+
+        if re.fullmatch(r"(?:what(?:'s|\s+is)?\s+(?:the\s+)?(?:current\s+|local\s+)?time(?:\s+now)?|what\s+time\s+is\s+it(?:\s+now)?|(?:current|local|check|tell\s+me\s+(?:the\s+)?)\s*time)", text):
+            return _make("system.time", "Check local time")
+        if re.fullmatch(r"(?:check\s+|show\s+|get\s+)?(?:my\s+)?(?:disk\s+(?:space|usage)|storage(?:\s+usage)?|disks)", text):
+            return _make("system.disks", "Check disk usage")
+        if re.fullmatch(r"(?:check\s+|show\s+|get\s+)?(?:my\s+)?(?:system\s+info|os\s+info|os\s+version|pc\s+specs)", text):
+            return _make("system.info", "Check OS and system info")
+        if re.fullmatch(r"(?:list\s+|show\s+|check\s+)?(?:my\s+)?(?:running\s+)?processes", text):
+            return _make("system.processes", "List running processes")
+        folder_match = re.fullmatch(
+            r"(?:list|show)\s+(?:all\s+)?(?:the\s+)?files(?:\s+and\s+folders)?\s+(?:in|on)\s+(?:my\s+|the\s+)?(home|desktop|documents|downloads|pictures|music|videos|artifacts)(?:\s+(?:folder|directory|dir))?",
+            text,
+        )
+        if folder_match:
+            folder = folder_match.group(1)
+            return _make("system.files", f"List files in {folder}", {"folder": folder})
+        return None
+
     async def _plan(
         self,
         *,
@@ -1240,13 +1413,26 @@ class WorklistOrchestrator:
         if self._enabled_mcp_servers() and not self._mcp_tools_cache:
             await self.refresh_mcp_tools()
 
+        by_name = {item["name"]: item for item in self.catalog()}
+        if backend is None:
+            fast = self._try_fast_plan(goal, by_name)
+            if fast is not None:
+                summary, fast_steps = fast
+                allowed = [
+                    st for st in fast_steps
+                    if st.tool not in forbidden_tools
+                    and not any(st.tool.startswith(p) for p in forbidden_prefixes)
+                    and not (forbid_dangerous and st.safety == "dangerous")
+                ]
+                if allowed:
+                    return "action", summary, allowed, "deterministic", "fast-path", None
+
         menu = self.select_tool_menu(
             goal,
             forbidden_tools=forbidden_tools,
             forbidden_prefixes=forbidden_prefixes,
             forbid_dangerous=forbid_dangerous,
         )
-        by_name = {item["name"]: item for item in self.catalog()}
         history_msgs = self._recent_history_messages(session_id, limit=4, explicit_history=history)
         history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:250]}" for m in history_msgs[-6:])
         recalled_text = self._recall_context(session_id, goal)
@@ -1344,12 +1530,10 @@ class WorklistOrchestrator:
             (".file_trash", ".file_delete")
         ):
             return True
-        if tool_low == "system.shell":
+        if tool_low in {"system.shell", "system.launch"}:
             args = step.arguments if isinstance(step.arguments, Mapping) else {}
-            cmd = str(args.get("command") or "")
-            if not cmd and isinstance(args.get("argv"), (list, tuple)):
-                cmd = " ".join(str(x) for x in args["argv"])
-            return bool(_DELETE_SHELL_RE.search(cmd))
+            cmd = args.get("command") or args.get("argv") or ""
+            return is_delete_command(cmd)
         return False
 
     def _needs_approval(self, run: WorklistRun, step: WorklistStep) -> bool:
@@ -1790,7 +1974,7 @@ class WorklistOrchestrator:
             "paths, and names from Tool results (never repeat these instructions). Only mention errors if a step failed."
         )
         try:
-            active_backend = backend or run.backend_used
+            active_backend = backend or (None if run.backend_used == "deterministic" else run.backend_used)
             simple_sys = len(run.steps) <= 3 and all(s.tool.startswith("system.") for s in run.steps)
             synth_hint = "summary" if (active_backend is None and simple_sys) else ("reasoning" if active_backend is None else None)
             res = await self.models.generate(
@@ -1806,8 +1990,9 @@ class WorklistOrchestrator:
                 smart=True if active_backend is None else None,
                 task_hint=synth_hint,
             )
-            run.backend_used = res.get("backend") or run.backend_used
-            run.model_used = res.get("model") or run.model_used
+            if run.backend_used != "deterministic":
+                run.backend_used = res.get("backend") or run.backend_used
+                run.model_used = res.get("model") or run.model_used
             return str(res.get("content") or "")
         except ModelRouterError:
             return "\n".join(step_lines)
@@ -2170,6 +2355,10 @@ class WorklistOrchestrator:
 
             try:
                 self._prepare_step_args(run, step)
+                if step.tool in {"system.file_write", "system.file_copy", "system.file_move"}:
+                    snap_target = str((step.arguments or {}).get("path") or (step.arguments or {}).get("dst") or "").strip()
+                    if snap_target:
+                        snapshot_for_undo(snap_target, run_id=run.run_id, undo_dir=self.checkpoint_dir / "undo")
                 if (
                     step.tool in _IMAGE_TOOL_NAMES
                     and not _is_valid_image_b64((step.arguments or {}).get("image_b64"))
@@ -2244,6 +2433,28 @@ class WorklistOrchestrator:
                     run.errors.append(f"Step {step.id} ({step.tool}): {err_msg}")
                     self._record_blackboard(run, step)
             step.duration_ms = (time.perf_counter() - t0) * 1000.0
+            self._record_execution_audit(run, step)
+            if self.memory is not None and hasattr(self.memory, "record_reflexion"):
+                if step.status == "failed" and step.error:
+                    self.memory.record_reflexion(
+                        run.run_id,
+                        run.goal,
+                        step.tool,
+                        step.error,
+                        f"Avoid {step.tool} with {json.dumps(step.arguments, default=str)[:120]}: {step.error[:160]}",
+                        session_id=run.session_id,
+                    )
+                elif step.status == "done" and any(
+                    f.get("tool") == step.tool for f in (run.blackboard.get("failed_approaches") or [])
+                ):
+                    self.memory.record_reflexion(
+                        run.run_id,
+                        run.goal,
+                        step.tool,
+                        "repaired",
+                        f"Recovered via {step.tool} with {json.dumps(step.arguments, default=str)[:140]}",
+                        session_id=run.session_id,
+                    )
             await self._emit(
                 "agent.step_done",
                 {"run_id": run.run_id, "session_id": run.session_id, "step": step.to_dict()},
@@ -2267,6 +2478,21 @@ class WorklistOrchestrator:
         run.final_answer = await self._synthesize(run, backend=backend)
         run.replied_at = datetime.now(timezone.utc).isoformat()
         run.status = "failed" if (run.steps and all(s.status == "failed" for s in run.steps)) else "completed"
+        if (
+            run.status == "completed"
+            and len([s for s in run.steps if s.status == "done"]) >= 2
+            and self.memory is not None
+            and hasattr(self.memory, "record_procedure")
+        ):
+            chain = [s.tool for s in run.steps if s.status == "done"]
+            proc_name = re.sub(r"[^a-z0-9_]+", "_", run.goal.lower()).strip("_")[:48] or f"run_{run.run_id}"
+            self.memory.record_procedure(
+                proc_name,
+                run.goal[:200],
+                f"{run.goal_summary}: {' -> '.join(chain)}",
+                tool_chain=chain,
+                session_id=run.session_id,
+            )
         if persist_memory:
             self._remember_run(run)
         await self._emit("agent.done", run.to_dict())

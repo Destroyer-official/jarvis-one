@@ -26,7 +26,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 import yaml
 
@@ -741,6 +741,56 @@ def sync_plugins_config(
     return {"ok": True, "added": added, "present": present}
 
 
+def run_regression_gate(
+    pytest_paths: Sequence[Path],
+    *,
+    repo_root: Optional[Path] = None,
+    auto_git_commit: bool = False,
+    commit_message: str = "",
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """Run pytest over generated/upgraded test files and optionally commit on green."""
+    targets = [Path(p) for p in pytest_paths if Path(p).is_file()]
+    if not targets:
+        return {"ok": True, "skipped": True, "reason": "no test files to run"}
+    root = Path(repo_root) if repo_root is not None else REPO_ROOT
+    basetemp = root / "artifacts" / f"forge-pytest-{uuid.uuid4().hex[:8]}"
+    cmd = [sys.executable, "-m", "pytest", "-q", *[str(t) for t in targets], f"--basetemp={basetemp}"]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=max(10, int(timeout or 60)),
+            shell=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": f"regression pytest failed to launch: {exc}"}
+    finally:
+        shutil.rmtree(basetemp, ignore_errors=True)
+
+    output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-1200:]
+    if proc.returncode != 0:
+        return {"ok": False, "returncode": proc.returncode, "output": output, "reason": "regression pytest failed"}
+
+    git_commit = ""
+    if auto_git_commit and (root / ".git").exists():
+        msg = commit_message or "forge: auto-verified skill/plugin update"
+        subprocess.run(["git", "add", *[str(t) for t in targets]], cwd=str(root), capture_output=True, text=True, shell=False)
+        commit_proc = subprocess.run(
+            ["git", "commit", "-m", msg, "--only", *[str(t) for t in targets]],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            shell=False,
+        )
+        if commit_proc.returncode == 0:
+            rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(root), capture_output=True, text=True, shell=False)
+            git_commit = (rev.stdout or "").strip()
+    return {"ok": True, "returncode": 0, "output": output, "git_commit": git_commit}
+
+
 def upgrade_plugin(
     name: str,
     *,
@@ -750,6 +800,8 @@ def upgrade_plugin(
     description: str = "",
     category: str = "custom",
     update_test: bool = False,
+    run_tests: bool = False,
+    auto_git_commit: bool = False,
 ) -> dict[str, Any]:
     """Safely upgrade an existing self-created plugin's code with rollback on failure.
 
@@ -827,11 +879,35 @@ def upgrade_plugin(
             "reason": "; ".join(str(e) for e in (validation.get("errors") or ["validation failed"])),
         }
 
+    test_gate: dict[str, Any] = {}
+    if run_tests and test_path is not None and test_path.is_file():
+        test_gate = run_regression_gate(
+            [test_path],
+            repo_root=REPO_ROOT,
+            auto_git_commit=auto_git_commit,
+            commit_message=f"forge: verified upgrade for {name}",
+        )
+        if not test_gate.get("ok"):
+            try:
+                _rollback()
+            except OSError:
+                pass
+            return {
+                "ok": False,
+                "name": name,
+                "rolled_back": True,
+                "validation": validation,
+                "regression": test_gate,
+                "errors": [str(test_gate.get("reason") or "regression tests failed")],
+                "reason": str(test_gate.get("reason") or "regression tests failed"),
+            }
+
     return {
         "ok": True,
         "name": name,
         "rolled_back": False,
         "validation": validation,
+        "regression": test_gate,
         "previous_bytes": len(prev_plugin_code),
         "new_bytes": len(code),
     }

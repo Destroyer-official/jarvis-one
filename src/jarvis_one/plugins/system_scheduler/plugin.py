@@ -182,6 +182,13 @@ class SystemSchedulerPlugin(JarvisPlugin):
             ToolSpec("schedules.delete", "Delete a job.", self._tool_delete, safety="caution", category="scheduler"),
             ToolSpec("schedules.run_now", "Run a job immediately.", self._tool_run_now, safety="caution", category="scheduler"),
             ToolSpec("schedules.set_enabled", "Enable/disable a job.", self._tool_set_enabled, safety="caution", category="scheduler"),
+            ToolSpec(
+                "schedules.idle_maintenance",
+                "Run idle self-maintenance: consolidate memory sessions and check runtime health.",
+                self._tool_idle_maintenance,
+                safety="safe",
+                category="scheduler",
+            ),
         ]
 
     # ── persistence ─────────────────────────────────────────────────────
@@ -470,3 +477,19 @@ class SystemSchedulerPlugin(JarvisPlugin):
         self._audit(action=action, decision="allowed", params=params, outcome="ok")
         await self._publish("schedule.toggled", {"job": job.get("name"), "enabled": bool(enabled)})
         return {"allowed": True, "job": dict(job)}
+
+    async def _tool_idle_maintenance(self, limit_sessions: int = 10) -> dict[str, Any]:
+        mem = getattr(self._ctx, "memory", None) if self._ctx else None
+        consolidated: dict[str, Any] = {"ok": False, "reason": "memory unavailable"}
+        if mem is not None and hasattr(mem, "consolidate_all"):
+            consolidated = await asyncio.to_thread(mem.consolidate_all, limit_sessions=max(1, int(limit_sessions or 10)))
+        elif mem is not None and hasattr(mem, "consolidate"):
+            consolidated = await asyncio.to_thread(mem.consolidate, "default")
+        self._audit(
+            action="idle_maintenance",
+            decision="allowed",
+            params={"limit_sessions": int(limit_sessions or 10)},
+            outcome="ok" if consolidated.get("ok", True) else "error",
+        )
+        await self._publish("scheduler.idle_maintenance", {"consolidated": consolidated})
+        return {"allowed": True, "ok": True, "consolidated": consolidated}

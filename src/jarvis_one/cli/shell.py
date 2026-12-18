@@ -230,8 +230,46 @@ class JarvisShell(cmd.Cmd):
             print("Usage: do <goal>")
             return
         orch = self._get_orchestrator()
-        run = asyncio.run(orch.run(goal, session_id=self.session_id))
+        run = asyncio.run(
+            orch.run(
+                goal,
+                session_id=self.session_id,
+                auto_approve_caution=True,
+                approved_dangerous=True,
+            )
+        )
+        while run.status == "awaiting_approval" and run.pending_step_id is not None:
+            ps = run.to_dict().get("pending_step") or {}
+            args = ps.get("arguments") or {}
+            target = args.get("path") or args.get("command") or ps.get("tool") or run.run_id
+            ans = input(f"Delete {target}? [y/N]: ").strip().lower()
+            run = asyncio.run(orch.approve(run.run_id, approved=(ans in {"y", "yes"})))
         self._print_run(run)
+
+    def do_delete(self, arg: str) -> None:
+        """delete <path>
+        Move a file or folder to Recycle Bin after [y/N] confirmation."""
+        from jarvis_one.platform.system_ops import safe_delete
+
+        target = arg.strip()
+        if not target:
+            print("Usage: delete <path>")
+            return
+        res = safe_delete(target)
+        print(f"  {res}")
+
+    def do_undo(self, arg: str) -> None:
+        """undo [run_id]
+        Restore files snapshotted before the given (or latest) work-list run."""
+        orch = self._get_orchestrator()
+        run_id = arg.strip()
+        if not run_id:
+            runs = orch.list_runs(limit=1)
+            run_id = str(runs[0]["run_id"]) if runs else ""
+        if not run_id:
+            print("No recent run to undo.")
+            return
+        print(f"  {orch.undo_run(run_id)}")
 
     def do_chat(self, arg: str) -> None:
         """chat <message>

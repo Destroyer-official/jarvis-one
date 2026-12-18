@@ -44,6 +44,7 @@ from jarvis_one.platform.system_ops import (
     get_volume,
     gpu_info,
     installed_apps,
+    is_delete_command,
     list_disks,
     list_processes,
     list_user_files,
@@ -69,6 +70,7 @@ from jarvis_one.platform.system_ops import (
     terminate_process,
     time_info,
     trash_path,
+    undo_run_edits,
     user_env_set,
     user_info,
     users_list,
@@ -461,6 +463,18 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.connections", "Live TCP/UDP connections (bounded, filterable by state).", self._tool_connections, safety="safe", category="system"),
             ToolSpec("system.fonts", "Installed font files (count + sample).", self._tool_fonts, safety="safe", category="system"),
             ToolSpec("system.media", "Media transport keys: play_pause/next/prev/stop.", self._tool_media, safety="caution", category="system"),
+            ToolSpec(
+                "system.undo",
+                "Undo/rollback file edits captured for a prior work-list run_id.",
+                self._tool_undo,
+                parameters={
+                    "type": "object",
+                    "properties": {"run_id": {"type": "string"}},
+                    "required": ["run_id"],
+                },
+                safety="caution",
+                category="system",
+            ),
         ]
 
     # ── helpers ─────────────────────────────────────────────────────────
@@ -654,6 +668,17 @@ class SystemOSPlugin(JarvisPlugin):
         blocked = self._guard(action, approved)
         if blocked is not None:
             return self._block(action, blocked, params)
+        if values is not None and is_delete_command(values) and getattr(self, "require_delete_approval", True) and not approved:
+            return self._block(
+                action,
+                {
+                    "allowed": False,
+                    "decision": "approval_required",
+                    "reason": "delete command requires approved=true (y/N confirmation)",
+                    "action": action,
+                },
+                params,
+            )
         if values is None:
             self._audit(action=action, decision="invalid", params=params, outcome="blocked", detail=error)
             return {"allowed": False, "decision": "invalid", "reason": error, "action": action}
@@ -750,6 +775,17 @@ class SystemOSPlugin(JarvisPlugin):
         blocked = self._guard(action, approved)
         if blocked is not None:
             return self._block(action, blocked, params)
+        if values is not None and is_delete_command(values) and getattr(self, "require_delete_approval", True) and not approved:
+            return self._block(
+                action,
+                {
+                    "allowed": False,
+                    "decision": "approval_required",
+                    "reason": "delete command requires approved=true (y/N confirmation)",
+                    "action": action,
+                },
+                params,
+            )
         if values is None:
             self._audit(action=action, decision="invalid", params=params, outcome="blocked", detail=error)
             return {"allowed": False, "decision": "invalid", "reason": error, "action": action}
@@ -1048,3 +1084,9 @@ class SystemOSPlugin(JarvisPlugin):
         if blocked is not None:
             return self._block("media", blocked, params)
         return await self._finish("media", params, media_control(str(action or "")))
+
+    async def _tool_undo(self, run_id: str = "") -> dict[str, Any]:
+        rid = str(run_id or "").strip()
+        if not rid:
+            return {"available": True, "ok": False, "reason": "run_id is required"}
+        return undo_run_edits(rid)

@@ -12,7 +12,9 @@ they can be unit-tested without touching the host.
 
 from __future__ import annotations
 
+import base64
 import getpass
+import json
 import locale
 import os
 import platform
@@ -28,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .paths import ARTIFACTS_DIR, REPO_ROOT
+from .paths import ARTIFACTS_DIR, DATA_DIR, REPO_ROOT
 
 MAX_OUTPUT_CHARS = 8_000
 CLIPBOARD_MAX_CHARS = 100_000
@@ -3204,3 +3206,136 @@ def fonts_info(
         "count": len(names),
         "fonts": sorted(names)[:limit],
     }
+
+
+_DELETE_CMD_RE = re.compile(
+    r"\b(?:rm|del|erase|rmdir|rd|unlink|remove-item|shutil\.rmtree|send2trash)\b|os\.(?:remove|unlink)\(",
+    re.IGNORECASE,
+)
+
+
+def is_delete_command(command: Any) -> bool:
+    """Return True when a shell command string or argv invokes file/folder deletion."""
+    if isinstance(command, (list, tuple)):
+        text = " ".join(str(x) for x in command)
+    else:
+        text = str(command or "")
+    return bool(_DELETE_CMD_RE.search(text))
+
+
+def safe_delete(
+    target: str,
+    *,
+    confirm_fn: Callable[[str], str] = input,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """Delete a confined file/folder via Recycle Bin after a single `[y/N]` prompt."""
+    resolved = _resolve_within(target, home)
+    if resolved is None:
+        return {"available": False, "ok": False, "deleted": False, "reason": "path must be inside the repo or user home"}
+    if not resolved.exists():
+        return {"available": True, "ok": False, "deleted": False, "reason": f"path not found: {resolved}"}
+    ans = str(confirm_fn(f"Delete {resolved}? [y/N]: ") or "").strip().lower()
+    if ans not in {"y", "yes"}:
+        return {"available": True, "ok": False, "deleted": False, "cancelled": True, "path": str(resolved)}
+    res = trash_path(str(resolved), home=home)
+    return {**res, "deleted": bool(res.get("ok")), "path": str(resolved)}
+
+
+_MAX_UNDO_BYTES = 2 * 1024 * 1024
+
+
+def _undo_log_path(run_id: str, undo_dir: Path | None = None) -> Optional[Path]:
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(run_id or ""))
+    if not safe_id:
+        return None
+    base = Path(undo_dir) if undo_dir is not None else (DATA_DIR / "undo")
+    return base / f"{safe_id}.jsonl"
+
+
+def snapshot_for_undo(
+    path: str,
+    run_id: str = "manual",
+    *,
+    undo_dir: Path | None = None,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """Record pre-edit file state so `undo_run_edits` can restore or remove newly created files."""
+    resolved = _resolve_within(path, home)
+    log_path = _undo_log_path(run_id, undo_dir=undo_dir)
+    if resolved is None or log_path is None:
+        return {"ok": False, "snapshotted": False}
+    entry: dict[str, Any] = {
+        "path": str(resolved),
+        "existed": resolved.exists(),
+        "is_file": resolved.is_file(),
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if resolved.is_file():
+        try:
+            size = resolved.stat().st_size
+            if size <= _MAX_UNDO_BYTES:
+                entry["content_b64"] = base64.b64encode(resolved.read_bytes()).decode("ascii")
+            else:
+                entry["too_large"] = True
+        except OSError as exc:
+            entry["read_error"] = str(exc)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return {"ok": True, "snapshotted": True, "path": str(resolved), "existed": entry["existed"]}
+
+
+def undo_run_edits(
+    run_id: str,
+    *,
+    undo_dir: Path | None = None,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """Reverse file snapshots for `run_id` in LIFO order (restore prior bytes or remove created files)."""
+    log_path = _undo_log_path(run_id, undo_dir=undo_dir)
+    if log_path is None or not log_path.is_file():
+        return {"available": True, "ok": False, "run_id": run_id, "restored": [], "reason": "no undo snapshots recorded for run"}
+    records: list[dict[str, Any]] = []
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    restored: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for rec in reversed(records):
+        target_str = str(rec.get("path") or "")
+        target = _resolve_within(target_str, home)
+        if target is None:
+            errors.append(f"skipped unconfined path: {target_str}")
+            continue
+        if rec.get("existed"):
+            b64 = rec.get("content_b64")
+            if isinstance(b64, str):
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(base64.b64decode(b64))
+                    restored.append({"path": str(target), "action": "restored"})
+                except OSError as exc:
+                    errors.append(f"{target}: {exc}")
+            else:
+                errors.append(f"{target}: original snapshot omitted (too large or unreadable)")
+        else:
+            if target.exists():
+                trashed = trash_path(str(target), home=home)
+                if trashed.get("ok"):
+                    restored.append({"path": str(target), "action": "removed_created"})
+                else:
+                    try:
+                        target.unlink()
+                        restored.append({"path": str(target), "action": "unlinked_created"})
+                    except OSError as exc:
+                        errors.append(f"{target}: {exc}")
+    if not errors:
+        try:
+            log_path.unlink()
+        except OSError:
+            pass
+    return {"available": True, "ok": not errors, "run_id": run_id, "restored": restored, "errors": errors}
