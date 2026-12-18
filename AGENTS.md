@@ -1,5 +1,12 @@
 # AGENTS.md — Guide for Codex Cloud & AI Coding Agents
 
+## Core Mission & Product Philosophy (Read First)
+JARVIS ONE is built to be a **real, self-evolving, autonomous JARVIS** controlling the user's PC and digital workflows using collaborating small local SLMs — **never a hardcoded bot, never mocked/simulated actions in runtime execution**:
+- **Real Autonomous Worklists (Not Hardcoded Commands):** Plain user goals (even complex multi-step desktop, OS, PowerShell/Python, file, web, WhatsApp, and vision jobs) are planned dynamically by `WorklistOrchestrator` (`orchestrator.py`), repaired on failure (`_try_repair_step`), and adapted across rolling steps (`_maybe_plan_followup`) via a shared `blackboard`.
+- **Self-Evolution & Tool Creation (`plugin_forge`):** When JARVIS lacks a capability or needs an improvement, it uses `forge.create(mode="llm")` and `forge.upgrade` (with AST safety scan + subprocess validation + automatic rollback) to build and improve its own plugins safely.
+- **Live Web Research & Knowledge Growth:** JARVIS researches live information (`research.deep_run`, `research.fetch_url`), verifies claims (`research_avis`), and continuously learns cross-session facts, entities, and lessons across channels (`MemoryAPI` with `cross_session=True`, `SemanticStore`, `KnowledgeGraph`).
+- **Multi-SLM Shared-Brain Collaboration:** Small local domain specialists (`gguf-fast`, `gguf-lfm`, `gguf-coder`, `gguf-thinker`, `gguf-brain`, `vision_vlm`) coordinate through one shared `MemoryAPI` + `WorklistRun.blackboard` via `llama-swap`, keeping resource usage low while handling full desktop/PC workflows.
+
 ## Repository Map
 - `src/jarvis_one/platform/`: Kernel primitives (`orchestrator.py`, `memory_api.py`, `model_router.py`, `chat_backends.py`, `plugin_forge.py`, `mcp_server.py`, `system_ops.py`, `stt_router.py`).
 - `src/jarvis_one/gateway/`: FastAPI REST/WS server (`app.py`, `routes.py`, `auth.py`, `web/static/`).

@@ -492,3 +492,25 @@ def test_unknown_tool_key_error_returns_contract_shape(client, monkeypatch):
         "error_type": "KeyError",
     }
     assert "Traceback" not in response.text
+
+
+def test_chat_clear_and_forge_upgrade_contract(client):
+    up_gate = _assert_structured_json(
+        client.post("/api/forge/upgrade", json={"name": "probe_plugin_x", "approved": False})
+    )
+    assert up_gate["allowed"] is False
+
+    bad_scope = client.post("/api/chat/clear", json={"scope": "invalid"})
+    assert bad_scope.status_code == 400
+
+    cleared = _assert_structured_json(
+        client.post("/api/chat/clear", json={"scope": "session", "session_id": "contract-test-session"})
+    )
+    assert cleared["ok"] is True
+    assert cleared["scope"] == "session"
+
+    cleared_wa = _assert_structured_json(
+        client.post("/api/chat/clear", json={"scope": "whatsapp"})
+    )
+    assert cleared_wa["ok"] is True
+    assert cleared_wa["scope"] == "whatsapp"

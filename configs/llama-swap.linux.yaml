@@ -1,0 +1,100 @@
+# JARVIS ONE — Linux / Codex Cloud llama-swap configuration
+# Uses `llama-server` on PATH and repo-relative `models/...` paths.
+
+healthCheckTimeout: 60
+
+macros:
+  "llama-base": >-
+    llama-server
+    --host 127.0.0.1 --port ${PORT}
+    -ngl auto -fa on -np 1 --metrics
+
+models:
+  gguf-fast:
+    ttl: 0
+    cmd: >-
+      ${llama-base}
+      -m models/jarvis/fast/MiniCPM5-1B-Q4_K_M.gguf
+      -c 4096 --cache-reuse 256 --reasoning off
+
+  gguf-lfm:
+    ttl: 0
+    cmd: >-
+      ${llama-base}
+      -m models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf
+      -c 4096 --cache-reuse 256 --reasoning off
+
+  gguf-coder:
+    ttl: 300
+    aliases:
+      - gguf-thinker
+    cmd: >-
+      ${llama-base}
+      -m models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
+      -c 8192 -ctk q8_0 -ctv q8_0 --cache-reuse 256 --reasoning-budget 384
+    filters:
+      setParamsByID:
+        gguf-coder:
+          chat_template_kwargs:
+            enable_thinking: false
+        gguf-thinker:
+          chat_template_kwargs:
+            enable_thinking: true
+
+  gguf-brain:
+    ttl: 300
+    aliases:
+      - gguf-local
+    cmd: >-
+      ${llama-base}
+      -m models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
+      -c 8192 -ctk q8_0 -ctv q8_0 --cache-reuse 256
+    filters:
+      setParamsByID:
+        gguf-local:
+          chat_template_kwargs:
+            enable_thinking: false
+        gguf-brain:
+          chat_template_kwargs:
+            enable_thinking: false
+
+  vision_vlm:
+    ttl: 180
+    cmd: >-
+      ${llama-base}
+      -m models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf
+      --mmproj models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf
+      -c 4096 --reasoning off
+
+  reranker:
+    ttl: 180
+    cmd: >-
+      ${llama-base}
+      -m models/reranker/qwen3-reranker-0.6b-q8_0.gguf
+      --reranking --pooling rank -b 2048 -ub 2048
+
+hooks:
+  on_startup:
+    preload:
+      - gguf-fast
+      - gguf-lfm
+
+matrix:
+  vars:
+    f: gguf-fast
+    l: gguf-lfm
+    c: gguf-coder
+    b: gguf-brain
+    v: vision_vlm
+    r: reranker
+  evict_costs:
+    f: 50
+    l: 40
+    r: 10
+    v: 5
+    c: 5
+    b: 5
+  sets:
+    fast_vision: "f & l & v"
+    heavy_work: "f & (c | b)"
+    rag_rerank: "f & l & r"
