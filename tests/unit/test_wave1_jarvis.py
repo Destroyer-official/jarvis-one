@@ -135,3 +135,88 @@ def test_audit_plugins_matches_aliased_test_files():
     )
     assert res["plugin_count"] >= 26
     assert res["missing_tests"] == []
+
+
+def test_step_preconditions_and_post_outcome_verifier(tmp_path: Path):
+    from jarvis_one.platform.orchestrator import WorklistStep
+
+    orch = WorklistOrchestrator(checkpoint_dir=tmp_path / "ck")
+    by_name = {
+        "system.shell": {"parameters": {"required": []}},
+        "system.file_write": {"parameters": {"required": ["path", "content"]}},
+    }
+    bad_shell = WorklistStep(id=1, title="empty shell", tool="system.shell", arguments={})
+    assert "precondition" in (orch._verify_step_preconditions(bad_shell, by_name) or "")
+    missing_arg = WorklistStep(id=2, title="write", tool="system.file_write", arguments={"path": str(tmp_path / "x.txt")})
+    assert "content" in (orch._verify_step_preconditions(missing_arg, by_name) or "")
+    ghost_file = WorklistStep(id=3, title="write", tool="system.file_write", arguments={"path": str(tmp_path / "missing.txt"), "content": "hi"})
+    assert "post-check" in (orch._verify_step_outcome(ghost_file, {"ok": True, "path": str(tmp_path / "missing.txt")}) or "")
+    real_file = tmp_path / "ok.txt"
+    real_file.write_text("hi", encoding="utf-8")
+    ok_step = WorklistStep(id=4, title="write", tool="system.file_write", arguments={"path": str(real_file), "content": "hi"})
+    assert orch._verify_step_outcome(ok_step, {"ok": True, "path": str(real_file)}) is None
+
+
+def test_subworker_delegation_scopes_tools_and_validates_role(tmp_path: Path):
+    captured: dict[str, Any] = {}
+
+    class _FakeModels:
+        async def generate(self, prompt, *, system="", json_schema=None, **kwargs):
+            captured["schema"] = json_schema
+            return {
+                "content": '{"intent":"chat","goal_summary":"checked","steps":[]}',
+                "backend": "fake",
+                "model": "fake",
+            }
+
+    orch = WorklistOrchestrator(models=_FakeModels(), checkpoint_dir=tmp_path / "ck")
+    try:
+        asyncio.run(orch.delegate_subworker(role="unknown", goal="test"))
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
+    run = asyncio.run(orch.delegate_subworker(role="verifier", goal="check status", session_id="s1"))
+    assert run.session_id == "s1:verifier"
+    assert run.goal.startswith("[Verifier]")
+
+
+def test_skill_sync_skips_unverified_zero_use_skills(tmp_path: Path):
+    from jarvis_one.platform.semantic_router import SemanticRouter
+    from jarvis_one.platform.skill_loop import SkillLoop
+
+    sl = SkillLoop(skills_dir=tmp_path / "skills", db_path=tmp_path / "skills.sqlite")
+    sl.crystallize("say_hi", "Find Desktop/a.txt and send via WhatsApp", tool_chain=["system.files", "system.apps_installed"])
+    sl.crystallize("verified_skill", "Check disks cleanly", tool_chain=["system.disks", "system.info"])
+    sl.record_outcome("verified_skill", success=True)
+    router = SemanticRouter()
+    synced = sl.sync_into_router(router, min_uses=1)
+    assert synced == 1
+    assert "skill:verified_skill" in router._entries
+    assert "skill:say_hi" not in router._entries
+
+
+def test_whatsapp_watchdog_emits_degraded_and_recovered_events():
+    from jarvis_one.platform.events import EventBus
+    from jarvis_one.platform.plugin import PluginContext
+    from jarvis_one.plugins.whatsapp_bridge.plugin import WhatsAppBridgePlugin
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    bus = EventBus()
+
+    async def _cap(ev):
+        events.append((ev.type, ev.payload))
+
+    bus.subscribe("whatsapp.*", _cap)
+    plugin = WhatsAppBridgePlugin()
+    plugin._ctx = PluginContext(settings={}, events=bus)
+    plugin.enabled = True
+    plugin.bridge_url = "http://127.0.0.1:18082"
+
+    asyncio.run(plugin._update_watchdog(reachable=False, error="down"))
+    assert events == []
+    plugin._unhealthy_since -= 65.0  # type: ignore[operator]
+    asyncio.run(plugin._update_watchdog(reachable=False, error="down"))
+    asyncio.run(plugin._update_watchdog(reachable=False, error="down"))
+    assert [e[0] for e in events] == ["whatsapp.bridge_degraded"]
+    asyncio.run(plugin._update_watchdog(reachable=True, error=None))
+    assert [e[0] for e in events] == ["whatsapp.bridge_degraded", "whatsapp.bridge_recovered"]

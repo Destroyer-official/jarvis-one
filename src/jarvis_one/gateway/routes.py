@@ -2638,3 +2638,28 @@ async def gepa_eval(label: str = "manual"):
     orch = _state.get("orchestrator")
     sr = getattr(orch, "semantic_router", None)
     return GEPAEvaluator().evaluate(semantic_router=sr, orchestrator=orch, label=str(label or "manual"))
+
+
+class DelegateSubworkerRequest(BaseModel):
+    role: str
+    goal: str
+    session_id: str = "web-delegate"
+    max_steps: Optional[int] = None
+    backend: Optional[str] = None
+
+
+@router.post("/api/agent/delegate")
+async def agent_delegate(req: DelegateSubworkerRequest):
+    """Delegate a role-scoped sub-worker run (researcher/coder/sysadmin/verifier)."""
+    orch = get_orchestrator()
+    try:
+        run = await orch.delegate_subworker(
+            role=req.role,
+            goal=req.goal,
+            session_id=req.session_id,
+            max_steps=req.max_steps,
+            backend=req.backend,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return run.to_dict()

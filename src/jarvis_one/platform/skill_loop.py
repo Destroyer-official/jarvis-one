@@ -215,10 +215,15 @@ class SkillLoop:
                     archived.append(str(r["slug"]))
         return {"ok": True, "archived": archived}
 
-    def sync_into_router(self, router: SemanticRouter) -> int:
+    def sync_into_router(self, router: SemanticRouter, *, min_uses: int = 0) -> int:
         """Register ONLY 1-line summaries of active skills into Layer 0 router."""
         active = self.list_skills(include_archived=False)
+        synced = 0
         for sk in active:
+            uses = int(sk.get("uses") or 0)
+            fails = int(sk.get("failures") or 0)
+            if uses < min_uses or (uses > 0 and fails >= uses):
+                continue
             router.register(
                 RouteEntry(
                     name=sk["slug"],
@@ -226,10 +231,11 @@ class SkillLoop:
                     kind="skill",
                     category="learned_skill",
                     examples=tuple(sk.get("tool_chain") or []),
-                    metadata={"path": sk["path"], "uses": sk["uses"]},
+                    metadata={"path": sk["path"], "uses": uses},
                 )
             )
-        return len(active)
+            synced += 1
+        return synced
 
     def gepa_evolve_hints(
         self,

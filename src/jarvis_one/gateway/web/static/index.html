@@ -405,6 +405,16 @@
               <div id="fleet-grid" class="fleet-grid">
                 <div class="muted">Loading local models…</div>
               </div>
+              <form id="delegate-form" class="inline-form" style="margin-top:8px;">
+                <select id="delegate-role" class="mini-select" aria-label="Sub-worker role">
+                  <option value="researcher">Researcher</option>
+                  <option value="coder">Coder</option>
+                  <option value="sysadmin">SysAdmin</option>
+                  <option value="verifier">Verifier</option>
+                </select>
+                <input id="delegate-goal" type="text" placeholder="Delegate focused sub-worker task (shared blackboard &amp; checkpoint)…" required>
+                <button type="submit" class="hud-btn primary xs">Delegate</button>
+              </form>
             </div>
           </div>
           <div class="split-view runs-split">
@@ -547,6 +557,11 @@
               <ul id="skills-list" class="event-stream" style="max-height:130px;">
                 <li class="muted">No crystallized skills yet.</li>
               </ul>
+              <div class="subhead" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+                <span>GEPA PARETO EVALUATOR</span>
+                <button id="run-gepa-btn" class="hud-btn ghost xs" type="button">Run Eval</button>
+              </div>
+              <pre id="gepa-status-box" class="xray-stage" style="margin:0;font-family:var(--mono);font-size:10px;white-space:pre-wrap;max-height:92px;overflow-y:auto;">Click Run Eval to score routing, fast-path, menu recall &amp; latency.</pre>
             </div>
             <div class="hud-card">
               <div class="card-head">

@@ -885,6 +885,41 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             return True
         return False
 
+    async def _update_watchdog(self, *, reachable: bool, error: Optional[str]) -> None:
+        """Emit deduplicated bridge health events when an enabled bridge stays down >60s."""
+        if not self.enabled:
+            return
+        now_m = time.monotonic()
+        if reachable:
+            was_degraded = getattr(self, "_bridge_degraded_emitted", False)
+            self._unhealthy_since = None
+            self._bridge_degraded_emitted = False
+            if was_degraded and self._ctx is not None and getattr(self._ctx, "events", None) is not None:
+                try:
+                    await self._ctx.events.publish(
+                        "whatsapp.bridge_recovered",
+                        {"bridge_url": self.bridge_url},
+                        source="whatsapp_bridge",
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        if getattr(self, "_unhealthy_since", None) is None:
+            self._unhealthy_since = now_m
+            return
+        down_s = now_m - float(self._unhealthy_since)
+        if down_s >= 60.0 and not getattr(self, "_bridge_degraded_emitted", False):
+            self._bridge_degraded_emitted = True
+            if self._ctx is not None and getattr(self._ctx, "events", None) is not None:
+                try:
+                    await self._ctx.events.publish(
+                        "whatsapp.bridge_degraded",
+                        {"bridge_url": self.bridge_url, "down_seconds": round(down_s, 1), "error": error},
+                        source="whatsapp_bridge",
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+
     # ── whatsapp.status ────────────────────────────────────────────────────
 
     async def _tool_status(self, probe: bool = True, **kwargs: Any) -> dict[str, Any]:
@@ -921,6 +956,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             self._last_error = str(exc) or type(exc).__name__
             status["last_error"] = self._last_error
             status["error"] = self._last_error
+            await self._update_watchdog(reachable=False, error=self._last_error)
             return status
         self._last_error = None
         body: Any
@@ -929,6 +965,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         except Exception:  # noqa: BLE001
             body = (response.text or "")[:500]
         reachable = 200 <= response.status_code < 300
+        await self._update_watchdog(reachable=reachable, error=None if reachable else f"HTTP {response.status_code}")
         status.update(
             {
                 "reachable": reachable,

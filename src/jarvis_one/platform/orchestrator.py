@@ -569,7 +569,7 @@ class WorklistOrchestrator:
             db_path=(self.checkpoint_dir / "skills_curator.sqlite") if isolated else None,
         )
         try:
-            self.skill_loop.sync_into_router(self.semantic_router)
+            self.skill_loop.sync_into_router(self.semantic_router, min_uses=1)
         except Exception:  # noqa: BLE001
             pass
 
@@ -2378,6 +2378,119 @@ class WorklistOrchestrator:
                     except Exception:  # noqa: BLE001
                         pass
 
+    def _verify_step_preconditions(
+        self,
+        step: WorklistStep,
+        by_name: Mapping[str, Mapping[str, Any]],
+    ) -> Optional[str]:
+        """Deterministic precondition check before executing a tool or subprocess."""
+        if not step.tool or (by_name and step.tool not in by_name):
+            return f"precondition failed: unknown tool {step.tool!r}"
+        spec = by_name.get(step.tool) or {}
+        params = spec.get("parameters") or {}
+        required = list(params.get("required") or [])
+        args = step.arguments or {}
+        if step.tool in _IMAGE_TOOL_NAMES:
+            required = [r for r in required if r not in {"image_b64", "path", "image_path"}]
+        if step.tool == "system.shell":
+            if not args.get("argv") and not args.get("command"):
+                return "precondition failed: system.shell requires 'command' or 'argv'"
+            return None
+        missing = [k for k in required if args.get(k) in (None, "")]
+        if missing:
+            return f"precondition failed: {step.tool} missing required argument(s): {', '.join(missing)}"
+        return None
+
+    def _verify_step_outcome(self, step: WorklistStep, result: Any) -> Optional[str]:
+        """Deterministic post-action verification (never trust silent empty writes)."""
+        failure = _result_has_failure(result)
+        if failure:
+            return failure
+        if not isinstance(result, Mapping):
+            return None
+        if step.tool == "system.file_write":
+            raw_path = str(result.get("path") or (step.arguments or {}).get("path") or "").strip()
+            if raw_path and result.get("ok") is not False:
+                try:
+                    p = Path(raw_path)
+                    if p.is_absolute() and not p.exists():
+                        return f"post-check failed: written file not found on disk ({raw_path})"
+                except OSError:
+                    pass
+        if step.tool == "system.mkdir":
+            raw_path = str(result.get("path") or (step.arguments or {}).get("path") or "").strip()
+            if raw_path and result.get("ok") is not False:
+                try:
+                    p = Path(raw_path)
+                    if p.is_absolute() and not p.is_dir():
+                        return f"post-check failed: directory not created on disk ({raw_path})"
+                except OSError:
+                    pass
+        if step.tool == "system.shell":
+            rc = result.get("returncode")
+            if rc not in (None, 0):
+                return f"post-check failed: shell exited with code {rc}"
+        return None
+
+    SUBWORKER_ROLES: dict[str, dict[str, Any]] = {
+        "researcher": {
+            "label": "Researcher",
+            "allowed_prefixes": ("research.", "memory.", "system.file_read", "system.files", "vlm."),
+            "max_steps": 6,
+            "forbid_dangerous": True,
+        },
+        "coder": {
+            "label": "Coder",
+            "allowed_prefixes": ("system.file_", "system.files", "system.mkdir", "system.shell", "agent.code", "memory."),
+            "max_steps": 8,
+            "forbid_dangerous": False,
+        },
+        "sysadmin": {
+            "label": "SysAdmin",
+            "allowed_prefixes": ("system.", "automation.", "schedules.", "monitor.", "watcher."),
+            "max_steps": 6,
+            "forbid_dangerous": False,
+        },
+        "verifier": {
+            "label": "Verifier",
+            "allowed_prefixes": ("system.file_read", "system.files", "system.info", "system.processes", "automation.ui_tree", "automation.list_windows", "memory.recall"),
+            "max_steps": 5,
+            "forbid_dangerous": True,
+        },
+    }
+
+    async def delegate_subworker(
+        self,
+        *,
+        role: str,
+        goal: str,
+        session_id: str = "subworker",
+        max_steps: Optional[int] = None,
+        backend: Optional[str] = None,
+    ) -> WorklistRun:
+        """Run a focused role-scoped sub-worker sharing this orchestrator's checkpoints & events."""
+        role_key = str(role or "").strip().lower()
+        cfg = self.SUBWORKER_ROLES.get(role_key)
+        if cfg is None:
+            raise ValueError(f"unknown sub-worker role {role!r}; choose from: {', '.join(sorted(self.SUBWORKER_ROLES))}")
+        allowed_prefixes = tuple(cfg["allowed_prefixes"])
+        all_names = [str(item["name"]) for item in self.catalog() if item.get("name")]
+        forbidden = [
+            name for name in all_names
+            if not any(name.startswith(pref) for pref in allowed_prefixes)
+        ]
+        budget = max(1, min(int(max_steps or cfg["max_steps"]), 12))
+        run = await self.run(
+            f"[{cfg['label']}] {str(goal or '').strip()}",
+            session_id=f"{session_id}:{role_key}",
+            backend=backend,
+            max_steps=budget,
+            forbidden_tools=forbidden,
+            forbid_dangerous=bool(cfg["forbid_dangerous"]),
+            delete_only_approval=True,
+        )
+        return run
+
     def _prepare_step_args(self, run: WorklistRun, step: WorklistStep) -> None:
         """Normalize schema-mangled arg keys and auto-wire images or discovered file paths."""
         raw_args = dict(step.arguments or {})
@@ -2741,20 +2854,25 @@ class WorklistOrchestrator:
                             undo_dir=self.checkpoint_dir / "undo",
                             **({"full_pc_access": True} if getattr(self, "full_pc_access", False) else {}),
                         )
-                if (
-                    step.tool in _IMAGE_TOOL_NAMES
-                    and not _is_valid_image_b64((step.arguments or {}).get("image_b64"))
-                    and not str((step.arguments or {}).get("path") or (step.arguments or {}).get("image_path") or "").strip()
-                    and any(
-                        prev.id < step.id and prev.status == "failed" and "screenshot" in prev.tool
-                        for prev in run.steps
+                pre_err = self._verify_step_preconditions(step, {item["name"]: item for item in self.catalog()})
+                if pre_err and step.tool in {"system.shell", "whatsapp.send"}:
+                    result = {"ok": False, "reason": pre_err}
+                    failure = pre_err
+                else:
+                    if (
+                        step.tool in _IMAGE_TOOL_NAMES
+                        and not _is_valid_image_b64((step.arguments or {}).get("image_b64"))
+                        and not str((step.arguments or {}).get("path") or (step.arguments or {}).get("image_path") or "").strip()
+                        and any(
+                            prev.id < step.id and prev.status == "failed" and "screenshot" in prev.tool
+                            for prev in run.steps
+                        )
+                    ):
+                        raise RuntimeError("No image available because screenshot capture failed")
+                    result = await self._invoke_step_with_timeout(
+                        step.tool, step.arguments, approved=explicitly_approved, run=run, backend=backend
                     )
-                ):
-                    raise RuntimeError("No image available because screenshot capture failed")
-                result = await self._invoke_step_with_timeout(
-                    step.tool, step.arguments, approved=explicitly_approved, run=run, backend=backend
-                )
-                failure = _result_has_failure(result)
+                    failure = self._verify_step_outcome(step, result)
                 # If plugin requires approval dynamically despite tool safety tag
                 if (
                     isinstance(result, Mapping)
@@ -2948,7 +3066,7 @@ class WorklistOrchestrator:
                     )
                     sr = getattr(self, "semantic_router", None)
                     if sr is not None:
-                        sl.sync_into_router(sr)
+                        sl.sync_into_router(sr, min_uses=1)
                 except Exception:  # noqa: BLE001
                     pass
         if persist_memory:

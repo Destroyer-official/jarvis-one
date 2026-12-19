@@ -228,6 +228,7 @@ function switchView(name) {
   } else if (name === "memory") {
     loadMemoryPane();
     loadBriefAndSkills();
+    loadGepaStatus();
   } else if (name === "plugins") {
     loadPlugins();
     loadSchedules();
@@ -618,7 +619,7 @@ async function loadWhatsAppStatus() {
     const s = await api("/api/whatsapp/status");
     const pill = $("#wa-conn-pill");
     if (pill) {
-      const ok = Boolean(s?.enabled && (s?.bridge_reachable || s?.connected));
+      const ok = Boolean(s?.enabled && (s?.reachable || s?.available || s?.bridge_reachable || s?.connected));
       pill.textContent = ok ? "ONLINE" : s?.enabled ? "BRIDGE WAIT" : "DISABLED";
       pill.className = `state-pill ${ok ? "ok" : s?.enabled ? "warn" : "bad"}`;
     }
@@ -774,6 +775,8 @@ function summarizeEvent(ev) {
   const p = ev.payload || ev.data || {};
   if (t === "whatsapp.received") return `Inbound from •••${p.sender_last4 || "????"}: ${p.message || ""}`;
   if (t === "whatsapp.inbound") return `Replied (${p.decision || p.outcome}${p.duration_ms ? ", " + fmtMs(p.duration_ms) : ""}): ${p.reply || p.message || ""}`;
+  if (t === "whatsapp.bridge_degraded") return `BRIDGE DOWN (${p.down_seconds || "?"}s): ${p.error || p.bridge_url || ""}`;
+  if (t === "whatsapp.bridge_recovered") return `BRIDGE RECOVERED: ${p.bridge_url || ""}`;
   if (t === "agent.received") return `Run ${p.run_id || ""}: ${p.goal || ""}`;
   if (t === "agent.thinking") return `Model ${p.backend || "auto"} (${fmtMs(p.plan_ms)}) -> ${p.intent} (${p.step_count || 0} steps)${p.thinking ? "\n" + p.thinking : ""}`;
   if (t === "agent.step_start") return `Executing #${p.step?.id || ""} ${p.step?.tool || ""}: ${JSON.stringify(p.step?.arguments || {})}`.slice(0, 200);
@@ -1091,6 +1094,22 @@ async function loadLayer0Status() {
     box.textContent = `AST Graph: ${cg.files ?? 0} files / ${cg.symbols ?? 0} symbols / ${cg.calls ?? 0} calls\nFile Search: ${be.file_search_engine || "—"} | Code Engine: ${be.code_graph_engine || "—"}\nAmbient: ${win} | Git: ${br} | Skills: ${d.skills_count ?? 0}`;
   } catch (err) {
     box.textContent = `Layer 0 unavailable: ${err.message}`;
+  }
+}
+
+async function loadGepaStatus() {
+  const box = $("#gepa-status-box");
+  if (!box) return;
+  try {
+    const d = await api("/api/gepa/status");
+    const l = d?.latest;
+    if (!l) {
+      box.textContent = `No GEPA eval runs yet (${d?.canonical_cases ?? 12} canonical tasks ready).`;
+      return;
+    }
+    box.textContent = `Run #${l.id} (${l.label})\nTop1: ${(Number(l.route_top1_acc) * 100).toFixed(1)}% | Top3: ${(Number(l.route_top3_acc) * 100).toFixed(1)}%\nFast-Path: ${(Number(l.fast_path_acc) * 100).toFixed(1)}% | Menu Recall: ${(Number(l.menu_recall) * 100).toFixed(1)}%\nAvg Latency: ${Number(l.avg_latency_ms).toFixed(2)}ms | Menu Tokens: ${Math.round(Number(l.est_menu_tokens || 0))}`;
+  } catch (err) {
+    box.textContent = `GEPA status error: ${err.message}`;
   }
 }
 
@@ -1843,6 +1862,36 @@ function bindUI() {
       showAlert(`Curate failed: ${err.message}`);
     }
   });
+  $("#run-gepa-btn")?.addEventListener("click", async () => {
+    const box = $("#gepa-status-box");
+    if (box) box.textContent = "Running offline GEPA Pareto evaluation…";
+    try {
+      await api("/api/gepa/eval?label=hud-manual", { method: "POST", body: JSON.stringify({}) });
+      await loadGepaStatus();
+    } catch (err) {
+      if (box) box.textContent = `GEPA eval error: ${err.message}`;
+    }
+  });
+  $("#delegate-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const role = ($("#delegate-role")?.value || "researcher").trim();
+    const goal = ($("#delegate-goal")?.value || "").trim();
+    if (!goal) return;
+    try {
+      showAlert(`Delegating [${role}] sub-worker…`);
+      const res = await api("/api/agent/delegate", {
+        method: "POST",
+        body: JSON.stringify({ role, goal, session_id: state.sessionId }),
+      });
+      $("#delegate-goal").value = "";
+      state.selectedRunId = res.run_id;
+      showAlert(`Sub-worker [${role}] finished (${res.status}) · run ${res.run_id}`);
+      await loadRuns();
+      inspectRun(res);
+    } catch (err) {
+      showAlert(`Delegation failed: ${err.message}`);
+    }
+  });
 
   $("#memory-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1927,6 +1976,7 @@ async function bootData() {
     loadRuns(),
     loadMemoryPane(),
     loadBriefAndSkills(),
+    loadGepaStatus(),
   ]);
 }
 
