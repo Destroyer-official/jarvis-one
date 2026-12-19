@@ -1486,7 +1486,20 @@ def _resolve_within(
         return None
     path = _normalize_path_input(str(value))
     if not path.is_absolute():
-        path = REPO_ROOT / path
+        parts = path.parts
+        first = parts[0].lower() if parts else ""
+        if first in USER_FOLDERS and first != "home":
+            home_path = (home or Path.home()).resolve()
+            rel_name = USER_FOLDERS[first]
+            cand = home_path / rel_name
+            onedrive_cand = home_path / "OneDrive" / rel_name
+            if not cand.exists() and onedrive_cand.is_dir():
+                base = onedrive_cand
+            else:
+                base = cand
+            path = base.joinpath(*parts[1:]) if len(parts) > 1 else base
+        else:
+            path = REPO_ROOT / path
     try:
         resolved = path.resolve()
     except OSError:

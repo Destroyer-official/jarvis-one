@@ -222,3 +222,34 @@ def test_sleep_brief_deduplicates_consecutive_tools_and_orchestrator_attaches_sy
     orch._record_blackboard(run, step)
     assert any("my_target_fn" in s for s in run.blackboard.get("symbol_matches", []))
 
+
+def test_desktop_relative_path_resolves_to_home_and_fast_plan_os_commands(tmp_path):
+    from pathlib import Path
+    from jarvis_one.platform import system_ops
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator
+
+    fake_home = tmp_path / "user_home"
+    (fake_home / "Desktop").mkdir(parents=True)
+    resolved = system_ops._resolve_within("Desktop/fesso", home=fake_home)
+    assert resolved == (fake_home / "Desktop" / "fesso").resolve()
+
+    by_name = {
+        "system.power": {"safety": "dangerous"},
+        "system.volume_set": {"safety": "caution"},
+        "system.mkdir": {"safety": "caution"},
+        "system.files": {"safety": "safe"},
+    }
+    p_sleep = WorklistOrchestrator._try_fast_plan("sleep my pc", by_name)
+    assert p_sleep is not None and p_sleep[1][0].tool == "system.power" and p_sleep[1][0].arguments == {"action": "sleep"}
+
+    p_mkdir = WorklistOrchestrator._try_fast_plan("create fesso name foldr in my desktop", by_name)
+    assert p_mkdir is not None and p_mkdir[1][0].tool == "system.mkdir"
+    assert Path(p_mkdir[1][0].arguments["path"]) == Path.home() / "Desktop" / "fesso"
+
+    p_vol = WorklistOrchestrator._try_fast_plan("set volume to 50", by_name)
+    assert p_vol is not None and p_vol[1][0].tool == "system.volume_set" and p_vol[1][0].arguments == {"action": "set", "level": 50}
+
+    p_drv = WorklistOrchestrator._try_fast_plan("list files on D:\\", by_name)
+    assert p_drv is not None and p_drv[1][0].tool == "system.files" and p_drv[1][0].arguments == {"folder": "D:\\"}
+
+

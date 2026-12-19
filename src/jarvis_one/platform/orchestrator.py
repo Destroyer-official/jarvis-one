@@ -1404,9 +1404,12 @@ class WorklistOrchestrator:
             f"- {t['name']} [{t['safety']}]: {str(t['description']).split('.', 1)[0][:68]} args={_compact_schema(t.get('parameters'))}"
             for t in menu
         ]
+        home_dir = Path.home()
+        desk_dir = home_dir / "Desktop"
         system = (
             "JARVIS ONE task planner (Windows OS; never emit Unix-only shell commands like cat/grep/rm). Output ONLY valid JSON: "
             '{"intent":"action"|"chat","goal_summary":"...","steps":[{"title":"...","tool":"...","arguments":{}}]}.\n'
+            f"Paths: Home={home_dir}, Desktop={desk_dir}, Downloads={home_dir / 'Downloads'}, Documents={home_dir / 'Documents'}, Repo={REPO_ROOT}.\n"
             "Rules:\n"
             "1. intent='action' for live PC/OS/disks/apps/processes/files/Desktop/WhatsApp/screenshots/web/scheduling/plugins/teams. Never guess live data.\n"
             "2. Web search->research.deep_run; URL fetch->research.fetch_url; any PC drive/folder/Desktop/files (C:\\, D:\\, E:\\, etc.)->system.files/system.files_search/system.file_read; WhatsApp->whatsapp.send(to,path/text); "
@@ -1431,13 +1434,11 @@ class WorklistOrchestrator:
         goal: str,
         by_name: Mapping[str, Mapping[str, Any]],
     ) -> Optional[tuple[str, list[WorklistStep]]]:
-        """0 ms deterministic fast-path for clean single-intent read-only queries."""
-        text = re.sub(r"\s+", " ", (goal or "").strip().lower()).rstrip("?.!")
-        if not text or len(text) > 85:
+        """0 ms deterministic fast-path for clean single-intent OS & read-only commands."""
+        raw_clean = re.sub(r"\s+", " ", (goal or "").strip()).rstrip("?.!")
+        text = raw_clean.lower()
+        if not text or len(text) > 95:
             return None
-        if re.search(r"\b(and|then|after|create|write|edit|delete|remove|trash|send|whatsapp|run|execute|research|screenshot)\b", text):
-            if "files and folders" not in text:
-                return None
 
         def _make(tool: str, title: str, arguments: Optional[dict[str, Any]] = None) -> Optional[tuple[str, list[WorklistStep]]]:
             meta = by_name.get(tool)
@@ -1453,6 +1454,58 @@ class WorklistOrchestrator:
                 )
             ]
 
+        # Compound goals go to the full planner
+        if re.search(r"\b(and|then|after|edit|delete|remove|trash|send|whatsapp|research)\b", text):
+            if "files and folders" not in text:
+                return None
+
+        # Power actions (0 ms instead of ~60s planner swap)
+        if re.fullmatch(r"(?:please\s+)?(?:put\s+(?:my\s+|the\s+)?pc\s+to\s+sleep|sleep\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|system)|sleep)", text):
+            return _make("system.power", "Sleep PC", {"action": "sleep"})
+        if re.fullmatch(r"(?:please\s+)?hibernate(?:\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|system))?", text):
+            return _make("system.power", "Hibernate PC", {"action": "hibernate"})
+        if re.fullmatch(r"(?:please\s+)?(?:restart|reboot)(?:\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|system))?", text):
+            return _make("system.power", "Restart PC", {"action": "restart"})
+        if re.fullmatch(r"(?:please\s+)?(?:shutdown|shut\s+down|turn\s+off)(?:\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|system))?", text):
+            return _make("system.power", "Shutdown PC", {"action": "shutdown"})
+        if re.fullmatch(r"(?:please\s+)?(?:log\s*off|sign\s+out)", text):
+            return _make("system.power", "Log off", {"action": "logoff"})
+
+        # Volume shortcuts
+        if re.fullmatch(r"(?:please\s+)?mute(?:\s+(?:the\s+)?(?:volume|sound|audio))?", text):
+            return _make("system.volume_set", "Mute volume", {"action": "mute"})
+        if re.fullmatch(r"(?:please\s+)?unmute(?:\s+(?:the\s+)?(?:volume|sound|audio))?", text):
+            return _make("system.volume_set", "Unmute volume", {"action": "unmute"})
+        vol_match = re.fullmatch(r"(?:please\s+)?set\s+(?:the\s+)?volume\s+(?:to\s+)?(\d{1,3})%?", text)
+        if vol_match:
+            lvl = max(0, min(100, int(vol_match.group(1))))
+            return _make("system.volume_set", f"Set volume to {lvl}%", {"action": "set", "level": lvl})
+
+        # Create folder in Desktop / Downloads / Documents / Pictures / Music / Videos (handles typos like "foldr")
+        mkdir_m1 = re.fullmatch(
+            r"(?:please\s+)?(?:create|make)\s+(?:a\s+)?(?:new\s+)?fold(?:er|r)\s+(?:named?\s+)?([a-zA-Z0-9._-]+)\s+(?:on|in)\s+(?:my\s+|the\s+)?(desktop|documents|downloads|pictures|music|videos)",
+            raw_clean,
+            re.IGNORECASE,
+        )
+        mkdir_m2 = re.fullmatch(
+            r"(?:please\s+)?(?:create|make)\s+(?:a\s+)?(?:new\s+)?([a-zA-Z0-9._-]+)\s+(?:name(?:d)?\s+)?fold(?:er|r)\s+(?:on|in)\s+(?:my\s+|the\s+)?(desktop|documents|downloads|pictures|music|videos)",
+            raw_clean,
+            re.IGNORECASE,
+        )
+        mkdir_m = mkdir_m1 or mkdir_m2
+        if mkdir_m:
+            fname = mkdir_m.group(1).strip()
+            folder_key = mkdir_m.group(2).lower()
+            real_target = Path.home() / folder_key.capitalize() / fname
+            return _make("system.mkdir", f"Create folder {fname} on {folder_key.capitalize()}", {"path": str(real_target)})
+
+        # Screenshot
+        if re.fullmatch(r"(?:please\s+)?(?:take\s+a\s+|capture\s+)?screenshot", text):
+            return _make("automation.screenshot", "Take screenshot")
+
+        if re.search(r"\b(create|write|run|execute|screenshot)\b", text):
+            return None
+
         if re.fullmatch(r"(?:what(?:'s|\s+is)?\s+(?:the\s+)?(?:current\s+|local\s+)?time(?:\s+now)?|what\s+time\s+is\s+it(?:\s+now)?|(?:current|local|check|tell\s+me\s+(?:the\s+)?)\s*time)", text):
             return _make("system.time", "Check local time")
         if re.fullmatch(r"(?:check\s+|show\s+|get\s+)?(?:my\s+)?(?:disk\s+(?:space|usage)|storage(?:\s+usage)?|disks)", text):
@@ -1461,6 +1514,14 @@ class WorklistOrchestrator:
             return _make("system.info", "Check OS and system info")
         if re.fullmatch(r"(?:list\s+|show\s+|check\s+)?(?:my\s+)?(?:running\s+)?processes", text):
             return _make("system.processes", "List running processes")
+        drive_match = re.fullmatch(
+            r"(?:list|show|scan)\s+(?:all\s+)?(?:the\s+)?files(?:\s+and\s+folders)?\s+(?:in|on)\s+([a-zA-Z]):\\?(?:\s+drive)?",
+            raw_clean,
+            re.IGNORECASE,
+        )
+        if drive_match:
+            drv = f"{drive_match.group(1).upper()}:\\"
+            return _make("system.files", f"List files on {drv}", {"folder": drv})
         folder_match = re.fullmatch(
             r"(?:list|show)\s+(?:all\s+)?(?:the\s+)?files(?:\s+and\s+folders)?\s+(?:in|on)\s+(?:my\s+|the\s+)?(home|desktop|documents|downloads|pictures|music|videos|artifacts)(?:\s+(?:folder|directory|dir))?",
             text,
