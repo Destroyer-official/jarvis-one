@@ -229,6 +229,7 @@ function switchView(name) {
     loadMemoryPane();
     loadBriefAndSkills();
     loadGepaStatus();
+    loadBiomimeticStatus();
   } else if (name === "plugins") {
     loadPlugins();
     loadSchedules();
@@ -1097,6 +1098,23 @@ async function loadLayer0Status() {
   }
 }
 
+async function loadBiomimeticStatus() {
+  const box = $("#bio-status-box");
+  if (!box) return;
+  try {
+    const [bio, har] = await Promise.all([
+      api("/api/biomimetic/status"),
+      api("/api/harness/status").catch(() => null),
+    ]);
+    const net = bio?.active_by_network || {};
+    const cfg = har?.active || {};
+    const errs = Object.entries(har?.critic?.counts_by_class || {}).map(([k, v]) => `${k}:${v}`).join(", ") || "none";
+    box.textContent = `Nets: world=${net.world ?? 0} exp=${net.experience ?? 0} obs=${net.observation ?? 0} opn=${net.opinion ?? 0}\nEdges: ${bio?.edges_total ?? 0} | Superseded: ${bio?.superseded_total ?? 0} | Gate: ${bio?.gate_threshold ?? 0.25}\nHarness: v=${cfg.vector_w ?? 0.55} bm25=${cfg.bm25_w ?? 0.25} g=${cfg.graph_w ?? 0.2} (k=${cfg.top_k ?? 8}) score=${Number(cfg.score || 0).toFixed(3)}\nCritic: ${errs}`;
+  } catch (err) {
+    box.textContent = `Biomimetic error: ${err.message}`;
+  }
+}
+
 async function loadGepaStatus() {
   const box = $("#gepa-status-box");
   if (!box) return;
@@ -1872,6 +1890,28 @@ function bindUI() {
       if (box) box.textContent = `GEPA eval error: ${err.message}`;
     }
   });
+  $("#bio-decay-btn")?.addEventListener("click", async () => {
+    const box = $("#bio-status-box");
+    if (box) box.textContent = "Running biomimetic decay & consolidation…";
+    try {
+      const res = await api("/api/biomimetic/consolidate", { method: "POST", body: JSON.stringify({}) });
+      showAlert(`Consolidated: decayed=${res?.decayed ?? 0}, pruned=${res?.pruned ?? 0}`);
+      await loadBiomimeticStatus();
+    } catch (err) {
+      if (box) box.textContent = `Consolidate error: ${err.message}`;
+    }
+  });
+  $("#harness-evolve-btn")?.addEventListener("click", async () => {
+    const box = $("#bio-status-box");
+    if (box) box.textContent = "Evolving retrieval fusion weights against GEPA…";
+    try {
+      const res = await api("/api/harness/evolve?label=hud-evolve", { method: "POST", body: JSON.stringify({}) });
+      showAlert(`Harness evolve: score=${Number(res?.score || 0).toFixed(4)} promoted=${Boolean(res?.promoted)}`);
+      await Promise.all([loadBiomimeticStatus(), loadGepaStatus()]);
+    } catch (err) {
+      if (box) box.textContent = `Evolve error: ${err.message}`;
+    }
+  });
   $("#delegate-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const role = ($("#delegate-role")?.value || "researcher").trim();
@@ -1977,6 +2017,7 @@ async function bootData() {
     loadMemoryPane(),
     loadBriefAndSkills(),
     loadGepaStatus(),
+    loadBiomimeticStatus(),
   ]);
 }
 

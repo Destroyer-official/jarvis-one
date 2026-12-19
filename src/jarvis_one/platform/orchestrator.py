@@ -550,7 +550,9 @@ class WorklistOrchestrator:
 
     def _init_layer_extensions(self) -> None:
         from .ambient_context import AmbientContextBus
+        from .biomimetic_memory import BiomimeticMemory
         from .code_graph import CodeGraph
+        from .critic_harness import GroundedCritic, HarnessEvolver
         from .semantic_router import build_default_router
         from .skill_loop import SkillLoop
         from .sleep_compute import SleepTimeCompute
@@ -568,6 +570,12 @@ class WorklistOrchestrator:
             skills_dir=(self.checkpoint_dir / "learned_skills") if isolated else None,
             db_path=(self.checkpoint_dir / "skills_curator.sqlite") if isolated else None,
         )
+        self.biomimetic = BiomimeticMemory(
+            db_path=(self.checkpoint_dir / "biomimetic.sqlite") if isolated else None
+        )
+        critic_db = (self.checkpoint_dir / "critic_harness.sqlite") if isolated else None
+        self.critic = GroundedCritic(db_path=critic_db)
+        self.harness = HarnessEvolver(db_path=critic_db)
         try:
             self.skill_loop.sync_into_router(self.semantic_router, min_uses=1)
         except Exception:  # noqa: BLE001
@@ -2955,6 +2963,53 @@ class WorklistOrchestrator:
                     self._record_blackboard(run, step)
             step.duration_ms = (time.perf_counter() - t0) * 1000.0
             self._record_execution_audit(run, step)
+            critic = getattr(self, "critic", None)
+            bio = getattr(self, "biomimetic", None)
+            if step.status == "failed" and step.error:
+                diag = (
+                    critic.diagnose_symbolic(run_id=run.run_id, tool=step.tool, error=step.error, arguments=step.arguments)
+                    if critic is not None
+                    else None
+                )
+                if bio is not None:
+                    try:
+                        exp = bio.retain(
+                            f"Failed {step.tool}: {step.error[:200]}",
+                            network="experience",
+                            entity=step.tool,
+                            session_id=run.session_id,
+                            importance=0.72,
+                            bypass_gate=True,
+                        )
+                        if diag and exp.get("node_id"):
+                            op = bio.retain(
+                                f"[{diag['failure_class']}] {diag['recommendation']}",
+                                network="opinion",
+                                entity=step.tool,
+                                slot=diag["failure_class"],
+                                confidence=0.82,
+                                importance=0.8,
+                                session_id="__global__",
+                            )
+                            if op.get("node_id"):
+                                bio.link(int(exp["node_id"]), int(op["node_id"]), "causes", note=diag["failure_class"])
+                    except Exception:  # noqa: BLE001
+                        pass
+            elif step.status == "done" and bio is not None and any(
+                f.get("tool") == step.tool for f in (run.blackboard.get("failed_approaches") or [])
+            ):
+                try:
+                    bio.retain(
+                        f"Recovered via {step.tool} for goal: {run.goal[:120]}",
+                        network="observation",
+                        entity=step.tool,
+                        slot="recovery",
+                        confidence=0.88,
+                        importance=0.85,
+                        session_id="__global__",
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             if self.memory is not None and hasattr(self.memory, "record_reflexion"):
                 if step.status == "failed" and step.error:
                     self.memory.record_reflexion(

@@ -2663,3 +2663,95 @@ async def agent_delegate(req: DelegateSubworkerRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return run.to_dict()
+
+
+class BiomimeticRetainRequest(BaseModel):
+    content: str
+    network: str = "world"
+    entity: str = ""
+    slot: str = ""
+    confidence: float = 0.85
+    importance: float = 0.7
+    session_id: str = "__global__"
+    bypass_gate: bool = False
+
+
+@router.get("/api/biomimetic/status")
+async def biomimetic_status():
+    """Return 4-network biomimetic graph memory stats."""
+    from jarvis_one.platform.biomimetic_memory import BiomimeticMemory
+
+    orch = _state.get("orchestrator")
+    bio = getattr(orch, "biomimetic", None) or BiomimeticMemory()
+    return bio.stats()
+
+
+@router.post("/api/biomimetic/retain")
+async def biomimetic_retain(req: BiomimeticRetainRequest):
+    """Retain a node with SurprisalGate filtering & MutableRAG reconsolidation."""
+    from jarvis_one.platform.biomimetic_memory import BiomimeticMemory
+
+    orch = _state.get("orchestrator")
+    bio = getattr(orch, "biomimetic", None) or BiomimeticMemory()
+    return bio.retain(
+        req.content,
+        network=req.network,
+        entity=req.entity,
+        slot=req.slot,
+        confidence=req.confidence,
+        importance=req.importance,
+        session_id=req.session_id,
+        bypass_gate=req.bypass_gate,
+    )
+
+
+@router.post("/api/biomimetic/recall")
+async def biomimetic_recall(req: RouteQueryRequest):
+    """Recall active biomimetic graph nodes ranked by relevance × importance × confidence."""
+    from jarvis_one.platform.biomimetic_memory import BiomimeticMemory
+
+    orch = _state.get("orchestrator")
+    bio = getattr(orch, "biomimetic", None) or BiomimeticMemory()
+    return {"query": req.query, "nodes": bio.recall(req.query, top_k=req.top_k, cross_session=True)}
+
+
+@router.post("/api/biomimetic/consolidate")
+async def biomimetic_consolidate():
+    """Apply gentle importance decay & prune unused zero-reinforcement experience nodes."""
+    from jarvis_one.platform.biomimetic_memory import BiomimeticMemory
+
+    orch = _state.get("orchestrator")
+    bio = getattr(orch, "biomimetic", None) or BiomimeticMemory()
+    res = bio.apply_decay()
+    return {**res, "stats": bio.stats()}
+
+
+@router.get("/api/critic/history")
+async def critic_history(limit: int = Query(30, ge=1, le=200)):
+    """Return grounded symbolic/neural Critic failure diagnoses."""
+    from jarvis_one.platform.critic_harness import GroundedCritic
+
+    orch = _state.get("orchestrator")
+    critic = getattr(orch, "critic", None) or GroundedCritic()
+    return critic.history(limit=limit)
+
+
+@router.get("/api/harness/status")
+async def harness_status():
+    """Return active promoted retrieval fusion weights & critic summary."""
+    from jarvis_one.platform.critic_harness import HarnessEvolver
+
+    orch = _state.get("orchestrator")
+    ev = getattr(orch, "harness", None) or HarnessEvolver()
+    return {"active": ev.active_config(), "critic": ev.critic.history(limit=10)}
+
+
+@router.post("/api/harness/evolve")
+async def harness_evolve(label: str = "manual-evolve"):
+    """Evaluate bounded retrieval fusion candidates against fixed GEPA metrics."""
+    from jarvis_one.platform.critic_harness import HarnessEvolver
+
+    orch = _state.get("orchestrator")
+    sr = getattr(orch, "semantic_router", None)
+    ev = getattr(orch, "harness", None) or HarnessEvolver()
+    return ev.evolve_step(semantic_router=sr, orchestrator=orch, label=str(label or "manual-evolve"))

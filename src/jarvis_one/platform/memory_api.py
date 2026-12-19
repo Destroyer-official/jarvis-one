@@ -561,18 +561,29 @@ class MemoryAPI:
                 if fact_errors:
                     errors["semantic"] = "; ".join(fact_errors)
 
-            # 4. Archival (Chroma semantic, best-effort mirror)
+            # 4. Archival (Chroma semantic, best-effort mirror with SurprisalGate)
             if self.archival is not None:
-                try:
-                    self.archival.store_conversation(  # type: ignore[attr-defined]
-                        user_msg=user_input,
-                        assistant_msg=assistant_response,
-                        metadata={"session_id": session_id, "id": memory_id},
-                    )
-                    tiers_succeeded.append("archival")
-                except Exception as exc:  # noqa: BLE001
-                    errors["archival"] = _msg(exc)
-                    logger.debug("Archival write skipped: %s", exc)
+                gate = getattr(self, "_surprisal_gate", None)
+                if gate is None:
+                    from .biomimetic_memory import SurprisalGate
+
+                    gate = SurprisalGate(threshold=0.22)
+                    self._surprisal_gate = gate
+                gate_verdict = gate.evaluate(user_input, has_facts=bool(facts))
+                if not gate_verdict.get("novel", True):
+                    self._stats["archival_gated"] = self._stats.get("archival_gated", 0) + 1
+                    tiers_succeeded.append("archival_gated")
+                else:
+                    try:
+                        self.archival.store_conversation(  # type: ignore[attr-defined]
+                            user_msg=user_input,
+                            assistant_msg=assistant_response,
+                            metadata={"session_id": session_id, "id": memory_id, "surprisal": gate_verdict.get("surprisal")},
+                        )
+                        tiers_succeeded.append("archival")
+                    except Exception as exc:  # noqa: BLE001
+                        errors["archival"] = _msg(exc)
+                        logger.debug("Archival write skipped: %s", exc)
 
             # Honest counters: only a persisted primary counts as stored.
             if episodic_ok:
