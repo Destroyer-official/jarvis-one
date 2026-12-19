@@ -256,11 +256,16 @@ class WarmShellWorker:
         if self._proc is not None:
             self.restarts += 1
             self.stop()
-        argv = (
-            ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"]
-            if self.is_windows
-            else ["sh"]
-        )
+        if self.is_windows:
+            import shutil as _shutil
+            from .paths import REPO_ROOT as _REPO_ROOT
+
+            pwsh_local = _REPO_ROOT / "artifacts" / "tools" / "pwsh" / "pwsh.exe"
+            pwsh_bin = _shutil.which("pwsh") or _shutil.which("pwsh.exe") or (str(pwsh_local) if pwsh_local.is_file() else None)
+            shell_exe = pwsh_bin or "powershell.exe"
+            argv = [shell_exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"]
+        else:
+            argv = ["sh"]
         self._proc = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,

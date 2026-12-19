@@ -37,8 +37,11 @@ _SKIP_DIRS = frozenset(
 
 
 def detect_pc_search_backends() -> dict[str, Any]:
-    es_bin = shutil.which("es") or shutil.which("es.exe")
-    cbm_bin = shutil.which("codebase-memory-mcp")
+    repo_root = system_ops.REPO_ROOT
+    es_local = repo_root / "artifacts" / "tools" / "es" / "es.exe"
+    cbm_local = repo_root / "artifacts" / "tools" / "codebase-memory-mcp" / "codebase-memory-mcp.exe"
+    es_bin = shutil.which("es") or shutil.which("es.exe") or (str(es_local) if es_local.is_file() else None)
+    cbm_bin = shutil.which("codebase-memory-mcp") or (str(cbm_local) if cbm_local.is_file() else None)
     return {
         "everything_cli": es_bin,
         "codebase_memory_mcp": cbm_bin,
