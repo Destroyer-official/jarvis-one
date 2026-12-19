@@ -166,7 +166,7 @@ _ADAPTIVE_GOAL_RE = re.compile(
 
 _FOLLOWUP_ACTION_RE = re.compile(
     r"\b(then|after\s+that|based\s+on|using\s+that|send|whatsapp|forward|deliver|write|create|save|"
-    r"move|copy|delete|trash|remove|zip|archive|extract|read|open|summarize|ocr|describe|verify|run|execute)\b",
+    r"move|copy|delete|trash|remove|zip|archive|extract|read|open|ocr|describe|verify|run|execute)\b",
     re.IGNORECASE,
 )
 
@@ -2047,6 +2047,94 @@ class WorklistOrchestrator:
         new_args = parsed.get("arguments")
         return new_tool, dict(new_args) if isinstance(new_args, Mapping) else {}
 
+    @staticmethod
+    def _format_fast_answer(run: WorklistRun) -> Optional[str]:
+        """0 ms exact, zero-hallucination formatter for clean single-step OS/system results."""
+        if len(run.steps) != 1:
+            return None
+        step = run.steps[0]
+        if step.status != "done" or not isinstance(step.result, Mapping):
+            return None
+        res = step.result
+        if res.get("available") is False or res.get("ok") is False:
+            return None
+
+        def _gb(val: Any) -> str:
+            try:
+                return f"{float(val) / (1024 ** 3):.2f} GB"
+            except (TypeError, ValueError):
+                return str(val)
+
+        tool = step.tool
+        if tool == "system.time":
+            iso = res.get("local") or res.get("iso") or res.get("time") or res.get("utc") or ""
+            tz = res.get("timezone") or res.get("tz") or ""
+            if iso:
+                return f"Current local time: {iso}" + (f" ({tz})" if tz else "")
+            return None
+        if tool == "system.disks":
+            disks = res.get("disks") or []
+            if not disks:
+                return "No disk partitions reported."
+            lines = ["Disk usage:"]
+            for d in disks:
+                mp = d.get("mountpoint") or d.get("device") or "?"
+                lines.append(
+                    f"- {mp} {_gb(d.get('free'))} free / {_gb(d.get('total'))} total ({d.get('percent', '?')}% used)"
+                )
+            return "\n".join(lines)
+        if tool == "system.info":
+            cpu = res.get("cpu") or {}
+            mem = res.get("memory") or {}
+            os_str = f"{res.get('os', '')} {res.get('os_release', '')}".strip()
+            lines = [f"System: {os_str or 'unknown'}"]
+            if cpu:
+                lines.append(f"- CPU: {cpu.get('percent', '?')}% ({cpu.get('logical', '?')} threads)")
+            if mem:
+                lines.append(
+                    f"- RAM: {_gb(mem.get('used'))} used / {_gb(mem.get('total'))} total ({mem.get('percent', '?')}% used, {_gb(mem.get('available'))} free)"
+                )
+            disk = res.get("disk") or {}
+            if disk.get("total"):
+                lines.append(
+                    f"- Disk ({disk.get('path', '')}): {_gb(disk.get('free'))} free / {_gb(disk.get('total'))} total ({disk.get('percent', '?')}% used)"
+                )
+            return "\n".join(lines)
+        if tool == "system.files":
+            files = res.get("files") or []
+            target = res.get("path") or res.get("folder") or ""
+            if not files:
+                return f"No matching files found in {target}."
+            lines = [f"Files in {target} ({len(files)} shown):"]
+            for f in files[:25]:
+                kind = "dir" if f.get("is_dir") else "file"
+                lines.append(f"- {f.get('name')} ({kind})")
+            if len(files) > 25:
+                lines.append(f"- …and {len(files) - 25} more")
+            return "\n".join(lines)
+        if tool == "system.mkdir":
+            dinfo = res.get("directory") or {}
+            dpath = dinfo.get("path") or (step.arguments or {}).get("path") or ""
+            return f"Folder created at `{dpath}`."
+        if tool == "system.power":
+            act = res.get("action") or (step.arguments or {}).get("action") or "power"
+            if res.get("decision") == "dry_run":
+                return f"Power action `{act}` planned (dry-run only)."
+            return f"Executed power action `{act}` (OS exit code {res.get('returncode', 0)})."
+        if tool == "system.volume_set":
+            act = (step.arguments or {}).get("action") or res.get("action") or "updated"
+            lvl = (step.arguments or {}).get("level")
+            return f"Volume {act}" + (f" ({lvl}%)" if lvl is not None else "") + "."
+        if tool == "system.processes":
+            procs = res.get("processes") or []
+            if not procs:
+                return "No running processes reported."
+            lines = [f"Top processes ({len(procs)} shown):"]
+            for p in procs[:15]:
+                lines.append(f"- {p.get('name')} (PID {p.get('pid')}): CPU {p.get('cpu_percent', 0)}%")
+            return "\n".join(lines)
+        return None
+
     async def _synthesize(
         self,
         run: WorklistRun,
@@ -2061,6 +2149,11 @@ class WorklistOrchestrator:
             )
         if self.models is None:
             return run.goal_summary or "Done."
+
+        # Fast zero-hallucination formatting for single-step OS/system results (<1 ms vs 5-23s LLM call)
+        fast_answer = self._format_fast_answer(run)
+        if fast_answer is not None:
+            return fast_answer
 
         if run.intent == "chat" and not run.steps:
             is_casual = bool(_CASUAL_SHORT_RE.match(run.goal))
@@ -2361,6 +2454,14 @@ class WorklistOrchestrator:
             return []
         if not has_failure and not _ADAPTIVE_GOAL_RE.search(run.goal):
             return []
+        # Prevent runaway replan loops on short read-only inspect runs that already succeeded
+        if (
+            not has_failure
+            and run.steps
+            and all(s.status == "done" and s.tool in _READONLY_INSPECT_TOOLS for s in run.steps)
+            and run._replans_used >= 1
+        ):
+            return []
 
         remaining = max(1, run.max_steps_limit - len(run.steps))
         menu = self.select_tool_menu(
@@ -2378,6 +2479,11 @@ class WorklistOrchestrator:
         found_files = [str(f) for f in (run.blackboard.get("found_files") or [])[-6:]]
         failed_list = list(run.blackboard.get("failed_approaches") or [])
         failed_sigs = {str(f.get("sig") or "") for f in failed_list}
+        done_readonly_sigs = {
+            self._step_signature(s.tool, s.arguments)
+            for s in run.steps
+            if s.status == "done" and s.tool in _READONLY_INSPECT_TOOLS
+        }
         failed_text = "\n".join(
             f"- {f.get('tool')}: {f.get('error')}" for f in failed_list[-5:]
         )
@@ -2441,8 +2547,8 @@ class WorklistOrchestrator:
             if tool_name == "system.shell" and not clean_args.get("command") and not clean_args.get("argv"):
                 continue
             sig = self._step_signature(tool_name, clean_args)
-            # Loop breaker: refuse exact repeat of a previously failed approach
-            if sig in failed_sigs:
+            # Loop breaker: refuse exact repeat of a failed call OR already-succeeded read-only inspect call
+            if sig in failed_sigs or sig in done_readonly_sigs:
                 continue
             added.append(
                 WorklistStep(

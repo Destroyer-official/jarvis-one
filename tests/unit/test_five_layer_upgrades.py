@@ -260,4 +260,43 @@ def test_desktop_relative_path_resolves_to_home_and_fast_plan_os_commands(tmp_pa
     assert system_ops.power_plan("lock", system_name="Windows")["argv"] == ["rundll32.exe", "user32.dll,LockWorkStation"]
 
 
+def test_fast_answer_formatter_exact_and_zero_hallucination():
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, WorklistRun, WorklistStep
+
+    run_disk = WorklistRun(
+        run_id="rd1",
+        session_id="s1",
+        goal="check my disk space",
+        steps=[
+            WorklistStep(
+                id=1,
+                title="Disks",
+                tool="system.disks",
+                status="done",
+                result={"available": True, "disks": [{"mountpoint": "C:\\", "free": 10 * 1024**3, "total": 100 * 1024**3, "percent": 90.0}]},
+            )
+        ],
+    )
+    ans = WorklistOrchestrator._format_fast_answer(run_disk)
+    assert ans is not None and "10.00 GB free / 100.00 GB total (90.0% used)" in ans
+
+    run_info = WorklistRun(
+        run_id="ri1",
+        session_id="s1",
+        goal="check cpu and ram",
+        steps=[
+            WorklistStep(
+                id=1,
+                title="Info",
+                tool="system.info",
+                status="done",
+                result={"available": True, "os": "Windows", "os_release": "11", "cpu": {"percent": 12.5, "logical": 4}, "memory": {"used": 4 * 1024**3, "total": 16 * 1024**3, "available": 12 * 1024**3, "percent": 25.0}},
+            )
+        ],
+    )
+    ans_info = WorklistOrchestrator._format_fast_answer(run_info)
+    assert ans_info is not None and "12.5%" in ans_info and "4.00 GB used / 16.00 GB total" in ans_info
+
+
+
 
