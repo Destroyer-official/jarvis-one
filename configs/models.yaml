@@ -22,12 +22,6 @@ local_gguf:
       context: 4096
       capabilities: [reasoning, planning, tool_calling, chat, knowledge]
 
-ollama:
-  host: http://localhost:11434
-  default: qwen2.5:3b
-  models:
-    - qwen2.5:3b
-
 embeddings:
   provider: sentence_transformers
   model: models/jarvis/memory_embedder
