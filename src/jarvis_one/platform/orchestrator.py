@@ -1414,7 +1414,7 @@ class WorklistOrchestrator:
             "1. intent='action' for live PC/OS/disks/apps/processes/files/Desktop/WhatsApp/screenshots/web/scheduling/plugins/teams. Never guess live data.\n"
             "2. Web search->research.deep_run; URL fetch->research.fetch_url; any PC drive/folder/Desktop/files (C:\\, D:\\, E:\\, etc.)->system.files/system.files_search/system.file_read; WhatsApp->whatsapp.send(to,path/text); "
             "memory->memory.remember/memory.recall/memory.graph_query; screen->automation.screenshot+vision.describe/omniparser.ground; missing tools->forge.create(mode='llm')->forge.enable; self-upgrade->forge.upgrade; "
-            "write/save text/JSON/code files directly->system.file_write(path,content); run Python/PowerShell commands->system.shell(argv=['python','-c',\"from pathlib import Path; ...\"]) (use argv list, NEVER Unix '&&' or cat/grep/rm); teams->agent.think/verify/collaborate.\n"
+            "write/save text/JSON/code files directly->system.file_write(path,content) (auto-creates parent dirs; NEVER call system.mkdir on a file path); run Python/PowerShell commands->system.shell(argv=['python','-c',\"from pathlib import Path; ...\"]) (use argv list or forward slashes in Windows paths, NEVER Unix '&&' or cat/grep/rm); teams->agent.think/verify/collaborate.\n"
             "3. intent='chat' for greetings, personal facts ('remember...', 'my ...'), or recall ('what is my...').\n"
             f"4. Handle casual typos naturally. Max {max_steps} steps; use ONLY exact Available Tools names and arg keys.\n"
             'Ex: "send a.txt from desktop via whatsapp 9064140129" -> '
@@ -2133,6 +2133,12 @@ class WorklistOrchestrator:
             for p in procs[:15]:
                 lines.append(f"- {p.get('name')} (PID {p.get('pid')}): CPU {p.get('cpu_percent', 0)}%")
             return "\n".join(lines)
+        if tool == "automation.screenshot":
+            spath = res.get("path") or res.get("file") or ""
+            dims = f"{res.get('width')}x{res.get('height')}" if res.get("width") and res.get("height") else ""
+            if spath:
+                return f"Screenshot captured{f' ({dims})' if dims else ''} and saved to `{spath}`."
+            return f"Screenshot captured{f' ({dims})' if dims else ''}."
         return None
 
     async def _synthesize(
@@ -2345,6 +2351,25 @@ class WorklistOrchestrator:
                 cleaned_args[clean_k] = v
         if cleaned_args != raw_args:
             step.arguments = cleaned_args
+
+        # Guard: if a small LLM emits system.mkdir on a file path also targeted by system.file_write, mkdir its parent dir instead.
+        if step.tool == "system.mkdir":
+            import os as _os
+
+            raw_dir = str((step.arguments or {}).get("path") or "").strip()
+            if raw_dir:
+                norm_dir = _os.path.normcase(_os.path.normpath(raw_dir))
+                for later in run.steps:
+                    if later.id <= step.id or later.tool != "system.file_write":
+                        continue
+                    fw_path = str((later.arguments or {}).get("path") or "").strip()
+                    if fw_path and _os.path.normcase(_os.path.normpath(fw_path)) == norm_dir:
+                        parent_dir = str(Path(raw_dir).parent)
+                        if parent_dir and parent_dir != raw_dir:
+                            args = dict(step.arguments or {})
+                            args["path"] = parent_dir
+                            step.arguments = args
+                        break
 
         if step.tool in _IMAGE_TOOL_NAMES:
             args = dict(step.arguments or {})

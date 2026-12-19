@@ -114,8 +114,18 @@ def _load_plugins_file(settings: dict[str, Any]) -> dict[str, Any]:
 
 
 def _normalize_python_c_source(src: str) -> str:
-    """Repair literal ``\\n`` outside quotes when LLMs double-escape ``python -c`` scripts."""
-    if not isinstance(src, str) or "\\n" not in src:
+    """Repair literal ``\\n`` outside quotes and unescaped Windows drive paths in ``python -c`` scripts."""
+    if not isinstance(src, str):
+        return src
+    import re as _re
+
+    if _re.search(r"['\"][A-Za-z]:\\", src):
+        src = _re.sub(
+            r"(?<![rR])(['\"])([A-Za-z]:\\[^'\"]*)(['\"])",
+            lambda m: m.group(1) + m.group(2).replace("\\", "/") + m.group(3),
+            src,
+        )
+    if "\\n" not in src:
         return src
     try:
         compile(src, "<string>", "exec")

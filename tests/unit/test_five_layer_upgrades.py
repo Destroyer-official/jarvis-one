@@ -297,6 +297,40 @@ def test_fast_answer_formatter_exact_and_zero_hallucination():
     ans_info = WorklistOrchestrator._format_fast_answer(run_info)
     assert ans_info is not None and "12.5%" in ans_info and "4.00 GB used / 16.00 GB total" in ans_info
 
+    run_shot = WorklistRun(
+        run_id="rs1",
+        session_id="s1",
+        goal="take a screenshot",
+        steps=[
+            WorklistStep(
+                id=1,
+                title="Screenshot",
+                tool="automation.screenshot",
+                status="done",
+                result={"ok": True, "path": "data/screenshots/shot.png", "width": 1920, "height": 1080},
+            )
+        ],
+    )
+    ans_shot = WorklistOrchestrator._format_fast_answer(run_shot)
+    assert ans_shot is not None and "1920x1080" in ans_shot and "shot.png" in ans_shot
+
+
+def test_python_c_normalizes_unescaped_windows_drive_path_and_mkdir_guard(tmp_path):
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, WorklistRun, WorklistStep
+    from jarvis_one.plugins.system_os.plugin import _normalize_python_c_source
+
+    fixed = _normalize_python_c_source(r"from pathlib import Path; print(Path('D:\code\Side_projects\ai\artifacts\agent_e2e\calc.py'))")
+    assert "D:/code/Side_projects/ai/artifacts/agent_e2e/calc.py" in fixed
+
+    orch = WorklistOrchestrator(settings={}, checkpoint_dir=tmp_path / "wk")
+    target = str(tmp_path / "sub" / "calc.py")
+    s1 = WorklistStep(id=1, title="mkdir", tool="system.mkdir", arguments={"path": target})
+    s2 = WorklistStep(id=2, title="write", tool="system.file_write", arguments={"path": target, "content": "print(1)"})
+    run = WorklistRun(run_id="rmk1", session_id="s1", goal="create script", steps=[s1, s2])
+    orch._prepare_step_args(run, s1)
+    assert s1.arguments["path"] == str(tmp_path / "sub")
+
+
 
 
 
