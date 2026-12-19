@@ -2067,7 +2067,7 @@ class WorklistOrchestrator:
 
         tool = step.tool
         if tool == "system.time":
-            iso = res.get("local") or res.get("iso") or res.get("time") or res.get("utc") or ""
+            iso = res.get("local_time") or res.get("local") or res.get("iso") or res.get("time") or res.get("utc") or ""
             tz = res.get("timezone") or res.get("tz") or ""
             if iso:
                 return f"Current local time: {iso}" + (f" ({tz})" if tz else "")
