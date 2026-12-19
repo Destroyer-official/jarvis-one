@@ -339,6 +339,7 @@ class MemoryAPI:
 
     def _init_episodic_db(self) -> None:
         conn = sqlite3.connect(str(self.episodic_db))
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS conversations (
@@ -370,6 +371,7 @@ class MemoryAPI:
 
     def _init_procedural_db(self) -> None:
         conn = sqlite3.connect(str(self.procedural_db))
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS procedures (

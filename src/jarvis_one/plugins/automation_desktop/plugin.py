@@ -730,11 +730,24 @@ class DesktopAutomationPlugin(JarvisPlugin):
                 if target_win is None:
                     import ctypes
 
+                    try:
+                        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+                    except Exception:  # noqa: BLE001
+                        pass
                     hwnd = ctypes.windll.user32.GetForegroundWindow()
                     if hwnd:
                         target_win = desktop.window(handle=hwnd)
                 if target_win is None:
                     return {"available": True, "ok": False, "reason": "no matching window found", "nodes": []}
+                # Protect Code.exe from unsolicited background UIA walks (Chromium tree deadlock risk).
+                win_title_txt = str(target_win.window_text() or "")
+                if not needle and "visual studio code" in win_title_txt.lower():
+                    return {
+                        "available": True,
+                        "ok": False,
+                        "reason": "skipped implicit UIA walk on Code.exe (pass window_title explicitly to target VS Code)",
+                        "nodes": [],
+                    }
 
                 interactive_types = {
                     "Button", "Edit", "ComboBox", "CheckBox", "RadioButton",

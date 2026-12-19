@@ -25,6 +25,6 @@ jobs:
           python scripts/setup/download_models.py --list
       - name: Run offline unit and contract tests
         env:
-          PYTHONPATH: src
+          PYTHONPATH: src:.
         run: |
           pytest -q tests/unit tests/integration/test_gateway_contract.py tests/integration/test_gateway_lifespan.py tests/integration/test_whatsapp_inbound.py

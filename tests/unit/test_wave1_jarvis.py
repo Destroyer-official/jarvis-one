@@ -220,3 +220,44 @@ def test_whatsapp_watchdog_emits_degraded_and_recovered_events():
     assert [e[0] for e in events] == ["whatsapp.bridge_degraded"]
     asyncio.run(plugin._update_watchdog(reachable=True, error=None))
     assert [e[0] for e in events] == ["whatsapp.bridge_degraded", "whatsapp.bridge_recovered"]
+
+
+def test_whatsapp_brave_and_status_regression_fixes(tmp_path: Path):
+    import sys
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep, _result_has_failure
+
+    # 1) MCP JSON error inside text with is_error=False must be treated as failure
+    mcp_err = {"is_error": False, "text": '{"ok": false, "error": "net::ERR_NAME_NOT_RESOLVED"}'}
+    assert "ERR_NAME_NOT_RESOLVED" in (_result_has_failure(mcp_err) or "")
+
+    # 2) system.open alias normalization (url -> target)
+    orch = WorklistOrchestrator(checkpoint_dir=tmp_path / "ck")
+    run = WorklistRun(run_id="r1", session_id="wa-1", goal="open brave browser", intent="action")
+    step = WorklistStep(id=1, title="open", tool="system.open", arguments={"url": "https://example.com"})
+    orch._prepare_step_args(run, step)
+    assert step.arguments["target"] == "https://example.com"
+
+    # 3) Fast-path for opening Brave Browser on Windows (never Playwright)
+    if sys.platform == "win32":
+        fp = orch._try_fast_plan(
+            "open brave browser",
+            {"system.open": {"name": "system.open"}, "system.shell": {"name": "system.shell"}},
+        )
+        assert fp is not None
+        assert fp[1][0].tool in {"system.open", "system.shell"}
+        assert "brave" in str(fp[1][0].arguments).lower()
+
+    # 4) "what going in" returns real latest session run summary (not hallucinated refusal)
+    prior = WorklistRun(
+        run_id="prev1",
+        session_id="wa-1",
+        goal="open brave browser",
+        intent="action",
+        status="failed",
+        errors=["Step 1 (system.open): target must not be empty"],
+    )
+    orch._save_run(prior)
+    cur = WorklistRun(run_id="cur1", session_id="wa-1", goal="what going in", intent="chat")
+    orch.models = object()
+    ans = asyncio.run(orch._synthesize(cur, backend=None))
+    assert "prev1" in ans and "open brave browser" in ans and "failed" in ans

@@ -506,6 +506,15 @@ def _result_has_failure(result: Any) -> Optional[str]:
         return str(result.get("error"))
     if result.get("is_error") is True:
         return str(result.get("text") or "MCP tool returned an error")
+    # MCP wrappers (e.g. Playwright) may return is_error=False with JSON {"ok": false, "error": "..."} inside text.
+    raw_text = result.get("text")
+    if isinstance(raw_text, str) and raw_text.lstrip().startswith("{"):
+        try:
+            inner = json.loads(raw_text)
+            if isinstance(inner, Mapping) and inner.get("ok") is False:
+                return str(inner.get("error") or inner.get("reason") or "MCP tool returned ok=false")
+        except Exception:  # noqa: BLE001
+            pass
     return None
 
 
@@ -589,6 +598,7 @@ class WorklistOrchestrator:
         try:
             self._sqlite_path.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(str(self._sqlite_path))
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS worklist_runs (
@@ -625,6 +635,7 @@ class WorklistOrchestrator:
             return
         try:
             conn = sqlite3.connect(str(self._sqlite_path))
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
                 """
                 INSERT INTO execution_audit (run_id, step_id, tool, status, duration_ms, error, created_at)
@@ -1410,6 +1421,13 @@ class WorklistOrchestrator:
     def _remember_run(self, run: WorklistRun) -> None:
         if self.memory is None:
             return
+        # Skip heavy CPU embedding writes for trivial 0 ms deterministic queries (e.g. time, mute).
+        if (
+            run.backend_used == "deterministic"
+            and len(run.steps) == 1
+            and run.steps[0].tool in {"system.time", "system.volume_set", "system.power", "system.disks", "system.info", "system.processes", "automation.screenshot"}
+        ):
+            return
         try:
             self.memory.remember(
                 session_id=run.session_id,
@@ -1537,6 +1555,58 @@ class WorklistOrchestrator:
             folder_key = mkdir_m.group(2).lower()
             real_target = Path.home() / folder_key.capitalize() / fname
             return _make("system.mkdir", f"Create folder {fname} on {folder_key.capitalize()}", {"path": str(real_target)})
+
+        # Open / launch installed Windows desktop app directly (never send desktop apps to Playwright)
+        app_match = re.fullmatch(
+            r"(?:please\s+)?(?:open|launch|start|run)\s+(?:the\s+|my\s+)?(brave(?:\s+browser)?|google\s+chrome|chrome|microsoft\s+edge|edge|notepad|calculator|calc|file\s+explorer|explorer|vs\s*code|vscode|paint|mspaint|cmd|command\s+prompt|powershell|windows\s+terminal|terminal|task\s+manager|settings)",
+            text,
+        )
+        if app_match and sys.platform == "win32":
+            app_key = re.sub(r"\s+", " ", app_match.group(1).strip().lower())
+            exe_candidates: dict[str, list[str]] = {
+                "brave": [
+                    r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                    r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+                    str(Path.home() / r"AppData\Local\BraveSoftware\Brave-Browser\Application\brave.exe"),
+                ],
+                "brave browser": [
+                    r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+                    r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+                    str(Path.home() / r"AppData\Local\BraveSoftware\Brave-Browser\Application\brave.exe"),
+                ],
+                "chrome": [
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                ],
+                "google chrome": [
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                ],
+                "edge": [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"],
+                "microsoft edge": [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"],
+                "notepad": ["notepad.exe"],
+                "calc": ["calc.exe"],
+                "calculator": ["calc.exe"],
+                "explorer": ["explorer.exe"],
+                "file explorer": ["explorer.exe"],
+                "paint": ["mspaint.exe"],
+                "mspaint": ["mspaint.exe"],
+                "cmd": ["cmd.exe"],
+                "command prompt": ["cmd.exe"],
+                "powershell": ["powershell.exe"],
+                "terminal": ["wt.exe", "powershell.exe"],
+                "windows terminal": ["wt.exe", "powershell.exe"],
+                "task manager": ["taskmgr.exe"],
+                "settings": ["ms-settings:"],
+                "vscode": [str(Path.home() / r"AppData\Local\Programs\Microsoft VS Code\Code.exe")],
+                "vs code": [str(Path.home() / r"AppData\Local\Programs\Microsoft VS Code\Code.exe")],
+            }
+            cands = exe_candidates.get(app_key, [])
+            resolved_target = next((c for c in cands if c.endswith(":") or Path(c).exists()), cands[0] if cands else app_key)
+            if "system.open" in by_name and (resolved_target.endswith(":") or Path(resolved_target).exists()):
+                return _make("system.open", f"Open {app_key}", {"target": resolved_target})
+            if "system.shell" in by_name:
+                return _make("system.shell", f"Launch {app_key}", {"command": f"Start-Process '{resolved_target}'"})
 
         # Screenshot
         if re.fullmatch(r"(?:please\s+)?(?:take\s+a\s+|capture\s+)?screenshot(?:\s+of\s+(?:my|the)\s+screen)?", text):
@@ -2255,15 +2325,34 @@ class WorklistOrchestrator:
             return fast_answer
 
         if run.intent == "chat" and not run.steps:
+            # Answer casual status check ("what going in" / "what's going on") with the real latest run summary.
+            if re.fullmatch(r"\s*(?:what(?:'s|\s+is)?\s+going\s+(?:on|in)|what\s+happened|any\s+update\??|last\s+status)\s*[?!.]*\s*", run.goal.lower()):
+                prior = [
+                    r for r in self.list_runs(limit=15)
+                    if r.get("run_id") != run.run_id and r.get("session_id") == run.session_id
+                ]
+                if prior:
+                    last = prior[0]
+                    steps_l = list(last.get("steps") or [])
+                    done_n = sum(1 for s in steps_l if s.get("status") == "done")
+                    fail_n = sum(1 for s in steps_l if s.get("status") == "failed")
+                    errs = list(last.get("errors") or [])
+                    err_txt = f" Error: {str(errs[0])[:160]}" if errs else ""
+                    return (
+                        f"Last task ({last.get('run_id')}): \"{last.get('goal')}\" — status={last.get('status')} "
+                        f"({done_n} done, {fail_n} failed, model={last.get('backend') or 'auto'}).{err_txt}"
+                    )
             is_casual = bool(_CASUAL_SHORT_RE.match(run.goal))
             history_msgs = [] if is_casual else self._recent_history_messages(
                 run.session_id, limit=6, explicit_history=run.history or None
             )
             memory_context = "" if is_casual else self._recall_context(run.session_id, run.goal)
             system = (
-                "You are JARVIS ONE, a smart, friendly, concise personal AI assistant. "
+                "You are JARVIS ONE, a powerful, friendly, concise local AI assistant with full PC control. "
+                "You CAN launch Windows applications (Brave, Chrome, VS Code, Notepad, etc.), run PowerShell/Python, manage files on all drives, browse the web via Playwright, inspect screens with vision, and send WhatsApp messages. "
+                "NEVER falsely say you lack the capability to launch apps, browse the internet, or interact with software. "
                 "Understand informal phrasing and spelling typos naturally without pointing them out. "
-                "For simple greetings like 'hello' or 'hi', reply naturally and warmly as a personal assistant (never mimic tool step logs). "
+                "For simple greetings like 'hello' or 'hi', reply naturally and warmly (never mimic tool step logs). "
                 "Use the conversation history to stay on-topic and remember what the user just said. "
                 "Answer directly and accurately without making up fake facts or fake tool outputs."
             )
@@ -2557,6 +2646,16 @@ class WorklistOrchestrator:
                 cleaned_args[clean_k] = v
         if cleaned_args != raw_args:
             step.arguments = cleaned_args
+
+        if step.tool == "system.open":
+            args_d = dict(step.arguments or {})
+            if not str(args_d.get("target") or "").strip():
+                for alias in ("url", "app", "path", "executable", "name", "file"):
+                    val = str(args_d.get(alias) or "").strip()
+                    if val:
+                        args_d["target"] = val
+                        step.arguments = args_d
+                        break
 
         # Guard: if a small LLM emits system.mkdir on a file path also targeted by system.file_write, mkdir its parent dir instead.
         if step.tool == "system.mkdir":
@@ -2908,7 +3007,7 @@ class WorklistOrchestrator:
                             **({"full_pc_access": True} if getattr(self, "full_pc_access", False) else {}),
                         )
                 pre_err = self._verify_step_preconditions(step, {item["name"]: item for item in self.catalog()})
-                if pre_err and step.tool in {"system.shell", "whatsapp.send"}:
+                if pre_err and step.tool in {"system.shell", "system.open", "whatsapp.send"}:
                     result = {"ok": False, "reason": pre_err}
                     failure = pre_err
                 else:

@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import soundfile as sf
+
+sf = pytest.importorskip("soundfile")
 
 from jarvis_one.platform.events import EventBus
 from jarvis_one.platform.plugin import PluginContext
