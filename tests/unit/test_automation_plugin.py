@@ -136,6 +136,7 @@ def test_tools_are_declared(tmp_path):
         "automation.act",
         "automation.run_plan",
         "automation.list_windows",
+        "automation.ui_tree",
     }
     act = next(spec for spec in plugin.tools() if spec.name == "automation.act")
     assert act.safety == "dangerous"

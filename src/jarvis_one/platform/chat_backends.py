@@ -395,6 +395,7 @@ class OpenAICompatChatBackend(ChatBackend):
             "temperature": float(temperature),
             "max_tokens": effective_max_tokens,
             "stream": False,
+            "cache_prompt": True,
         }
         if json_schema is not None:
             payload["response_format"] = {

@@ -51,7 +51,7 @@ USER_FOLDERS = {
     "videos": "Videos",
 }
 
-POWER_ACTIONS = ("sleep", "hibernate", "shutdown", "restart", "logoff")
+POWER_ACTIONS = ("sleep", "hibernate", "shutdown", "restart", "logoff", "lock")
 
 
 def _psutil():
@@ -889,11 +889,22 @@ def power_plan(action: str, system_name: str | None = None) -> dict[str, Any]:
     system_name = system_name or platform.system()
     plans: dict[str, dict[str, list[str]]] = {
         "Windows": {
-            "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],
-            "hibernate": ["rundll32.exe", "powrprof.dll,SetSuspendState", "1,1,0"],
+            "sleep": [
+                "powershell.exe",
+                "-NoProfile",
+                "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)",
+            ],
+            "hibernate": [
+                "powershell.exe",
+                "-NoProfile",
+                "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Application]::SetSuspendState('Hibernate', $false, $false)",
+            ],
             "shutdown": ["shutdown", "/s", "/t", "0"],
             "restart": ["shutdown", "/r", "/t", "0"],
             "logoff": ["shutdown", "/l"],
+            "lock": ["rundll32.exe", "user32.dll,LockWorkStation"],
         },
         "Darwin": {
             "sleep": ["pmset", "sleepnow"],
@@ -901,6 +912,7 @@ def power_plan(action: str, system_name: str | None = None) -> dict[str, Any]:
             "shutdown": ["shutdown", "-h", "now"],
             "restart": ["shutdown", "-r", "now"],
             "logoff": ["osascript", "-e", 'tell application "System Events" to log out'],
+            "lock": ["pmset", "displaysleepnow"],
         },
         "Linux": {
             "sleep": ["systemctl", "suspend"],
@@ -908,6 +920,7 @@ def power_plan(action: str, system_name: str | None = None) -> dict[str, Any]:
             "shutdown": ["systemctl", "poweroff"],
             "restart": ["systemctl", "reboot"],
             "logoff": ["systemctl", "exit"],
+            "lock": ["loginctl", "lock-session"],
         },
     }
     table = plans.get(system_name)

@@ -336,7 +336,7 @@ class SystemOSPlugin(JarvisPlugin):
                 parameters={
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["sleep", "hibernate", "shutdown", "restart", "logoff"]},
+                        "action": {"type": "string", "enum": ["sleep", "hibernate", "shutdown", "restart", "logoff", "lock"]},
                     },
                     "required": ["action"],
                 },

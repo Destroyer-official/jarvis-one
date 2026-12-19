@@ -1470,6 +1470,8 @@ class WorklistOrchestrator:
             return _make("system.power", "Shutdown PC", {"action": "shutdown"})
         if re.fullmatch(r"(?:please\s+)?(?:log\s*off|sign\s+out)", text):
             return _make("system.power", "Log off", {"action": "logoff"})
+        if re.fullmatch(r"(?:please\s+)?lock(?:\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|screen|workstation))?", text):
+            return _make("system.power", "Lock PC", {"action": "lock"})
 
         # Volume shortcuts
         if re.fullmatch(r"(?:please\s+)?mute(?:\s+(?:the\s+)?(?:volume|sound|audio))?", text):

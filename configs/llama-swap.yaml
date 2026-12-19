@@ -16,14 +16,14 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/fast/MiniCPM5-1B-Q4_K_M.gguf
-      -c 4096 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-match 16 --reasoning off
+      -c 4096 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning off
 
   gguf-lfm:
     ttl: 0
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf
-      -c 4096 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-match 16 --reasoning off
+      -c 4096 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning off
 
   gguf-coder:
     ttl: 300
@@ -32,7 +32,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
-      -c 6144 -ctk q8_0 -ctv q8_0 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-match 16 --reasoning-budget 384
+      -c 6144 -ctk q8_0 -ctv q8_0 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning-budget 384
     filters:
       setParamsByID:
         gguf-coder:
@@ -49,7 +49,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      -c 6144 -ctk q8_0 -ctv q8_0 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-match 16
+      -c 6144 -ctk q8_0 -ctv q8_0 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16
     filters:
       setParamsByID:
         gguf-local:

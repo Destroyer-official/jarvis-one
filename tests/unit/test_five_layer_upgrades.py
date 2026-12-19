@@ -252,4 +252,12 @@ def test_desktop_relative_path_resolves_to_home_and_fast_plan_os_commands(tmp_pa
     p_drv = WorklistOrchestrator._try_fast_plan("list files on D:\\", by_name)
     assert p_drv is not None and p_drv[1][0].tool == "system.files" and p_drv[1][0].arguments == {"folder": "D:\\"}
 
+    p_lock = WorklistOrchestrator._try_fast_plan("lock my pc", by_name)
+    assert p_lock is not None and p_lock[1][0].tool == "system.power" and p_lock[1][0].arguments == {"action": "lock"}
+
+    win_sleep = system_ops.power_plan("sleep", system_name="Windows")
+    assert win_sleep["argv"][0] == "powershell.exe" and "SetSuspendState('Suspend'" in win_sleep["argv"][-1]
+    assert system_ops.power_plan("lock", system_name="Windows")["argv"] == ["rundll32.exe", "user32.dll,LockWorkStation"]
+
+
 

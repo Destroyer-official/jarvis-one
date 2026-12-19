@@ -273,6 +273,21 @@ class DesktopAutomationPlugin(JarvisPlugin):
                 safety="caution",
                 category="automation",
             ),
+            ToolSpec(
+                name="automation.ui_tree",
+                description="Inspect the Windows UIA accessibility tree (<=80 interactive controls with names, types, rects & center coords) for sub-second native GUI control.",
+                handler=self._tool_ui_tree,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "window_title": {"type": "string", "description": "Optional substring matching a window title (default: active foreground window)."},
+                        "max_nodes": {"type": "integer", "description": "Maximum controls to return (default 60, max 80)."},
+                    },
+                    "required": [],
+                },
+                safety="safe",
+                category="automation",
+            ),
         ]
 
     # ── state helpers ──────────────────────────────────────────────────────
@@ -665,6 +680,86 @@ class DesktopAutomationPlugin(JarvisPlugin):
             return {"available": False, "error": str(exc) or type(exc).__name__, "windows": []}
         serialized = [asdict(window) for window in windows]
         return {"available": True, "count": len(serialized), "windows": serialized}
+
+    async def _tool_ui_tree(self, window_title: str = "", max_nodes: int = 60) -> dict[str, Any]:
+        """Return a compact Windows UIA accessibility tree for fast native desktop control."""
+        import asyncio as _asyncio
+        import sys as _sys
+
+        if _sys.platform != "win32":
+            return {"available": False, "ok": False, "reason": "Windows UIA is only available on Windows", "nodes": []}
+        limit = max(5, min(int(max_nodes or 60), 80))
+
+        def _inspect() -> dict[str, Any]:
+            try:
+                from pywinauto import Desktop
+            except ImportError:
+                return {"available": False, "ok": False, "reason": "pywinauto is not installed", "nodes": []}
+            try:
+                desktop = Desktop(backend="uia")
+                target_win = None
+                needle = str(window_title or "").strip().lower()
+                if needle:
+                    for w in desktop.windows():
+                        try:
+                            if needle in (w.window_text() or "").lower():
+                                target_win = w
+                                break
+                        except Exception:  # noqa: BLE001
+                            continue
+                if target_win is None:
+                    import ctypes
+
+                    hwnd = ctypes.windll.user32.GetForegroundWindow()
+                    if hwnd:
+                        target_win = desktop.window(handle=hwnd)
+                if target_win is None:
+                    return {"available": True, "ok": False, "reason": "no matching window found", "nodes": []}
+
+                interactive_types = {
+                    "Button", "Edit", "ComboBox", "CheckBox", "RadioButton",
+                    "MenuItem", "TabItem", "Hyperlink", "ListItem", "TreeItem",
+                    "Document", "Text", "TitleBar",
+                }
+                nodes: list[dict[str, Any]] = []
+                for ctrl in target_win.descendants():
+                    if len(nodes) >= limit:
+                        break
+                    try:
+                        info = ctrl.element_info
+                        ctype = str(info.control_type or "")
+                        name = str(info.name or "").strip()
+                        auto_id = str(getattr(info, "automation_id", "") or "").strip()
+                        if ctype not in interactive_types and not name:
+                            continue
+                        if not name and not auto_id:
+                            continue
+                        r = info.rectangle
+                        cx = int((r.left + r.right) / 2)
+                        cy = int((r.top + r.bottom) / 2)
+                        nodes.append(
+                            {
+                                "name": name[:80],
+                                "type": ctype,
+                                "id": auto_id[:50],
+                                "rect": [int(r.left), int(r.top), int(r.right), int(r.bottom)],
+                                "center": [cx, cy],
+                            }
+                        )
+                    except Exception:  # noqa: BLE001
+                        continue
+                return {
+                    "available": True,
+                    "ok": True,
+                    "window_title": str(target_win.window_text() or "")[:120],
+                    "count": len(nodes),
+                    "truncated": len(nodes) >= limit,
+                    "nodes": nodes,
+                }
+            except Exception as exc:  # noqa: BLE001
+                return {"available": True, "ok": False, "reason": f"{type(exc).__name__}: {exc}", "nodes": []}
+
+        return await _asyncio.to_thread(_inspect)
 
 
 Plugin = DesktopAutomationPlugin
