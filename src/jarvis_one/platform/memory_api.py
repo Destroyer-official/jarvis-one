@@ -1737,14 +1737,28 @@ class MemoryAPI:
         *,
         session_id: str = "__global__",
     ) -> bool:
-        """Record a distilled failure/recovery rule so future plans avoid repeating the mistake."""
+        """Record a distilled failure/recovery rule, deduplicating repeated (tool, rule) pairs."""
         clean_rule = str(rule or "").strip()[:500]
         if not clean_rule:
             return False
+        clean_tool = str(tool or "").strip()
+        norm_rule = re.sub(r"\s+", " ", clean_rule.lower())
         now_iso = self._now()
         with self._lock:
             conn = sqlite3.connect(str(self.procedural_db))
             try:
+                existing = conn.execute(
+                    "SELECT id, rule FROM reflexions WHERE tool = ? AND session_id = ? ORDER BY id DESC LIMIT 40",
+                    (clean_tool, str(session_id or "__global__")),
+                ).fetchall()
+                for row_id, row_rule in existing:
+                    if re.sub(r"\s+", " ", str(row_rule or "").strip().lower()) == norm_rule:
+                        conn.execute(
+                            "UPDATE reflexions SET run_id = ?, error = ?, created_at = ? WHERE id = ?",
+                            (str(run_id or ""), str(error or "")[:300], now_iso, int(row_id)),
+                        )
+                        conn.commit()
+                        return True
                 conn.execute(
                     """
                     INSERT INTO reflexions (run_id, goal, tool, error, rule, session_id, created_at)
@@ -1753,7 +1767,7 @@ class MemoryAPI:
                     (
                         str(run_id or ""),
                         str(goal or "")[:300],
-                        str(tool or ""),
+                        clean_tool,
                         str(error or "")[:300],
                         clean_rule,
                         str(session_id or "__global__"),

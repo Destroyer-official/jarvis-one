@@ -1153,6 +1153,10 @@ class WorklistOrchestrator:
                 )
             ):
                 score += 5.0
+            if item["name"] in {"automation.ui_action", "automation.ui_tree"} and any(
+                w in lowered for w in ("click", "button", "toggle", "checkbox", "menu", "tab", "window", "notepad", "type into", "uia", "focus")
+            ):
+                score += 7.0
             if item["name"] == "system.processes" and any(
                 w in lowered for w in ("process", "processes")
             ):
@@ -1502,13 +1506,13 @@ class WorklistOrchestrator:
             return _make("system.mkdir", f"Create folder {fname} on {folder_key.capitalize()}", {"path": str(real_target)})
 
         # Screenshot
-        if re.fullmatch(r"(?:please\s+)?(?:take\s+a\s+|capture\s+)?screenshot", text):
+        if re.fullmatch(r"(?:please\s+)?(?:take\s+a\s+|capture\s+)?screenshot(?:\s+of\s+(?:my|the)\s+screen)?", text):
             return _make("automation.screenshot", "Take screenshot")
 
         if re.search(r"\b(create|write|run|execute|screenshot)\b", text):
             return None
 
-        if re.fullmatch(r"(?:what(?:'s|\s+is)?\s+(?:the\s+)?(?:current\s+|local\s+)?time(?:\s+now)?|what\s+time\s+is\s+it(?:\s+now)?|(?:current|local|check|tell\s+me\s+(?:the\s+)?)\s*time)", text):
+        if re.fullmatch(r"(?:what(?:'s|\s+is)?\s+(?:the\s+)?(?:current\s+|local\s+)?time(?:\s+(?:right\s+)?now)?|what\s+time\s+is\s+it(?:\s+(?:right\s+)?now)?|(?:current|local|check|tell\s+me\s+(?:the\s+)?)\s*time)", text):
             return _make("system.time", "Check local time")
         if re.fullmatch(r"(?:check\s+|show\s+|get\s+)?(?:my\s+)?(?:disk\s+(?:space|usage)|storage(?:\s+usage)?|disks)", text):
             return _make("system.disks", "Check disk usage")
@@ -1628,23 +1632,38 @@ class WorklistOrchestrator:
         memory_context = "\n".join(part for part in (history_text, recalled_text) if part)
 
         system, prompt = self._build_planner_prompt(goal, menu, memory_context, max_steps)
-        if _ACTION_HINT_RE.search(goal) and menu:
-            schema = {
-                "type": "object",
-                "required": ["intent", "goal_summary", "steps"],
-                "properties": {
-                    "intent": {"type": "string", "enum": ["action"]},
-                    "goal_summary": {"type": "string"},
-                    "steps": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": max(1, min(int(max_steps or _DEFAULT_MAX_STEPS), 12)),
-                        "items": PLAN_SCHEMA["properties"]["steps"]["items"],
-                    },
+        allowed_names = [str(item.get("name") or "") for item in menu if item.get("name")]
+        step_item = {
+            "type": "object",
+            "required": ["title", "tool", "arguments"],
+            "properties": {
+                "title": {"type": "string"},
+                "tool": (
+                    {"type": "string", "enum": allowed_names}
+                    if allowed_names
+                    else {"type": "string"}
+                ),
+                "arguments": {"type": "object"},
+            },
+        }
+        schema = {
+            "type": "object",
+            "required": ["intent", "goal_summary", "steps"],
+            "properties": {
+                "intent": (
+                    {"type": "string", "enum": ["action"]}
+                    if (_ACTION_HINT_RE.search(goal) and allowed_names)
+                    else {"type": "string", "enum": ["action", "chat"]}
+                ),
+                "goal_summary": {"type": "string"},
+                "steps": {
+                    "type": "array",
+                    "minItems": 1 if (_ACTION_HINT_RE.search(goal) and allowed_names) else 0,
+                    "maxItems": max(1, min(int(max_steps or _DEFAULT_MAX_STEPS), 12)),
+                    "items": step_item,
                 },
-            }
-        else:
-            schema = PLAN_SCHEMA
+            },
+        }
         plan_hint = self._choose_plan_task_hint(goal)
         try:
             res = await asyncio.wait_for(
@@ -2895,19 +2914,26 @@ class WorklistOrchestrator:
             steps_done=sum(1 for s in run.steps if s.status == "done"),
             steps_failed=sum(1 for s in run.steps if s.status == "failed"),
         )
+        done_steps = [s for s in run.steps if s.status == "done"]
+        dedup_chain: list[str] = []
+        for s in done_steps:
+            if not dedup_chain or dedup_chain[-1] != s.tool:
+                dedup_chain.append(s.tool)
         if (
             run.status == "completed"
-            and len([s for s in run.steps if s.status == "done"]) >= 2
+            and len(dedup_chain) >= 2
+            and len(set(dedup_chain)) >= 2
             and self.memory is not None
             and hasattr(self.memory, "record_procedure")
         ):
-            chain = [s.tool for s in run.steps if s.status == "done"]
-            proc_name = re.sub(r"[^a-z0-9_]+", "_", run.goal.lower()).strip("_")[:48] or f"run_{run.run_id}"
+            from .skill_loop import _slugify as _clean_skill_slug
+
+            proc_name = _clean_skill_slug(run.goal) or f"run_{run.run_id}"
             self.memory.record_procedure(
                 proc_name,
                 run.goal[:200],
-                f"{run.goal_summary}: {' -> '.join(chain)}",
-                tool_chain=chain,
+                f"{run.goal_summary}: {' -> '.join(dedup_chain)}",
+                tool_chain=dedup_chain,
                 session_id=run.session_id,
             )
             # Hermes-style progressive-disclosure skill crystallization
@@ -2916,9 +2942,9 @@ class WorklistOrchestrator:
                 try:
                     sl.crystallize(
                         proc_name,
-                        f"{run.goal_summary[:180]} ({' -> '.join(chain[:6])})",
+                        f"{run.goal_summary[:180]} ({' -> '.join(dedup_chain[:6])})",
                         instructions=f"Goal example: {run.goal[:240]}",
-                        tool_chain=chain,
+                        tool_chain=dedup_chain,
                     )
                     sr = getattr(self, "semantic_router", None)
                     if sr is not None:

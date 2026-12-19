@@ -25,10 +25,24 @@ from .paths import DATA_DIR, REPO_ROOT
 from .semantic_router import RouteEntry, SemanticRouter
 
 _SLUG_RE = re.compile(r"[^a-z0-9_]+")
+_WIN_PATH_RE = re.compile(r"[a-zA-Z]:[\\/][^\s\"']+")
+_STOPWORDS = frozenset({"a", "an", "the", "at", "in", "on", "to", "for", "of", "and", "or", "my", "is", "it", "then"})
 
 
 def _slugify(text: str) -> str:
-    slug = _SLUG_RE.sub("_", str(text or "").lower()).strip("_")[:48]
+    cleaned = _WIN_PATH_RE.sub("", str(text or ""))
+    raw_tokens = [tok for tok in _SLUG_RE.sub(" ", cleaned.lower()).split() if tok and tok not in _STOPWORDS]
+    if not raw_tokens:
+        raw_tokens = _SLUG_RE.sub(" ", str(text or "").lower()).split()
+    out: list[str] = []
+    total = 0
+    for tok in raw_tokens:
+        extra = len(tok) + (1 if out else 0)
+        if out and total + extra > 42:
+            break
+        out.append(tok)
+        total += extra
+    slug = "_".join(out).strip("_")[:48]
     return slug or "learned_skill"
 
 

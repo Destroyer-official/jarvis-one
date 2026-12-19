@@ -126,11 +126,23 @@ class SleepTimeCompute:
                 for step_name in raw_chain:
                     if not dedup_chain or dedup_chain[-1] != step_name:
                         dedup_chain.append(step_name)
+                if not dedup_chain:
+                    continue
                 lines.append(f"- {p.get('name') or p.get('trigger')}: {' -> '.join(dedup_chain[:6])}")
         if reflexions:
             lines.append("Lessons to Avoid Repeating:")
-            for r in reflexions[:5]:
-                lines.append(f"- [{r.get('tool', 'tool')}] {str(r.get('lesson') or r.get('error') or '')[:120]}")
+            seen_lessons: set[str] = set()
+            for r in reflexions:
+                msg = str(r.get("lesson") or r.get("rule") or r.get("error") or "").strip()[:120]
+                if not msg:
+                    continue
+                key = f"{r.get('tool', 'tool')}:{msg.lower()}"
+                if key in seen_lessons:
+                    continue
+                seen_lessons.add(key)
+                lines.append(f"- [{r.get('tool', 'tool')}] {msg}")
+                if len(seen_lessons) >= 5:
+                    break
         if len(lines) == 1:
             lines.append("No long-term facts, procedures, or lessons recorded yet.")
         lines.append("</working_brief>")

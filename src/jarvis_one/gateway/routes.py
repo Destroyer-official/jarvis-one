@@ -2524,7 +2524,25 @@ async def get_working_brief():
 
     orch = _state.get("orchestrator")
     sc = getattr(orch, "sleep_compute", None) or SleepTimeCompute()
-    return sc.get_latest()
+    latest = sc.get_latest()
+    mem = _state.get("memory")
+    # Auto-refresh stale empty brief when live memory actually contains facts/playbooks/lessons.
+    if mem is not None and (
+        not latest.get("available")
+        or (
+            int(latest.get("fact_count") or 0) == 0
+            and int(latest.get("procedure_count") or 0) == 0
+            and int(latest.get("reflexion_count") or 0) == 0
+        )
+    ):
+        fresh = sc.compile_deterministic(mem)
+        if (
+            int(fresh.get("fact_count") or 0)
+            + int(fresh.get("procedure_count") or 0)
+            + int(fresh.get("reflexion_count") or 0)
+        ) > 0:
+            return fresh
+    return latest
 
 
 @router.post("/api/sleep/run")
@@ -2602,3 +2620,21 @@ async def whatsapp_send(req: WhatsAppSendRequest):
     if req.path:
         kwargs["path"] = req.path
     return await tool.handler(**kwargs)
+
+
+@router.get("/api/gepa/status")
+async def gepa_status():
+    """Return latest offline GEPA Pareto evaluation metrics and history."""
+    from jarvis_one.platform.gepa_evaluator import GEPAEvaluator
+
+    return GEPAEvaluator().get_status()
+
+
+@router.post("/api/gepa/eval")
+async def gepa_eval(label: str = "manual"):
+    """Run the deterministic offline GEPA Pareto evaluation suite against live routers."""
+    from jarvis_one.platform.gepa_evaluator import GEPAEvaluator
+
+    orch = _state.get("orchestrator")
+    sr = getattr(orch, "semantic_router", None)
+    return GEPAEvaluator().evaluate(semantic_router=sr, orchestrator=orch, label=str(label or "manual"))

@@ -1147,12 +1147,15 @@ async function loadPlugins() {
     if ($("#plugins-summary")) $("#plugins-summary").textContent = `${onCount}/${list.length} active · ${(mcp?.servers || []).length} MCP`;
     box.replaceChildren();
     for (const p of list) {
+      const isArchived = p.error === "archived";
       const isOk = Boolean(p.ok || p.loaded || p.enabled);
       const tCount = typeof p.tools === "number" ? p.tools : (Array.isArray(p.tools) ? p.tools.length : (p.tool_count ?? 0));
       const card = node("div", `plugin-card${isOk ? " on" : ""}`);
       const top = node("div", "top");
       top.append(node("span", "", p.name));
-      top.append(node("span", `badge ${isOk ? "ok" : p.error ? "bad" : ""}`, p.loaded ? "LOADED" : p.ok ? "ONLINE" : p.enabled ? "ON" : p.error ? "ERR" : "OFF"));
+      const badgeLabel = p.loaded ? "LOADED" : p.ok ? "ONLINE" : p.enabled ? "ON" : isArchived ? "ARCHIVED" : p.error ? "ERR" : "OFF";
+      const badgeCls = isOk ? "ok" : isArchived ? "" : p.error ? "bad" : "";
+      top.append(node("span", `badge ${badgeCls}`, badgeLabel));
       card.append(top);
       card.append(node("div", "muted", `${p.kind || p.category || "plugin"} · ${tCount} tools`));
       box.append(card);

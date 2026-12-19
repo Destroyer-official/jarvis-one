@@ -259,17 +259,29 @@ def build_default_router(
     router = SemanticRouter(embed_fn=embed_fn)
     router.register_many(
         [
-            RouteEntry("pc_search", "Fast whole-PC file search and code symbol lookup across drives", "category", "files", ("find file", "where is", "search disk", "search D drive", "locate function", "find symbol")),
+            RouteEntry(
+                "pc_search",
+                "Fast whole-PC file search, directory listing, folder creation, and code symbol lookup across drives",
+                "category",
+                "files",
+                ("find file", "where is", "list files", "create folder", "mkdir", "new folder on desktop", "search disk", "search D drive", "locate function", "find symbol", "find class"),
+            ),
             RouteEntry("pc_read_chunk", "Read exact file lines or AST function/class body snippet", "category", "files", ("read lines", "show function", "get snippet", "inspect code")),
             RouteEntry("memory_recall", "Search long-term memory, facts, past conversations, and working brief", "category", "memory", ("what do you remember", "recall fact", "previous chat", "my preference")),
-            RouteEntry("memory_write", "Remember a new personal fact, preference, or project note", "category", "memory", ("remember that", "save fact", "note that", "store this")),
-            RouteEntry("exec_shell", "Run PowerShell, Windows CLI, Git, system commands, or inspect PC", "category", "system", ("powershell", "run command", "terminal", "check processes", "git status", "disk usage")),
-            RouteEntry("exec_python", "Execute Python code, data processing, calculations, or automation scripts", "category", "coding", ("run python", "calculate", "parse json", "write script", "debug code")),
+            RouteEntry("memory_write", "Remember a new personal fact, preference, or project note", "category", "memory", ("remember that", "save fact", "note that", "store this", "remember my", "preferred language")),
+            RouteEntry(
+                "exec_shell",
+                "Run PowerShell, Windows CLI, Git, system commands, time, volume, power, sleep, lock, or inspect PC",
+                "category",
+                "system",
+                ("powershell", "run command", "terminal", "check processes", "git status", "disk usage", "what time", "current time", "sleep my pc", "hibernate", "lock pc", "mute volume", "unmute", "set volume", "shutdown", "restart pc"),
+            ),
+            RouteEntry("exec_python", "Execute Python code, pytest unit tests, data processing, calculations, or automation scripts", "category", "coding", ("run python", "run pytest", "unit tests", "calculate", "parse json", "write script", "debug code")),
             RouteEntry("browser_control", "Navigate websites, click, fill forms, scrape dynamic web pages with Playwright", "category", "web", ("open website", "browse url", "playwright", "web form", "scrape page")),
-            RouteEntry("ui_control", "Interact with native Windows GUI apps, buttons, windows, and menus via UIA", "category", "automation", ("click button", "focus window", "type into app", "ui automation")),
+            RouteEntry("ui_control", "Interact with native Windows GUI apps, buttons, windows, menus, and screenshots via UIA", "category", "automation", ("click button", "click the", "focus window", "type into app", "ui automation", "take a screenshot", "toggle checkbox")),
             RouteEntry("vision_control", "Capture screenshot, read screen OCR, and describe visible desktop UI", "category", "vision", ("screenshot", "what is on my screen", "read screen", "ocr image", "describe screen")),
-            RouteEntry("research", "Search the live web, verify facts, and summarize online documentation", "category", "research", ("search internet", "web research", "latest news", "look up online")),
-            RouteEntry("whatsapp", "Check WhatsApp status, chats, or send messages/files via WhatsApp", "category", "messaging", ("send via whatsapp", "whatsapp message", "check whatsapp")),
+            RouteEntry("research", "Search the live web, verify facts, and summarize online documentation", "category", "research", ("search internet", "search the internet", "web research", "latest news", "release notes", "look up online")),
+            RouteEntry("whatsapp", "Check WhatsApp status, chats, or send messages/files via WhatsApp", "category", "messaging", ("send via whatsapp", "via whatsapp", "whatsapp message", "check whatsapp")),
         ]
     )
     return router

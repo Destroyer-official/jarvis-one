@@ -696,11 +696,30 @@ def audit_plugins(
 ) -> dict[str, Any]:
     entries = _config_entries(config_path)
     dirs = _plugin_dirs(plugins_dir)
+    test_files: list[tuple[str, str]] = []
+    if tests_dir is not None and Path(tests_dir).is_dir():
+        for tf in sorted(Path(tests_dir).glob("test_*.py")):
+            try:
+                content = tf.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                content = ""
+            test_files.append((tf.name, content))
     plugins: list[dict[str, Any]] = []
     for name in dirs:
         has_tests = False
-        if tests_dir is not None:
-            has_tests = any(Path(tests_dir).glob(f"test_{name}*.py"))
+        matched_tests: list[str] = []
+        if test_files:
+            needle_import = f"plugins.{name}"
+            needle_pkg = f'"{name}"'
+            for fname, content in test_files:
+                if (
+                    fname.startswith(f"test_{name}")
+                    or needle_import in content
+                    or (f"/{name}/" in content)
+                    or (needle_pkg in content and "Plugin" in content)
+                ):
+                    matched_tests.append(fname)
+            has_tests = bool(matched_tests)
         cfg = entries.get(name)
         plugins.append(
             {
@@ -709,6 +728,7 @@ def audit_plugins(
                 "in_config": cfg is not None,
                 "config_enabled": bool(cfg.get("enabled")) if cfg else None,
                 "has_tests": has_tests,
+                "test_files": matched_tests[:4],
             }
         )
     return {

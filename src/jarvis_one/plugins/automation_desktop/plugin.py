@@ -288,6 +288,26 @@ class DesktopAutomationPlugin(JarvisPlugin):
                 safety="safe",
                 category="automation",
             ),
+            ToolSpec(
+                name="automation.ui_action",
+                description="Perform a semantic Windows UIA action (click/invoke, set_text, toggle, select, focus) by element name, control_type, automation_id, or index — no fragile pixel guessing.",
+                handler=self._tool_ui_action,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["click", "invoke", "set_text", "toggle", "select", "focus"], "description": "Semantic UIA action to perform."},
+                        "window_title": {"type": "string", "description": "Optional substring matching target window title (default: active foreground window)."},
+                        "name": {"type": "string", "description": "Element name substring to match (case-insensitive)."},
+                        "control_type": {"type": "string", "description": "Optional UIA control type (e.g. Button, Edit, CheckBox, MenuItem, TabItem)."},
+                        "automation_id": {"type": "string", "description": "Optional exact or substring UIA automation_id."},
+                        "index": {"type": "integer", "description": "Zero-based match index when multiple elements share a name/type (default 0)."},
+                        "text": {"type": "string", "description": "Text payload when action=set_text."},
+                    },
+                    "required": ["action"],
+                },
+                safety="safe",
+                category="automation",
+            ),
         ]
 
     # ── state helpers ──────────────────────────────────────────────────────
@@ -760,6 +780,124 @@ class DesktopAutomationPlugin(JarvisPlugin):
                 return {"available": True, "ok": False, "reason": f"{type(exc).__name__}: {exc}", "nodes": []}
 
         return await _asyncio.to_thread(_inspect)
+
+    async def _tool_ui_action(
+        self,
+        action: str = "click",
+        window_title: str = "",
+        name: str = "",
+        control_type: str = "",
+        automation_id: str = "",
+        index: int = 0,
+        text: str = "",
+    ) -> dict[str, Any]:
+        """Semantic Windows UIA element action (click/invoke, set_text, toggle, select, focus)."""
+        import asyncio as _asyncio
+        import sys as _sys
+
+        if _sys.platform != "win32":
+            return {"available": False, "ok": False, "reason": "Windows UIA is only available on Windows"}
+        op = str(action or "").strip().lower()
+        if op not in {"click", "invoke", "set_text", "toggle", "select", "focus"}:
+            return {"available": True, "ok": False, "reason": f"unsupported UIA action: {op}"}
+        if not str(name or "").strip() and not str(automation_id or "").strip() and not str(control_type or "").strip():
+            return {"available": True, "ok": False, "reason": "provide at least one selector: name, automation_id, or control_type"}
+        t0 = time.perf_counter()
+
+        def _act() -> dict[str, Any]:
+            try:
+                from pywinauto import Desktop
+            except ImportError:
+                return {"available": False, "ok": False, "reason": "pywinauto is not installed"}
+            try:
+                desktop = Desktop(backend="uia")
+                target_win = None
+                needle_win = str(window_title or "").strip().lower()
+                if needle_win:
+                    for w in desktop.windows():
+                        try:
+                            if needle_win in (w.window_text() or "").lower():
+                                target_win = w
+                                break
+                        except Exception:  # noqa: BLE001
+                            continue
+                if target_win is None:
+                    import ctypes
+
+                    hwnd = ctypes.windll.user32.GetForegroundWindow()
+                    if hwnd:
+                        target_win = desktop.window(handle=hwnd)
+                if target_win is None:
+                    return {"available": True, "ok": False, "reason": "no matching window found"}
+
+                needle_name = str(name or "").strip().lower()
+                needle_type = str(control_type or "").strip().lower()
+                needle_id = str(automation_id or "").strip().lower()
+                matches = []
+                for ctrl in target_win.descendants():
+                    try:
+                        info = ctrl.element_info
+                        cname = str(info.name or "").strip()
+                        ctype = str(info.control_type or "").strip()
+                        cid = str(getattr(info, "automation_id", "") or "").strip()
+                        if needle_name and needle_name not in cname.lower():
+                            continue
+                        if needle_type and needle_type != ctype.lower():
+                            continue
+                        if needle_id and needle_id not in cid.lower():
+                            continue
+                        matches.append((ctrl, cname, ctype, cid, info.rectangle))
+                    except Exception:  # noqa: BLE001
+                        continue
+                if not matches:
+                    return {
+                        "available": True,
+                        "ok": False,
+                        "reason": f"no UIA element matched name={name!r} type={control_type!r} id={automation_id!r}",
+                        "window_title": str(target_win.window_text() or "")[:120],
+                    }
+                pick_idx = max(0, min(int(index or 0), len(matches) - 1))
+                ctrl, cname, ctype, cid, rect = matches[pick_idx]
+                if op in {"click", "invoke"}:
+                    if hasattr(ctrl, "invoke"):
+                        try:
+                            ctrl.invoke()
+                        except Exception:  # noqa: BLE001
+                            ctrl.click_input()
+                    else:
+                        ctrl.click_input()
+                elif op == "set_text":
+                    if hasattr(ctrl, "set_edit_text"):
+                        ctrl.set_edit_text(str(text or ""))
+                    else:
+                        ctrl.click_input()
+                        ctrl.type_keys(str(text or ""), with_spaces=True, set_foreground=True)
+                elif op == "toggle":
+                    ctrl.toggle()
+                elif op == "select":
+                    ctrl.select()
+                elif op == "focus":
+                    ctrl.set_focus()
+
+                return {
+                    "available": True,
+                    "ok": True,
+                    "action": op,
+                    "window_title": str(target_win.window_text() or "")[:120],
+                    "matched_count": len(matches),
+                    "matched": {
+                        "index": pick_idx,
+                        "name": cname[:80],
+                        "type": ctype,
+                        "id": cid[:50],
+                        "rect": [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)],
+                    },
+                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+            except Exception as exc:  # noqa: BLE001
+                return {"available": True, "ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+        return await _asyncio.to_thread(_act)
 
 
 Plugin = DesktopAutomationPlugin
