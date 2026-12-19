@@ -393,6 +393,11 @@
               </dl>
               <div class="subhead">DRIVES &amp; STORAGE</div>
               <div id="disks-grid" class="disks-grid"><div class="muted">Loading disks…</div></div>
+              <div class="subhead" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+                <span>5-LAYER ENGINE &amp; CODE GRAPH</span>
+                <button id="index-graph-btn" class="hud-btn ghost xs" type="button">Index src/</button>
+              </div>
+              <div id="layer0-status-box" class="disk-card"><div class="muted">Loading Layer 0 &amp; graph…</div></div>
             </div>
 
             <div class="col-stack">
@@ -436,6 +441,15 @@
               </form>
               <ul id="memory-results" class="wa-list mem-results">
                 <li class="muted">Query long-term episodic, semantic &amp; vector memory.</li>
+              </ul>
+              <div class="subhead" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+                <span>SLEEP-TIME WORKING BRIEF</span>
+                <button id="compile-brief-btn" class="hud-btn ghost xs" type="button">Compile</button>
+              </div>
+              <pre id="working-brief-box" class="xray-stage" style="margin:0;font-family:var(--mono);font-size:10px;white-space:pre-wrap;max-height:140px;overflow-y:auto;">Not compiled yet.</pre>
+              <div class="subhead" style="margin-top:8px;">HERMES LEARNED SKILLS (SKILL.md)</div>
+              <ul id="skills-list" class="event-stream" style="max-height:140px;">
+                <li class="muted">No crystallized skills yet.</li>
               </ul>
             </div>
             <div class="hud-card">

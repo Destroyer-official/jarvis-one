@@ -2393,3 +2393,175 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
     except Exception as exc:  # noqa: BLE001
         logger.exception("WebSocket error: %s", exc)
         manager.disconnect(session_id, websocket)
+
+
+# ── Late-2026 5-Layer Architecture Endpoints ─────────────────────────────────
+
+
+class RouteQueryRequest(BaseModel):
+    query: str
+    top_k: int = 5
+    kind: Optional[str] = None
+
+
+class WarmExecRequest(BaseModel):
+    code: Optional[str] = None
+    command: Optional[str] = None
+    cwd: Optional[str] = None
+    timeout: float = 30.0
+    approved_delete: bool = False
+
+
+class CodeGraphIndexRequest(BaseModel):
+    root: Optional[str] = None
+    max_files: int = 800
+
+
+@router.get("/api/layer0/status")
+async def layer0_status():
+    """Return status of Layer 0 router, warm workers, code graph, ambient bus, brief & skills."""
+    from jarvis_one.platform.ambient_context import AmbientContextBus
+    from jarvis_one.platform.code_graph import CodeGraph, detect_pc_search_backends
+    from jarvis_one.platform.skill_loop import SkillLoop
+    from jarvis_one.platform.sleep_compute import SleepTimeCompute
+
+    orch = _state.get("orchestrator")
+    cg = getattr(orch, "code_graph", None) or CodeGraph()
+    amb = getattr(orch, "ambient", None) or AmbientContextBus()
+    sc = getattr(orch, "sleep_compute", None) or SleepTimeCompute()
+    sl = getattr(orch, "skill_loop", None) or SkillLoop()
+    return {
+        "ok": True,
+        "pc_search_backends": detect_pc_search_backends(),
+        "code_graph": cg.stats(),
+        "ambient": amb.snapshot(),
+        "working_brief": sc.get_latest(),
+        "skills_count": len(sl.list_skills(include_archived=False)),
+    }
+
+
+@router.post("/api/layer0/route")
+async def layer0_route(req: RouteQueryRequest):
+    """Test the sub-10 ms Layer 0 semantic router on a prompt."""
+    from jarvis_one.platform.semantic_router import build_default_router
+
+    orch = _state.get("orchestrator")
+    sr = getattr(orch, "semantic_router", None) or build_default_router()
+    return sr.route(req.query, top_k=req.top_k, kind=req.kind)
+
+
+@router.post("/api/exec/python")
+async def exec_python_warm(req: WarmExecRequest):
+    """Run Python in the persistent warm worker (with AST delete-only guard)."""
+    from jarvis_one.platform.warm_workers import get_warm_python_worker
+
+    code = str(req.code or req.command or "")
+    return get_warm_python_worker().execute(
+        code, cwd=req.cwd, timeout=req.timeout, approved_delete=req.approved_delete
+    )
+
+
+@router.post("/api/exec/shell")
+async def exec_shell_warm(req: WarmExecRequest):
+    """Run shell command in the persistent warm PowerShell/sh runspace (delete-only guard)."""
+    from jarvis_one.platform.warm_workers import get_warm_shell_worker
+
+    cmd = str(req.command or req.code or "")
+    return get_warm_shell_worker().execute(
+        cmd, cwd=req.cwd, timeout=req.timeout, approved_delete=req.approved_delete
+    )
+
+
+@router.get("/api/code_graph/search")
+async def code_graph_search(q: str = "", limit: int = 15):
+    from jarvis_one.platform.code_graph import CodeGraph
+
+    orch = _state.get("orchestrator")
+    cg = getattr(orch, "code_graph", None) or CodeGraph()
+    return {"query": q, "symbols": cg.search_graph(q, limit=limit), "stats": cg.stats()}
+
+
+@router.post("/api/code_graph/index")
+async def code_graph_index(req: CodeGraphIndexRequest):
+    from jarvis_one.platform.code_graph import CodeGraph
+
+    orch = _state.get("orchestrator")
+    cg = getattr(orch, "code_graph", None) or CodeGraph()
+    return cg.index_directory(req.root, max_files=req.max_files)
+
+
+@router.get("/api/code_graph/trace")
+async def code_graph_trace(symbol: str = "", limit: int = 20):
+    from jarvis_one.platform.code_graph import CodeGraph
+
+    orch = _state.get("orchestrator")
+    cg = getattr(orch, "code_graph", None) or CodeGraph()
+    return cg.trace_path(symbol, limit=limit)
+
+
+@router.get("/api/pc/search")
+async def api_pc_search(q: str = "", folder: str = ".", limit: int = 20):
+    from jarvis_one.platform.code_graph import CodeGraph, pc_search
+
+    orch = _state.get("orchestrator")
+    cg = getattr(orch, "code_graph", None) or CodeGraph()
+    return pc_search(q, folder=folder, limit=limit, code_graph=cg, full_pc_access=True)
+
+
+@router.get("/api/ambient/status")
+async def ambient_status():
+    from jarvis_one.platform.ambient_context import AmbientContextBus
+
+    orch = _state.get("orchestrator")
+    amb = getattr(orch, "ambient", None) or AmbientContextBus()
+    return {"snapshot": amb.snapshot(force=True), "brief": amb.format_brief()}
+
+
+@router.get("/api/brief")
+async def get_working_brief():
+    from jarvis_one.platform.sleep_compute import SleepTimeCompute
+
+    orch = _state.get("orchestrator")
+    sc = getattr(orch, "sleep_compute", None) or SleepTimeCompute()
+    return sc.get_latest()
+
+
+@router.post("/api/sleep/run")
+async def run_sleep_compute(use_llm: bool = False):
+    from jarvis_one.platform.sleep_compute import SleepTimeCompute
+
+    orch = _state.get("orchestrator")
+    sc = getattr(orch, "sleep_compute", None) or SleepTimeCompute()
+    mem = _state.get("memory")
+    models = _state.get("models") if use_llm else None
+    if use_llm and models is not None:
+        return await sc.compile_with_llm(mem, models)
+    return sc.compile_deterministic(mem)
+
+
+@router.get("/api/skills")
+async def list_learned_skills(include_archived: bool = False):
+    from jarvis_one.platform.skill_loop import SkillLoop
+
+    orch = _state.get("orchestrator")
+    sl = getattr(orch, "skill_loop", None) or SkillLoop()
+    skills = sl.list_skills(include_archived=include_archived)
+    return {"skills": skills, "count": len(skills)}
+
+
+@router.get("/api/skills/{slug}")
+async def get_learned_skill(slug: str):
+    from jarvis_one.platform.skill_loop import SkillLoop
+
+    orch = _state.get("orchestrator")
+    sl = getattr(orch, "skill_loop", None) or SkillLoop()
+    return sl.load_skill(slug)
+
+
+@router.post("/api/skills/curate")
+async def curate_learned_skills():
+    from jarvis_one.platform.skill_loop import SkillLoop
+
+    orch = _state.get("orchestrator")
+    sl = getattr(orch, "skill_loop", None) or SkillLoop()
+    return sl.curate()

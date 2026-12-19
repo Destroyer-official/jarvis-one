@@ -545,6 +545,33 @@ class WorklistOrchestrator:
         )
         if self._sqlite_path is not None:
             self._init_sqlite_db()
+        # Late-2026 5-layer upgrades (isolated under checkpoint_dir during tests)
+        self._init_layer_extensions()
+
+    def _init_layer_extensions(self) -> None:
+        from .ambient_context import AmbientContextBus
+        from .code_graph import CodeGraph
+        from .semantic_router import build_default_router
+        from .skill_loop import SkillLoop
+        from .sleep_compute import SleepTimeCompute
+
+        isolated = self.checkpoint_dir != (DATA_DIR / "worklists")
+        self.semantic_router = build_default_router()
+        self.ambient = AmbientContextBus(ttl_seconds=3.0)
+        self.code_graph = CodeGraph(
+            db_path=(self.checkpoint_dir / "code_graph.sqlite") if isolated else None
+        )
+        self.sleep_compute = SleepTimeCompute(
+            db_path=(self.checkpoint_dir / "working_brief.sqlite") if isolated else None
+        )
+        self.skill_loop = SkillLoop(
+            skills_dir=(self.checkpoint_dir / "learned_skills") if isolated else None,
+            db_path=(self.checkpoint_dir / "skills_curator.sqlite") if isolated else None,
+        )
+        try:
+            self.skill_loop.sync_into_router(self.semantic_router)
+        except Exception:  # noqa: BLE001
+            pass
 
     # ── run store & disk/SQLite checkpoints + audit ──────────────────────────
 
@@ -1068,13 +1095,23 @@ class WorklistOrchestrator:
             any(w in lowered for w in ("shell", "powershell", "cmd", "write it to", "writing json", "write json", "write to ", ".py", ".csv", ".json"))
             and not any(w in lowered for w in ("collaborate", "team", "agents"))
         )
+        # Layer 0 semantic router boost (sub-10 ms, falls through cleanly when low-confidence)
+        sem_boosts: dict[str, float] = {}
+        sr = getattr(self, "semantic_router", None)
+        if sr is not None:
+            try:
+                routed = sr.route(goal, top_k=6, kind="tool")
+                for m in routed.get("matches") or []:
+                    sem_boosts[str(m.get("name") or "")] = float(m.get("score") or 0.0) * 3.5
+            except Exception:  # noqa: BLE001
+                pass
         scored: list[tuple[float, int, dict[str, Any]]] = []
         for idx, item in enumerate(all_tools):
             if wants_shell_file and item["name"].startswith("agent."):
                 continue
             hay = _tokenize(f"{item['name'].replace('.', ' ').replace(':', ' ')} {item['category']} {item['description']}")
             overlap = len(goal_tokens & hay)
-            score = overlap * 3.0
+            score = overlap * 3.0 + sem_boosts.get(item["name"], 0.0)
             if item["category"] in boost_categories:
                 score += 1.5
             if item.get("source") == "mcp" and ("mcp" in goal_tokens or overlap > 0):
@@ -1308,7 +1345,30 @@ class WorklistOrchestrator:
                         lines.append(f"- {snippet}")
             except Exception:  # noqa: BLE001
                 pass
-        return "\n".join(lines[:7])
+
+        # Sleep-Time Compute <working_brief> (pre-computed offline, near-zero live cost)
+        sc = getattr(self, "sleep_compute", None)
+        if sc is not None:
+            try:
+                latest = sc.get_latest()
+                if latest.get("available") and latest.get("brief"):
+                    lines.insert(0, str(latest["brief"])[:600])
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Zero-LLM Ambient Context injected ONLY on deictic prompts ("fix this", "on my screen", etc.)
+        amb = getattr(self, "ambient", None)
+        if amb is not None:
+            try:
+                from .ambient_context import is_deictic_prompt
+
+                if is_deictic_prompt(goal):
+                    brief = amb.format_brief()
+                    if brief:
+                        lines.append(brief[:400])
+            except Exception:  # noqa: BLE001
+                pass
+        return "\n".join(lines[:8])
 
     def _remember_run(self, run: WorklistRun) -> None:
         if self.memory is None:
@@ -2614,6 +2674,21 @@ class WorklistOrchestrator:
                 tool_chain=chain,
                 session_id=run.session_id,
             )
+            # Hermes-style progressive-disclosure skill crystallization
+            sl = getattr(self, "skill_loop", None)
+            if sl is not None:
+                try:
+                    sl.crystallize(
+                        proc_name,
+                        f"{run.goal_summary[:180]} ({' -> '.join(chain[:6])})",
+                        instructions=f"Goal example: {run.goal[:240]}",
+                        tool_chain=chain,
+                    )
+                    sr = getattr(self, "semantic_router", None)
+                    if sr is not None:
+                        sl.sync_into_router(sr)
+                except Exception:  # noqa: BLE001
+                    pass
         if persist_memory:
             self._remember_run(run)
         await self._emit("agent.done", run.to_dict())

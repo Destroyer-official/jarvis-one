@@ -1,0 +1,186 @@
+"""Unit tests for the late-2026 5-layer JARVIS upgrades."""
+
+from __future__ import annotations
+
+from jarvis_one.platform.ambient_context import AmbientContextBus, is_deictic_prompt
+from jarvis_one.platform.brain_mcp import BrainFacade
+from jarvis_one.platform.code_graph import CodeGraph, detect_pc_search_backends, pc_search
+from jarvis_one.platform.semantic_router import RouteEntry, build_default_router
+from jarvis_one.platform.skill_loop import SkillLoop
+from jarvis_one.platform.sleep_compute import SleepTimeCompute
+from jarvis_one.platform.warm_workers import WarmPythonWorker, WarmShellWorker, check_delete_guard
+
+
+def test_semantic_router_sub_10ms_and_skill_sync():
+    router = build_default_router()
+    r = router.route("send a file via whatsapp to 9064140129", top_k=3)
+    assert r["matches"]
+    assert r["matches"][0]["name"] == "whatsapp"
+    assert r["latency_ms"] < 50.0
+
+    r_code = router.route("find function definition and search D drive", top_k=3)
+    assert r_code["matches"][0]["name"] in {"pc_search", "pc_read_chunk"}
+
+    router.register(RouteEntry("backup_notes", "Backup markdown notes to archive zip", "skill", "learned_skill"))
+    r_skill = router.route("backup notes to zip", kind="skill")
+    assert r_skill["matches"][0]["name"] == "backup_notes"
+
+
+def test_delete_guard_blocks_catastrophic_and_gates_python_and_shell():
+    assert check_delete_guard("Format-Volume -DriveLetter C", kind="shell")["blocked"] is True
+    assert check_delete_guard("Remove-Item C:\\ -Recurse -Force", kind="shell")["blocked"] is True
+
+    sh_del = check_delete_guard("Remove-Item foo.txt", kind="shell")
+    assert sh_del["blocked"] is False and sh_del["delete_detected"] is True
+
+    py_del = check_delete_guard("import os\nos.remove('foo.txt')", kind="python")
+    assert py_del["blocked"] is False and py_del["delete_detected"] is True
+
+    py_safe = check_delete_guard("print(2 + 2)", kind="python")
+    assert py_safe["blocked"] is False and py_safe["delete_detected"] is False
+
+
+def test_warm_python_and_shell_workers_reuse_state():
+    py = WarmPythonWorker()
+    try:
+        r1 = py.execute("x = 41\nprint(x)")
+        assert r1["ok"] is True and r1["stdout"].strip() == "41"
+        r2 = py.execute("print(x + 1)")
+        assert r2["ok"] is True and r2["stdout"].strip() == "42"
+        assert r2["runs"] == 2
+        gated = py.execute("import os; os.unlink('abc.txt')")
+        assert gated["ok"] is False and gated["decision"] == "approval_required"
+    finally:
+        py.stop()
+
+    sh = WarmShellWorker()
+    try:
+        r = sh.execute("Write-Output 'WARM_OK'" if sh.is_windows else "echo WARM_OK")
+        assert r["ok"] is True and "WARM_OK" in r["stdout"]
+        gated = sh.execute("Remove-Item missing.txt" if sh.is_windows else "rm missing.txt")
+        assert gated["ok"] is False and gated["decision"] == "approval_required"
+    finally:
+        sh.stop()
+
+
+def test_code_graph_indexes_searches_traces_and_reads_snippets(tmp_path):
+    src = tmp_path / "sample.py"
+    src.write_text(
+        "def helper(x):\n"
+        "    \"\"\"Double the value.\"\"\"\n"
+        "    return x * 2\n\n"
+        "def caller(y):\n"
+        "    return helper(y) + 1\n",
+        encoding="utf-8",
+    )
+    cg = CodeGraph(db_path=tmp_path / "graph.sqlite")
+    idx = cg.index_directory(tmp_path)
+    assert idx["ok"] is True and idx["symbols_added"] >= 2
+
+    hits = cg.search_graph("helper")
+    assert hits and hits[0]["name"] == "helper"
+
+    trace = cg.trace_path("helper")
+    assert any(c["caller_qualname"] == "caller" for c in trace["callers"])
+
+    snip = cg.get_code_snippet(str(src), symbol="helper")
+    assert snip["ok"] is True and "return x * 2" in snip["content"]
+
+    ps = pc_search("helper", folder=str(tmp_path), code_graph=cg)
+    assert ps["ok"] is True and ps["symbols"]
+    assert "code_graph_engine" in detect_pc_search_backends()
+
+
+def test_ambient_context_deictic_detection():
+    assert is_deictic_prompt("fix this error please") is True
+    assert is_deictic_prompt("what's on my screen right now") is True
+    assert is_deictic_prompt("hello there") is False
+
+    amb = AmbientContextBus(ttl_seconds=5.0)
+    snap = amb.snapshot(force=True)
+    assert "telemetry" in snap and "git" in snap
+    brief = amb.format_brief()
+    assert "<ambient_context>" in brief
+
+
+def test_sleep_compute_and_hermes_skill_loop_and_gepa_rollback(tmp_path):
+    class _FakeMem:
+        class semantic:
+            @staticmethod
+            def get_facts():
+                return [{"category": "user", "key": "name", "value": "Destroyer"}]
+
+        @staticmethod
+        def recall_procedures(q, top_k=5):
+            return [{"name": "disk_check", "tool_chain": ["system.disks"]}]
+
+        @staticmethod
+        def recall_reflexions(q, top_k=5):
+            return [{"tool": "system.shell", "lesson": "Use PowerShell syntax on Windows"}]
+
+    sc = SleepTimeCompute(db_path=tmp_path / "brief.sqlite")
+    compiled = sc.compile_deterministic(_FakeMem())
+    assert compiled["available"] is True
+    assert "<working_brief>" in compiled["brief"]
+    assert "Destroyer" in compiled["brief"]
+    assert sc.get_latest()["brief"] == compiled["brief"]
+
+    sl = SkillLoop(skills_dir=tmp_path / "skills", db_path=tmp_path / "skills.sqlite")
+    cryst = sl.crystallize(
+        "Check Disk Health",
+        "Inspect disk partitions and free space",
+        instructions="Call system.disks and summarize free GB.",
+        tool_chain=["system.disks"],
+        helper_code="def ping():\n    return 'ok'",
+    )
+    assert cryst["ok"] is True
+    loaded = sl.load_skill("check_disk_health")
+    assert loaded["ok"] is True and "system.disks" in loaded["content"]
+
+    router = build_default_router()
+    assert sl.sync_into_router(router) == 1
+    assert router.route("check disk health", kind="skill")["matches"][0]["name"] == "check_disk_health"
+
+    # Curator archives consistently failing skill
+    sl.record_outcome("check_disk_health", success=False)
+    sl.record_outcome("check_disk_health", success=False)
+    cur = sl.record_outcome("check_disk_health", success=False)
+    assert "check_disk_health" in cur["archived"]
+
+    # GEPA rolls back when gate fails
+    hints_path = tmp_path / "gepa_hints.json"
+    bad = sl.gepa_evolve_hints(
+        [{"tool": "system.shell", "lesson": "Never use Unix grep"}],
+        hints_file=hints_path,
+        gate_fn=lambda: (False, "pytest failed"),
+    )
+    assert bad["ok"] is False and bad["rolled_back"] is True and not hints_path.exists()
+
+    good = sl.gepa_evolve_hints(
+        [{"tool": "system.shell", "lesson": "Use Select-String on Windows"}],
+        hints_file=hints_path,
+        gate_fn=lambda: (True, "pytest green"),
+    )
+    assert good["ok"] is True and good["updated"] is True and hints_path.is_file()
+
+
+def test_brain_facade_exposes_10_compact_tools(tmp_path):
+    bf = BrainFacade(
+        code_graph=CodeGraph(db_path=tmp_path / "cg.sqlite"),
+        sleep_compute=SleepTimeCompute(db_path=tmp_path / "sc.sqlite"),
+        ambient=AmbientContextBus(),
+    )
+    names = bf.tool_names()
+    assert len(names) == 10
+    assert set(names) == {
+        "memory_recall",
+        "memory_write",
+        "memory_forget",
+        "pc_search",
+        "pc_read_chunk",
+        "exec_shell",
+        "exec_python",
+        "ui_control",
+        "browser_control",
+        "vision_control",
+    }

@@ -305,7 +305,7 @@ def test_sqlite_audit_git_patch_lint_trajectory_tuning_and_hotkey_bar(tmp_path: 
     with TestClient(app) as client:
         assert client.get("/ui/").status_code == 200
         html = client.get("/ui/").text
-        assert "kill-all-btn" in html and "fact-form" in html and "pane-memory" in html
+        assert "kill-all-btn" in html and "fact-form" in html and "view-memory" in html
         up = client.post("/api/memory/facts", json={"category": "test_bp", "key": "k1", "value": "v1"})
         assert up.status_code == 200 and up.json()["ok"] is True
         listed = client.get("/api/memory/facts?category=test_bp")

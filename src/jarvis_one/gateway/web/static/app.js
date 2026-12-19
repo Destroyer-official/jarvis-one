@@ -220,8 +220,10 @@ function switchView(name) {
     loadSystemTelemetry();
     loadProcesses();
     loadAudit();
+    loadLayer0Status();
   } else if (name === "memory") {
     loadMemoryPane();
+    loadBriefAndSkills();
   } else if (name === "plugins") {
     loadPlugins();
     loadSchedules();
@@ -1033,6 +1035,47 @@ async function loadMemoryPane() {
 
 // ── Plugins, MCP, Schedules & Watcher ─────────────────────────────────────────
 
+async function loadLayer0Status() {
+  const box = $("#layer0-status-box");
+  if (!box) return;
+  try {
+    const d = await api("/api/layer0/status");
+    const cg = d.code_graph || {};
+    const be = d.pc_search_backends || {};
+    const win = d.ambient?.window?.process || d.ambient?.window?.title || "—";
+    const br = d.ambient?.git?.branch || "—";
+    box.textContent = `AST Graph: ${cg.files ?? 0} files / ${cg.symbols ?? 0} symbols / ${cg.calls ?? 0} calls\nFile Search: ${be.file_search_engine || "—"} | Code Engine: ${be.code_graph_engine || "—"}\nAmbient: ${win} | Git: ${br} | Skills: ${d.skills_count ?? 0}`;
+  } catch (err) {
+    box.textContent = `Layer 0 unavailable: ${err.message}`;
+  }
+}
+
+async function loadBriefAndSkills() {
+  const bbox = $("#working-brief-box");
+  const slist = $("#skills-list");
+  try {
+    const [b, s] = await Promise.all([
+      api("/api/brief").catch(() => null),
+      api("/api/skills").catch(() => null),
+    ]);
+    if (bbox) bbox.textContent = b?.available && b.brief ? b.brief : "Not compiled yet — click Compile.";
+    if (slist) {
+      const items = Array.isArray(s?.skills) ? s.skills : [];
+      slist.replaceChildren();
+      if (!items.length) {
+        slist.append(node("li", "muted", "No crystallized skills yet."));
+      } else {
+        for (const sk of items) {
+          const li = node("li", "ev-item wa");
+          li.append(node("div", "ev-type", `${sk.name} (uses=${sk.uses})`));
+          li.append(node("div", "ev-body", sk.summary || ""));
+          slist.append(li);
+        }
+      }
+    }
+  } catch { /* ignore */ }
+}
+
 async function loadPlugins() {
   const box = $("#plugins-list");
   if (!box) return;
@@ -1283,14 +1326,35 @@ function bindUI() {
   $("#refresh-models")?.addEventListener("click", loadModels);
   $("#refresh-models-2")?.addEventListener("click", loadModels);
   $("#refresh-runtime")?.addEventListener("click", loadSystemTelemetry);
-  $("#refresh-system")?.addEventListener("click", () => { loadSystemTelemetry(); loadProcesses(); loadAudit(); });
+  $("#refresh-system")?.addEventListener("click", () => { loadSystemTelemetry(); loadProcesses(); loadAudit(); loadLayer0Status(); });
+  $("#index-graph-btn")?.addEventListener("click", async () => {
+    const box = $("#layer0-status-box");
+    if (box) box.textContent = "Indexing src/ AST graph…";
+    try {
+      const res = await api("/api/code_graph/index", { method: "POST", body: JSON.stringify({}) });
+      if (box) box.textContent = `Indexed ${res.indexed_files} files (${res.symbols_added} symbols, ${res.calls_added} calls).`;
+      loadLayer0Status();
+    } catch (err) {
+      if (box) box.textContent = `Index error: ${err.message}`;
+    }
+  });
+  $("#compile-brief-btn")?.addEventListener("click", async () => {
+    const box = $("#working-brief-box");
+    if (box) box.textContent = "Compiling Sleep-Time <working_brief>…";
+    try {
+      const res = await api("/api/sleep/run", { method: "POST", body: JSON.stringify({}) });
+      if (box) box.textContent = res.brief || "(empty)";
+    } catch (err) {
+      if (box) box.textContent = `Compile error: ${err.message}`;
+    }
+  });
   $("#refresh-events")?.addEventListener("click", loadEventsRecent);
   $("#event-filter")?.addEventListener("change", renderEventStream);
   $("#refresh-wa")?.addEventListener("click", () => { loadWhatsAppStatus(); loadWhatsAppTrace(); });
   $("#refresh-runs")?.addEventListener("click", loadRuns);
   $("#refresh-audit")?.addEventListener("click", loadAudit);
   $("#proc-filter")?.addEventListener("input", renderProcesses);
-  $("#refresh-memory-pane")?.addEventListener("click", loadMemoryPane);
+  $("#refresh-memory-pane")?.addEventListener("click", () => { loadMemoryPane(); loadBriefAndSkills(); });
   $("#refresh-plugins")?.addEventListener("click", loadPlugins);
   $("#refresh-schedules")?.addEventListener("click", loadSchedules);
   $("#refresh-watcher")?.addEventListener("click", loadWatcher);
