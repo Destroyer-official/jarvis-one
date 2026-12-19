@@ -261,3 +261,36 @@ def test_whatsapp_brave_and_status_regression_fixes(tmp_path: Path):
     orch.models = object()
     ans = asyncio.run(orch._synthesize(cur, backend=None))
     assert "prev1" in ans and "open brave browser" in ans and "failed" in ans
+
+
+def test_personal_name_recall_never_hallucinates_or_runs_wrong_tools(tmp_path: Path):
+    from jarvis_one.platform.orchestrator import WorklistRun
+
+    class _FakeSem:
+        @staticmethod
+        def get_facts():
+            return [{"category": "personal", "key": "user_name", "value": "Shantanu"}]
+
+    class _FakeMem:
+        semantic = _FakeSem()
+
+        @staticmethod
+        def recall(session_id, query, top_k=4, cross_session=False):
+            return []
+
+    orch = WorklistOrchestrator(memory=_FakeMem(), checkpoint_dir=tmp_path / "ck")
+    orch.models = object()
+
+    # Underscore key `user_name` must match query `what is my name`
+    ctx = orch._recall_context("wa-1", "what is my name")
+    assert "Shantanu" in ctx
+
+    # Both exact messages from live WhatsApp trace must classify as chat shortcut & answer directly
+    for msg in ("what is my name", "not your i ask my name"):
+        intent, _, steps, _, _, _ = asyncio.run(
+            orch._plan(goal=msg, session_id="wa-1", backend=None, max_steps=6)
+        )
+        assert intent == "chat" and steps == [] and orch._last_plan_source == "chat-shortcut"
+        run = WorklistRun(run_id="r1", session_id="wa-1", goal=msg, intent="chat")
+        ans = asyncio.run(orch._synthesize(run, backend=None))
+        assert ans == "Your name is Shantanu."
