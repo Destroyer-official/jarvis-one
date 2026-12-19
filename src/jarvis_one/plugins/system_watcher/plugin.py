@@ -112,6 +112,12 @@ class SystemWatcherPlugin(JarvisPlugin):
         cfg.update(dict(settings.get("system_watcher") or {}))
         self.enabled = bool(cfg.get("enabled", False))
         self.require_approval = bool(cfg.get("require_approval", True))
+        sys_cfg = settings.get("system_os") if isinstance(settings, dict) else None
+        self.full_pc_access = bool(
+            cfg.get("full_pc_access")
+            or (isinstance(sys_cfg, dict) and sys_cfg.get("full_pc_access"))
+            or False
+        )
         paths = cfg.get("paths") or []
         self.paths = [str(p) for p in paths] if isinstance(paths, list) else []
         self.recursive = bool(cfg.get("recursive", False))
@@ -143,10 +149,15 @@ class SystemWatcherPlugin(JarvisPlugin):
     # ── internals ───────────────────────────────────────────────────────
 
     def _resolve_watch_path(self, value: str) -> Optional[Path]:
-        path = Path(str(value)).expanduser()
+        raw = str(value).strip()
+        if len(raw) == 2 and raw[0].isalpha() and raw[1] == ":":
+            raw += "\\"
+        path = Path(raw).expanduser()
         if not path.is_absolute():
             path = Path.home() / path
         resolved = path.resolve()
+        if getattr(self, "full_pc_access", False):
+            return resolved if resolved.is_dir() else None
         roots = [REPO_ROOT.resolve(), Path.home().resolve()]
         if any(resolved == root or root in resolved.parents for root in roots) and resolved.is_dir():
             return resolved

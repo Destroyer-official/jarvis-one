@@ -157,6 +157,10 @@ automation_desktop:
   audit_log: data/logs/automation_audit.jsonl
   screenshot_each_step: true
 
+system_os:
+  full_pc_access: true
+  require_delete_approval: true
+
 plugins:
   config: configs/plugins.yaml
 

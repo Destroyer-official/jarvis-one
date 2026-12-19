@@ -430,6 +430,12 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         self.owner_full_control = bool(
             _first_present(cfg, "owner_full_control", "full_agent_control") or False
         )
+        sys_cfg = settings.get("system_os") if isinstance(settings, Mapping) else None
+        self.full_pc_access = bool(
+            _first_present(cfg, "full_pc_access")
+            or (isinstance(sys_cfg, Mapping) and sys_cfg.get("full_pc_access"))
+            or False
+        )
         rate_value = _first_present(cfg, "rate_limit_per_minute", "max_inbound_per_minute", "rate_limit")
         try:
             self.rate_limit_per_minute = int(rate_value or 10)
@@ -1102,7 +1108,10 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             _file_audit("approval_required", "blocked", reason)
             return {**base, "allowed": False, "decision": "approval_required", "reason": reason}
 
-        resolved = _sysops._resolve_readable_file(raw_path)
+        resolved = _sysops._resolve_readable_file(
+            raw_path,
+            **({"full_pc_access": True} if getattr(self, "full_pc_access", False) else {}),
+        )
         if resolved is None:
             reason = f"file not found or outside repo/home roots: {raw_path}"
             _file_audit("invalid", "blocked", reason)

@@ -609,6 +609,8 @@ def list_user_files(
     query: str = "",
     limit: int = 50,
     home: Path | None = None,
+    *,
+    full_pc_access: bool = False,
 ) -> dict[str, Any]:
     raw_folder = str(folder or "home").strip()
     folder_key = raw_folder.lower()
@@ -619,11 +621,15 @@ def list_user_files(
             return {"available": False, "reason": "folder escapes the user home directory", "files": []}
         targets = _folder_targets(folder_key, home_path)
     else:
-        custom = _resolve_within(raw_folder, home_path)
+        custom = _resolve_within(raw_folder, home_path, full_pc_access=full_pc_access)
         if custom is None or not custom.is_dir():
             return {
                 "available": False,
-                "reason": f"unknown folder {raw_folder!r}; choices: {', '.join(sorted(USER_FOLDERS))} or valid repo/home dir",
+                "reason": (
+                    f"folder not found: {raw_folder!r}"
+                    if full_pc_access
+                    else f"unknown folder {raw_folder!r}; choices: {', '.join(sorted(USER_FOLDERS))} or valid repo/home dir"
+                ),
                 "files": [],
             }
         primary = custom
@@ -643,7 +649,10 @@ def list_user_files(
         except OSError:
             continue
         for entry in entries:
-            key = str(entry.resolve())
+            try:
+                key = str(entry.resolve())
+            except OSError:
+                key = str(entry)
             if key in seen_paths:
                 continue
             seen_paths.add(key)
@@ -1455,18 +1464,35 @@ def service_apply(
 _SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv"}
 
 
+def _normalize_path_input(value: str) -> Path:
+    raw = str(value or "").strip()
+    if len(raw) == 2 and raw[0].isalpha() and raw[1] == ":":
+        raw += "\\"
+    return Path(raw).expanduser()
+
+
 def _roots(home: Path | None = None) -> list[Path]:
     return [REPO_ROOT.resolve(), (home or Path.home()).resolve()]
 
 
-def _resolve_within(value: str, home: Path | None = None) -> Optional[Path]:
-    """Resolve a user-supplied path confined to the repo or the user home."""
+def _resolve_within(
+    value: str,
+    home: Path | None = None,
+    *,
+    full_pc_access: bool = False,
+) -> Optional[Path]:
+    """Resolve a user-supplied path (confined to repo/home unless `full_pc_access=True`)."""
     if not value:
         return None
-    path = Path(str(value)).expanduser()
+    path = _normalize_path_input(str(value))
     if not path.is_absolute():
         path = REPO_ROOT / path
-    resolved = path.resolve()
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = Path(os.path.abspath(str(path)))
+    if full_pc_access:
+        return resolved
     for root in _roots(home):
         if resolved == root or root in resolved.parents:
             return resolved
@@ -1487,11 +1513,18 @@ def _path_info(path: Path) -> dict[str, Any]:
         return {"name": path.name, "path": str(path), "error": str(exc)}
 
 
-def copy_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None = None) -> dict[str, Any]:
+def copy_path(
+    src: str,
+    dst: str,
+    *,
+    overwrite: bool = False,
+    home: Path | None = None,
+    full_pc_access: bool = False,
+) -> dict[str, Any]:
     import shutil as _shutil
 
-    source = _resolve_within(src, home)
-    target = _resolve_within(dst, home)
+    source = _resolve_within(src, home, full_pc_access=full_pc_access)
+    target = _resolve_within(dst, home, full_pc_access=full_pc_access)
     if source is None or target is None:
         return {"available": False, "ok": False, "reason": "source and destination must be inside the repo or user home"}
     if not source.exists():
@@ -1499,7 +1532,7 @@ def copy_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None 
     if source == target:
         return {"available": False, "ok": False, "reason": "source and destination are the same path"}
     roots = _roots(home)
-    if source in roots or target in roots:
+    if source.parent == source or target.parent == target or (not full_pc_access and (source in roots or target in roots)):
         return {"available": False, "ok": False, "reason": "refusing to copy the repo root or home directory itself"}
     if source.is_dir() and source in target.parents:
         return {"available": False, "ok": False, "reason": "destination is inside the source directory"}
@@ -1523,11 +1556,18 @@ def copy_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None 
     return {"available": True, "ok": True, "source": _path_info(source), "destination": _path_info(target)}
 
 
-def move_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None = None) -> dict[str, Any]:
+def move_path(
+    src: str,
+    dst: str,
+    *,
+    overwrite: bool = False,
+    home: Path | None = None,
+    full_pc_access: bool = False,
+) -> dict[str, Any]:
     import shutil as _shutil
 
-    source = _resolve_within(src, home)
-    target = _resolve_within(dst, home)
+    source = _resolve_within(src, home, full_pc_access=full_pc_access)
+    target = _resolve_within(dst, home, full_pc_access=full_pc_access)
     if source is None or target is None:
         return {"available": False, "ok": False, "reason": "source and destination must be inside the repo or user home"}
     if not source.exists():
@@ -1535,7 +1575,7 @@ def move_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None 
     if source == target:
         return {"available": False, "ok": False, "reason": "source and destination are the same path"}
     roots = _roots(home)
-    if source in roots or target in roots:
+    if source.parent == source or target.parent == target or (not full_pc_access and (source in roots or target in roots)):
         return {"available": False, "ok": False, "reason": "refusing to move the repo root or home directory itself"}
     if source.is_dir() and source in target.parents:
         return {"available": False, "ok": False, "reason": "destination is inside the source directory"}
@@ -1556,8 +1596,15 @@ def move_path(src: str, dst: str, *, overwrite: bool = False, home: Path | None 
     return {"available": True, "ok": True, "destination": _path_info(target)}
 
 
-def mkdir_path(path: str, *, parents: bool = True, exist_ok: bool = True, home: Path | None = None) -> dict[str, Any]:
-    target = _resolve_within(path, home)
+def mkdir_path(
+    path: str,
+    *,
+    parents: bool = True,
+    exist_ok: bool = True,
+    home: Path | None = None,
+    full_pc_access: bool = False,
+) -> dict[str, Any]:
+    target = _resolve_within(path, home, full_pc_access=full_pc_access)
     if target is None:
         return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}
     try:
@@ -1572,15 +1619,16 @@ def trash_path(
     *,
     home: Path | None = None,
     trash_fn: Callable[[str], Any] | None = None,
+    full_pc_access: bool = False,
 ) -> dict[str, Any]:
     """Move a path to the OS trash/recycle bin. Permanent delete is deliberately absent."""
-    target = _resolve_within(path, home)
+    target = _resolve_within(path, home, full_pc_access=full_pc_access)
     if target is None:
         return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}
     if not target.exists():
         return {"available": False, "ok": False, "reason": f"path does not exist: {target}"}
-    if target in _roots(home):
-        return {"available": False, "ok": False, "reason": "refusing to trash the repo root or home directory itself"}
+    if target.parent == target or target in _roots(home):
+        return {"available": False, "ok": False, "reason": "refusing to trash a drive root, repo root, or home directory"}
     if trash_fn is None:
         try:
             import send2trash
@@ -1595,20 +1643,25 @@ def trash_path(
     return {"available": True, "ok": True, "trashed": str(target), "still_exists": target.exists()}
 
 
-def _resolve_readable_file(value: str, home: Path | None = None) -> Optional[Path]:
-    """Resolve an existing file confined to repo or user home (checking Desktop / OneDrive Desktop)."""
+def _resolve_readable_file(
+    value: str,
+    home: Path | None = None,
+    *,
+    full_pc_access: bool = False,
+) -> Optional[Path]:
+    """Resolve an existing file (across repo/home, Desktop/OneDrive Desktop, or any drive when full_pc_access=True)."""
     raw = str(value or "").strip()
     if not raw:
         return None
-    direct = _resolve_within(raw, home)
+    direct = _resolve_within(raw, home, full_pc_access=full_pc_access)
     if direct is not None and direct.is_file():
         return direct
-    p = Path(raw).expanduser()
+    p = _normalize_path_input(raw)
     if not p.is_absolute():
         home_path = (home or Path.home()).resolve()
         for base in (home_path, home_path / "OneDrive", home_path / "Desktop", home_path / "OneDrive" / "Desktop"):
             cand = (base / p).resolve()
-            if (cand == home_path or home_path in cand.parents) and cand.is_file():
+            if (full_pc_access or cand == home_path or home_path in cand.parents) and cand.is_file():
                 return cand
     return None
 
@@ -1623,14 +1676,21 @@ def _is_sensitive_path(path: Path) -> bool:
     return False
 
 
-def read_text_file(path: str, *, max_bytes: int = 32768, home: Path | None = None) -> dict[str, Any]:
-    """Read bounded UTF-8/text content from a confined file inside repo or home."""
-    resolved = _resolve_readable_file(path, home)
+def read_text_file(
+    path: str,
+    *,
+    max_bytes: int = 32768,
+    home: Path | None = None,
+    full_pc_access: bool = False,
+) -> dict[str, Any]:
+    """Read bounded UTF-8/text content from a file."""
+    resolved = _resolve_readable_file(path, home, full_pc_access=full_pc_access)
     if resolved is None:
         return {"available": False, "ok": False, "reason": f"file not found or outside allowed roots: {path}"}
-    if _is_sensitive_path(resolved):
+    if not full_pc_access and _is_sensitive_path(resolved):
         return {"available": False, "ok": False, "reason": f"refusing to read sensitive path: {resolved.name}"}
-    limit = max(256, min(int(max_bytes or 32768), 262144))
+    cap = 2 * 1024 * 1024 if full_pc_access else 262144
+    limit = max(256, min(int(max_bytes or 32768), cap))
     try:
         raw = resolved.read_bytes()
     except OSError as exc:
@@ -1657,15 +1717,16 @@ def write_text_file(
     encoding: str = "utf-8",
     create_dirs: bool = True,
     home: Path | None = None,
+    full_pc_access: bool = False,
 ) -> dict[str, Any]:
-    """Write or append bounded UTF-8 text to a confined file inside repo or user home."""
+    """Write or append UTF-8 text to a file."""
     raw_path = str(path or "").strip()
-    target = _resolve_within(raw_path, home)
+    target = _resolve_within(raw_path, home, full_pc_access=full_pc_access)
     if target is None:
         return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}
-    if target in _roots(home):
-        return {"available": False, "ok": False, "reason": "refusing to write directly to repo root or home directory"}
-    if _is_sensitive_path(target):
+    if target.parent == target or (not full_pc_access and target in _roots(home)):
+        return {"available": False, "ok": False, "reason": "refusing to write directly to drive root, repo root, or home directory"}
+    if not full_pc_access and _is_sensitive_path(target):
         return {"available": False, "ok": False, "reason": f"refusing to write sensitive path: {target.name}"}
     if target.is_symlink():
         return {"available": False, "ok": False, "reason": "refusing to write through a symbolic link"}
@@ -1674,8 +1735,9 @@ def write_text_file(
     if target.exists() and not append and not overwrite:
         return {"available": False, "ok": False, "reason": f"destination exists: {target} (set overwrite=true or append=true)"}
     text = str(content if content is not None else "")
-    if len(text) > 2_097_152:
-        return {"available": False, "ok": False, "reason": "content exceeds 2 MiB text write limit"}
+    max_write = 32 * 1024 * 1024 if full_pc_access else 2_097_152
+    if len(text) > max_write:
+        return {"available": False, "ok": False, "reason": f"content exceeds {max_write // (1024 * 1024)} MiB text write limit"}
     try:
         if create_dirs:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1706,6 +1768,7 @@ def search_files(
     home: Path | None = None,
     max_depth: int = 4,
     max_dirs: int = 2000,
+    full_pc_access: bool = False,
 ) -> dict[str, Any]:
     import fnmatch as _fnmatch
 
@@ -1718,9 +1781,17 @@ def search_files(
             return {"available": False, "reason": "folder escapes the user home directory", "files": []}
         targets = _folder_targets(folder_key, home_path)
     else:
-        custom = _resolve_within(raw_folder, home_path)
+        custom = _resolve_within(raw_folder, home_path, full_pc_access=full_pc_access)
         if custom is None or not custom.is_dir():
-            return {"available": False, "reason": f"unknown folder {raw_folder!r}; choices: {', '.join(sorted(USER_FOLDERS))} or valid repo/home dir", "files": []}
+            return {
+                "available": False,
+                "reason": (
+                    f"folder not found: {raw_folder!r}"
+                    if full_pc_access
+                    else f"unknown folder {raw_folder!r}; choices: {', '.join(sorted(USER_FOLDERS))} or valid repo/home dir"
+                ),
+                "files": [],
+            }
         primary = custom
         targets = [custom]
     if not targets:
@@ -1741,7 +1812,10 @@ def search_files(
         except OSError:
             continue
         for entry in entries:
-            key = str(entry.resolve())
+            try:
+                key = str(entry.resolve())
+            except OSError:
+                key = str(entry)
             if key in seen_paths:
                 continue
             seen_paths.add(key)
@@ -1780,19 +1854,26 @@ def search_files(
     }
 
 
-def archive_create(src: Any, dst: str, *, home: Path | None = None, max_files: int = 10_000) -> dict[str, Any]:
+def archive_create(
+    src: Any,
+    dst: str,
+    *,
+    home: Path | None = None,
+    max_files: int = 10_000,
+    full_pc_access: bool = False,
+) -> dict[str, Any]:
     import zipfile
 
     raw_sources = list(src) if isinstance(src, (list, tuple)) else [src]
     sources: list[Path] = []
     for item in raw_sources:
-        resolved = _resolve_within(str(item), home)
+        resolved = _resolve_within(str(item), home, full_pc_access=full_pc_access)
         if resolved is None:
             return {"available": False, "ok": False, "reason": "source and destination must be inside the repo or user home"}
         if not resolved.exists():
             return {"available": False, "ok": False, "reason": f"source does not exist: {resolved}"}
         sources.append(resolved)
-    target = _resolve_within(dst, home)
+    target = _resolve_within(dst, home, full_pc_access=full_pc_access)
     if not sources or target is None:
         return {"available": False, "ok": False, "reason": "source and destination must be inside the repo or user home"}
     if target.suffix.lower() != ".zip":
@@ -1823,10 +1904,16 @@ def archive_create(src: Any, dst: str, *, home: Path | None = None, max_files: i
     return {"available": True, "ok": True, "archive": _path_info(target), "entries": count}
 
 
-def archive_list(path: str, *, home: Path | None = None, limit: int = 500) -> dict[str, Any]:
+def archive_list(
+    path: str,
+    *,
+    home: Path | None = None,
+    limit: int = 500,
+    full_pc_access: bool = False,
+) -> dict[str, Any]:
     import zipfile
 
-    target = _resolve_within(path, home)
+    target = _resolve_within(path, home, full_pc_access=full_pc_access)
     if target is None:
         return {"available": False, "reason": "path must be inside the repo or user home", "entries": []}
     if not target.is_file():
@@ -1858,9 +1945,11 @@ def set_wallpaper(
     runner: Callable[..., Any] = subprocess.run,
     setter: Callable[[Path], bool] | None = None,
     home: Path | None = None,
+    *,
+    full_pc_access: bool = False,
 ) -> dict[str, Any]:
     system_name = system_name or platform.system()
-    target = _resolve_within(path, home)
+    target = _resolve_within(path, home, full_pc_access=full_pc_access)
     if target is None:
         return {"available": False, "ok": False, "reason": "image must be inside the repo or user home"}
     if not target.is_file() or target.suffix.lower() not in _IMAGE_SUFFIXES:
@@ -3228,9 +3317,10 @@ def safe_delete(
     *,
     confirm_fn: Callable[[str], str] = input,
     home: Path | None = None,
+    full_pc_access: bool = False,
 ) -> dict[str, Any]:
-    """Delete a confined file/folder via Recycle Bin after a single `[y/N]` prompt."""
-    resolved = _resolve_within(target, home)
+    """Delete a file/folder via Recycle Bin after a single `[y/N]` prompt."""
+    resolved = _resolve_within(target, home, full_pc_access=full_pc_access)
     if resolved is None:
         return {"available": False, "ok": False, "deleted": False, "reason": "path must be inside the repo or user home"}
     if not resolved.exists():
@@ -3238,7 +3328,7 @@ def safe_delete(
     ans = str(confirm_fn(f"Delete {resolved}? [y/N]: ") or "").strip().lower()
     if ans not in {"y", "yes"}:
         return {"available": True, "ok": False, "deleted": False, "cancelled": True, "path": str(resolved)}
-    res = trash_path(str(resolved), home=home)
+    res = trash_path(str(resolved), home=home, full_pc_access=full_pc_access)
     return {**res, "deleted": bool(res.get("ok")), "path": str(resolved)}
 
 
@@ -3259,9 +3349,10 @@ def snapshot_for_undo(
     *,
     undo_dir: Path | None = None,
     home: Path | None = None,
+    full_pc_access: bool = False,
 ) -> dict[str, Any]:
     """Record pre-edit file state so `undo_run_edits` can restore or remove newly created files."""
-    resolved = _resolve_within(path, home)
+    resolved = _resolve_within(path, home, full_pc_access=full_pc_access)
     log_path = _undo_log_path(run_id, undo_dir=undo_dir)
     if resolved is None or log_path is None:
         return {"ok": False, "snapshotted": False}
@@ -3291,6 +3382,7 @@ def undo_run_edits(
     *,
     undo_dir: Path | None = None,
     home: Path | None = None,
+    full_pc_access: bool = False,
 ) -> dict[str, Any]:
     """Reverse file snapshots for `run_id` in LIFO order (restore prior bytes or remove created files)."""
     log_path = _undo_log_path(run_id, undo_dir=undo_dir)
@@ -3307,7 +3399,7 @@ def undo_run_edits(
     errors: list[str] = []
     for rec in reversed(records):
         target_str = str(rec.get("path") or "")
-        target = _resolve_within(target_str, home)
+        target = _resolve_within(target_str, home, full_pc_access=full_pc_access)
         if target is None:
             errors.append(f"skipped unconfined path: {target_str}")
             continue
@@ -3324,7 +3416,7 @@ def undo_run_edits(
                 errors.append(f"{target}: original snapshot omitted (too large or unreadable)")
         else:
             if target.exists():
-                trashed = trash_path(str(target), home=home)
+                trashed = trash_path(str(target), home=home, full_pc_access=full_pc_access)
                 if trashed.get("ok"):
                     restored.append({"path": str(target), "action": "removed_created"})
                 else:
@@ -3411,9 +3503,10 @@ def patch_text_file(
     *,
     all_occurrences: bool = False,
     home: Path | None = None,
+    full_pc_access: bool = False,
 ) -> dict[str, Any]:
-    """Exact confined search-and-replace patch for a UTF-8 file."""
-    resolved = _resolve_within(path, home)
+    """Exact search-and-replace patch for a UTF-8 file."""
+    resolved = _resolve_within(path, home, full_pc_access=full_pc_access)
     if resolved is None:
         return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}
     if not resolved.is_file():
@@ -3431,9 +3524,14 @@ def patch_text_file(
     return {"available": True, "ok": True, "path": str(resolved), "replacements": count if all_occurrences else 1}
 
 
-def lint_python_path(path: str = "src", *, home: Path | None = None) -> dict[str, Any]:
+def lint_python_path(
+    path: str = "src",
+    *,
+    home: Path | None = None,
+    full_pc_access: bool = False,
+) -> dict[str, Any]:
     """Syntax-check Python file/dir via py_compile and run ruff if installed."""
-    resolved = _resolve_within(path or "src", home)
+    resolved = _resolve_within(path or "src", home, full_pc_access=full_pc_access)
     if resolved is None or not resolved.exists():
         return {"available": True, "ok": False, "reason": f"path not found or unconfined: {path}"}
     py_files = [resolved] if resolved.is_file() else sorted(p for p in resolved.rglob("*.py") if p.is_file())[:200]

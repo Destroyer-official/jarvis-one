@@ -527,8 +527,10 @@ class WorklistOrchestrator:
         self.mcp_config_path = mcp_config_path or (CONFIG_DIR / "mcp_servers.yaml")
         self.checkpoint_dir = checkpoint_dir or (DATA_DIR / "worklists")
         orch_cfg = dict(self.settings.get("orchestrator") or {}) if isinstance(self.settings.get("orchestrator"), Mapping) else {}
+        sys_cfg = dict(self.settings.get("system_os") or {}) if isinstance(self.settings.get("system_os"), Mapping) else {}
         self.step_timeout_seconds = max(5.0, float(orch_cfg.get("step_timeout_seconds", 120.0) or 120.0))
         self.delete_only_approval = bool(orch_cfg.get("delete_only_approval", False))
+        self.full_pc_access = bool(sys_cfg.get("full_pc_access", False))
         self._runs: "OrderedDict[str, WorklistRun]" = OrderedDict()
         self._cancelled_runs: set[str] = set()
         self._mcp_tools_cache: dict[str, dict[str, Any]] = {}
@@ -1343,7 +1345,7 @@ class WorklistOrchestrator:
             '{"intent":"action"|"chat","goal_summary":"...","steps":[{"title":"...","tool":"...","arguments":{}}]}.\n'
             "Rules:\n"
             "1. intent='action' for live PC/OS/disks/apps/processes/files/Desktop/WhatsApp/screenshots/web/scheduling/plugins/teams. Never guess live data.\n"
-            "2. Web search->research.deep_run; URL fetch->research.fetch_url; Desktop/files->system.files/system.file_read; WhatsApp->whatsapp.send(to,path/text); "
+            "2. Web search->research.deep_run; URL fetch->research.fetch_url; any PC drive/folder/Desktop/files (C:\\, D:\\, E:\\, etc.)->system.files/system.files_search/system.file_read; WhatsApp->whatsapp.send(to,path/text); "
             "memory->memory.remember/memory.recall/memory.graph_query; screen->automation.screenshot+vision.describe/omniparser.ground; missing tools->forge.create(mode='llm')->forge.enable; self-upgrade->forge.upgrade; "
             "write/save text/JSON/code files directly->system.file_write(path,content); run Python/PowerShell commands->system.shell(argv=['python','-c',\"from pathlib import Path; ...\"]) (use argv list, NEVER Unix '&&' or cat/grep/rm); teams->agent.think/verify/collaborate.\n"
             "3. intent='chat' for greetings, personal facts ('remember...', 'my ...'), or recall ('what is my...').\n"
@@ -2374,7 +2376,12 @@ class WorklistOrchestrator:
                 if step.tool in {"system.file_write", "system.file_patch", "system.file_copy", "system.file_move"}:
                     snap_target = str((step.arguments or {}).get("path") or (step.arguments or {}).get("dst") or "").strip()
                     if snap_target:
-                        snapshot_for_undo(snap_target, run_id=run.run_id, undo_dir=self.checkpoint_dir / "undo")
+                        snapshot_for_undo(
+                            snap_target,
+                            run_id=run.run_id,
+                            undo_dir=self.checkpoint_dir / "undo",
+                            **({"full_pc_access": True} if getattr(self, "full_pc_access", False) else {}),
+                        )
                 if (
                     step.tool in _IMAGE_TOOL_NAMES
                     and not _is_valid_image_b64((step.arguments or {}).get("image_b64"))

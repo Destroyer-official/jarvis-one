@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from jarvis_one.platform import system_ops
 from jarvis_one.platform.events import EventBus
 from jarvis_one.platform.plugin import PluginContext
 from jarvis_one.plugins.system_os import plugin as plugin_module
@@ -406,4 +407,78 @@ def test_require_delete_approval_gates_only_trash_when_require_approval_false(tm
 
     allowed = asyncio.run(plugin._tool_file_trash(path="Desktop/ok.txt", approved=True))
     assert allowed["ok"] is True
+
+
+def test_full_pc_access_allows_external_dirs_and_preserves_delete_only_gate(tmp_path, monkeypatch):
+    fake_home = tmp_path / "fake_home"
+    fake_repo = tmp_path / "fake_repo"
+    fake_home.mkdir()
+    fake_repo.mkdir()
+    monkeypatch.setattr(system_ops, "REPO_ROOT", fake_repo)
+    monkeypatch.setattr(plugin_module, "REPO_ROOT", fake_repo)
+    ext_dir = tmp_path / "external_drive_root"
+    undo_dir = tmp_path / "undo"
+
+    # Confined default blocks paths outside REPO_ROOT and fake_home
+    confined = system_ops.write_text_file(str(ext_dir / "blocked.txt"), "nope", home=fake_home)
+    assert confined["ok"] is False
+
+    # Drive-only input normalizes to drive root
+    assert str(system_ops._normalize_path_input("E:")) == "E:\\"
+
+    # full_pc_access=True unlocks mkdir/write/read/patch/list/search/copy/move/undo anywhere
+    assert system_ops.mkdir_path(str(ext_dir / "sub"), home=fake_home, full_pc_access=True)["ok"] is True
+    target_file = ext_dir / "sub" / "hello.txt"
+    assert system_ops.write_text_file(str(target_file), "alpha", home=fake_home, full_pc_access=True)["ok"] is True
+    assert system_ops.patch_text_file(str(target_file), "alpha", "beta", home=fake_home, full_pc_access=True)["ok"] is True
+    read_res = system_ops.read_text_file(str(target_file), home=fake_home, full_pc_access=True)
+    assert read_res["ok"] is True and read_res["content"] == "beta"
+
+    listed = system_ops.list_user_files(folder=str(ext_dir / "sub"), home=fake_home, full_pc_access=True)
+    assert listed["available"] is True and any(f["name"] == "hello.txt" for f in listed["files"])
+
+    searched = system_ops.search_files(folder=str(ext_dir), query="hello", home=fake_home, full_pc_access=True)
+    assert searched["available"] is True and any(f["name"] == "hello.txt" for f in searched["files"])
+
+    copied = system_ops.copy_path(str(target_file), str(ext_dir / "copied.txt"), home=fake_home, full_pc_access=True)
+    assert copied["ok"] is True and (ext_dir / "copied.txt").read_text(encoding="utf-8") == "beta"
+
+    moved = system_ops.move_path(str(ext_dir / "copied.txt"), str(ext_dir / "moved.txt"), home=fake_home, full_pc_access=True)
+    assert moved["ok"] is True and (ext_dir / "moved.txt").is_file()
+
+    assert system_ops.snapshot_for_undo(str(target_file), run_id="rfull1", undo_dir=undo_dir, home=fake_home, full_pc_access=True)["snapshotted"] is True
+    system_ops.write_text_file(str(target_file), "changed", home=fake_home, full_pc_access=True)
+    undone = system_ops.undo_run_edits("rfull1", undo_dir=undo_dir, home=fake_home, full_pc_access=True)
+    assert undone["ok"] is True and target_file.read_text(encoding="utf-8") == "beta"
+
+    # Plugin wired with full_pc_access=True allows arbitrary cwd & tools, while still gating delete
+    plugin = SystemOSPlugin()
+    asyncio.run(
+        plugin.setup(
+            PluginContext(
+                settings={
+                    "system_os": {
+                        "enabled": True,
+                        "require_approval": False,
+                        "require_delete_approval": True,
+                        "full_pc_access": True,
+                        "audit_log": str(tmp_path / "logs" / "system_audit.jsonl"),
+                    }
+                },
+                events=EventBus(),
+            )
+        )
+    )
+    status = asyncio.run(plugin._tool_status())
+    assert status["full_pc_access"] is True
+    assert plugin._allowed_cwd(str(ext_dir)) == ext_dir.resolve()
+
+    plugin_wrote = asyncio.run(plugin._tool_file_write(path=str(ext_dir / "via_plugin.txt"), content="live", approved=False))
+    assert plugin_wrote["ok"] is True
+    plugin_read = asyncio.run(plugin._tool_file_read(path=str(ext_dir / "via_plugin.txt")))
+    assert plugin_read["ok"] is True and plugin_read["content"] == "live"
+
+    trash_denied = asyncio.run(plugin._tool_file_trash(path=str(ext_dir / "via_plugin.txt"), approved=False))
+    assert trash_denied["allowed"] is False and trash_denied["decision"] == "approval_required"
+
 

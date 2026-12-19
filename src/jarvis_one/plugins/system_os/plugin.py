@@ -88,6 +88,7 @@ DEFAULTS: dict[str, Any] = {
     "enabled": False,
     "require_approval": True,
     "require_delete_approval": True,
+    "full_pc_access": False,
     "audit_log": "data/logs/system_audit.jsonl",
     "max_shell_timeout": 120,
 }
@@ -231,12 +232,14 @@ class SystemOSPlugin(JarvisPlugin):
         self.enabled = bool(cfg.get("enabled", False))
         self.require_approval = bool(cfg.get("require_approval", True))
         self.require_delete_approval = bool(cfg.get("require_delete_approval", True))
+        self.full_pc_access = bool(cfg.get("full_pc_access", False))
         self.max_shell_timeout = max(1, min(int(cfg.get("max_shell_timeout", 120) or 120), 600))
         self.audit = SecurityAuditLog(_resolve(str(cfg.get("audit_log", DEFAULTS["audit_log"]))))
         logger.info(
-            "System plugin ready: enabled=%s require_approval=%s max_shell_timeout=%d",
+            "System plugin ready: enabled=%s require_approval=%s full_pc_access=%s max_shell_timeout=%d",
             self.enabled,
             self.require_approval,
+            self.full_pc_access,
             self.max_shell_timeout,
         )
 
@@ -256,7 +259,7 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.apps_running", "Running windows/processes.", self._tool_apps_running, safety="safe", category="system"),
             ToolSpec(
                 "system.files",
-                "List files and subfolders in a directory or user folder (home, desktop, documents, downloads, pictures, music, videos, artifacts, or repo/home path).",
+                "List files and subfolders in any directory, drive (C:\\, D:\\, E:\\), or user folder (home, desktop, documents, downloads, pictures, music, videos, artifacts).",
                 self._tool_files,
                 parameters={
                     "type": "object",
@@ -272,7 +275,7 @@ class SystemOSPlugin(JarvisPlugin):
             ),
             ToolSpec(
                 "system.file_read",
-                "Read bounded UTF-8 text from a file in Desktop, home, or repo.",
+                "Read bounded UTF-8 text from any file on the PC (any drive, Desktop, home, or repo).",
                 self._tool_file_read,
                 parameters={
                     "type": "object",
@@ -287,7 +290,7 @@ class SystemOSPlugin(JarvisPlugin):
             ),
             ToolSpec(
                 "system.file_write",
-                "Write or append UTF-8 text, code, JSON, CSV, or Markdown files in Desktop, home, or repo.",
+                "Write or append UTF-8 text, code, JSON, CSV, or Markdown files anywhere on the PC.",
                 self._tool_file_write,
                 parameters={
                     "type": "object",
@@ -344,7 +347,7 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.autostart_remove", "Remove the per-user login autostart entry.", self._tool_autostart_remove, safety="dangerous", category="system"),
             ToolSpec(
                 "system.files_search",
-                "Recursive bounded search in home/desktop/documents/downloads or any existing repo/home directory.",
+                "Recursive bounded search in home/desktop/documents/downloads or any drive/directory (C:\\, D:\\, E:\\, etc.).",
                 self._tool_files_search,
                 parameters={
                     "type": "object",
@@ -383,7 +386,7 @@ class SystemOSPlugin(JarvisPlugin):
             ),
             ToolSpec(
                 "system.file_copy",
-                "Copy a file/folder inside repo or home.",
+                "Copy a file/folder anywhere on the PC.",
                 self._tool_file_copy,
                 parameters={
                     "type": "object",
@@ -399,7 +402,7 @@ class SystemOSPlugin(JarvisPlugin):
             ),
             ToolSpec(
                 "system.file_move",
-                "Move a file/folder inside repo or home.",
+                "Move a file/folder anywhere on the PC.",
                 self._tool_file_move,
                 parameters={
                     "type": "object",
@@ -415,7 +418,7 @@ class SystemOSPlugin(JarvisPlugin):
             ),
             ToolSpec(
                 "system.mkdir",
-                "Create a directory inside repo or home.",
+                "Create a directory anywhere on the PC.",
                 self._tool_mkdir,
                 parameters={
                     "type": "object",
@@ -568,15 +571,19 @@ class SystemOSPlugin(JarvisPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.debug("Failed to publish %s: %s", event_type, exc)
 
+    def _full_pc_kw(self) -> dict[str, Any]:
+        return {"full_pc_access": True} if getattr(self, "full_pc_access", False) else {}
+
     def _allowed_cwd(self, cwd: Optional[str]) -> Optional[Path]:
-        """Resolve a working directory confined to the repo or the user home."""
+        """Resolve a working directory (confined to repo/home unless `full_pc_access` is enabled)."""
         roots = [REPO_ROOT.resolve(), Path.home().resolve()]
-        target = REPO_ROOT if cwd is None else Path(cwd).expanduser()
+        target = REPO_ROOT if cwd is None else system_ops._normalize_path_input(cwd)
         if not target.is_absolute():
             target = REPO_ROOT / target
         resolved = target.resolve()
-        if not any(resolved == root or root in resolved.parents for root in roots):
-            return None
+        if not getattr(self, "full_pc_access", False):
+            if not any(resolved == root or root in resolved.parents for root in roots):
+                return None
         return resolved if resolved.is_dir() else None
 
     @staticmethod
@@ -598,6 +605,8 @@ class SystemOSPlugin(JarvisPlugin):
         return {
             "enabled": self.enabled,
             "require_approval": self.require_approval,
+            "require_delete_approval": getattr(self, "require_delete_approval", True),
+            "full_pc_access": getattr(self, "full_pc_access", False),
             "max_shell_timeout": self.max_shell_timeout,
             "audit_log": None if self.audit is None else str(self.audit.path),
             "psutil_available": system_ops._psutil() is not None,
@@ -630,7 +639,7 @@ class SystemOSPlugin(JarvisPlugin):
 
     async def _tool_files(self, folder: str = "home", query: str = "", limit: int = 50, path: str = "") -> dict[str, Any]:
         target = str(path or folder or "home").strip()
-        return list_user_files(folder=target, query=str(query or ""), limit=int(limit or 50))
+        return list_user_files(folder=target, query=str(query or ""), limit=int(limit or 50), **self._full_pc_kw())
 
     async def _tool_autostart_get(self) -> dict[str, Any]:
         return system_ops.autostart_get()
@@ -832,7 +841,11 @@ class SystemOSPlugin(JarvisPlugin):
             return {"allowed": False, "decision": "invalid", "reason": error, "action": action}
         resolved_cwd = self._allowed_cwd(cwd)
         if resolved_cwd is None:
-            reason = "cwd must be an existing directory inside the repo or user home"
+            reason = (
+                "cwd must be an existing directory"
+                if getattr(self, "full_pc_access", False)
+                else "cwd must be an existing directory inside the repo or user home"
+            )
             self._audit(action=action, decision="invalid_cwd", params={**params, "cwd": cwd}, outcome="blocked", detail=reason)
             return {"allowed": False, "decision": "invalid_cwd", "reason": reason, "action": action}
         effective_timeout = max(1, min(float(timeout or 30), float(self.max_shell_timeout)))
@@ -925,10 +938,10 @@ class SystemOSPlugin(JarvisPlugin):
     # ── inventory / search (read-only) ────────────────────────────────────
 
     async def _tool_files_search(self, folder: str = "home", query: str = "", limit: int = 50) -> dict[str, Any]:
-        return search_files(folder=str(folder or "home"), query=str(query or ""), limit=int(limit or 50))
+        return search_files(folder=str(folder or "home"), query=str(query or ""), limit=int(limit or 50), **self._full_pc_kw())
 
     async def _tool_file_read(self, path: str = "", max_bytes: int = 32768) -> dict[str, Any]:
-        return system_ops.read_text_file(str(path or ""), max_bytes=int(max_bytes or 32768))
+        return system_ops.read_text_file(str(path or ""), max_bytes=int(max_bytes or 32768), **self._full_pc_kw())
 
     async def _tool_startup_items(self) -> dict[str, Any]:
         return startup_items()
@@ -955,7 +968,7 @@ class SystemOSPlugin(JarvisPlugin):
         return get_volume()
 
     async def _tool_archive_list(self, path: str = "") -> dict[str, Any]:
-        return archive_list(str(path or ""))
+        return archive_list(str(path or ""), **self._full_pc_kw())
 
     # ── gated file / personalization tools ────────────────────────────────
 
@@ -968,7 +981,7 @@ class SystemOSPlugin(JarvisPlugin):
         blocked = self._guard("file_copy", approved)
         if blocked is not None:
             return self._block("file_copy", blocked, params)
-        return await self._finish("file_copy", params, copy_path(str(src or ""), str(dst or ""), overwrite=bool(overwrite)))
+        return await self._finish("file_copy", params, copy_path(str(src or ""), str(dst or ""), overwrite=bool(overwrite), **self._full_pc_kw()))
 
     async def _tool_file_write(
         self,
@@ -994,6 +1007,7 @@ class SystemOSPlugin(JarvisPlugin):
                 overwrite=bool(overwrite),
                 encoding=str(encoding or "utf-8"),
                 create_dirs=bool(create_dirs),
+                **self._full_pc_kw(),
             ),
         )
 
@@ -1002,21 +1016,21 @@ class SystemOSPlugin(JarvisPlugin):
         blocked = self._guard("file_move", approved)
         if blocked is not None:
             return self._block("file_move", blocked, params)
-        return await self._finish("file_move", params, move_path(str(src or ""), str(dst or ""), overwrite=bool(overwrite)))
+        return await self._finish("file_move", params, move_path(str(src or ""), str(dst or ""), overwrite=bool(overwrite), **self._full_pc_kw()))
 
     async def _tool_mkdir(self, path: str = "", approved: bool = False) -> dict[str, Any]:
         params = {"name": self._base_name(path)}
         blocked = self._guard("mkdir", approved)
         if blocked is not None:
             return self._block("mkdir", blocked, params)
-        return await self._finish("mkdir", params, mkdir_path(str(path or "")))
+        return await self._finish("mkdir", params, mkdir_path(str(path or ""), **self._full_pc_kw()))
 
     async def _tool_file_trash(self, path: str = "", approved: bool = False) -> dict[str, Any]:
         params = {"name": self._base_name(path)}
         blocked = self._guard("file_trash", approved)
         if blocked is not None:
             return self._block("file_trash", blocked, params)
-        return await self._finish("file_trash", params, trash_path(str(path or "")))
+        return await self._finish("file_trash", params, trash_path(str(path or ""), **self._full_pc_kw()))
 
     async def _tool_archive_create(
         self,
@@ -1045,14 +1059,14 @@ class SystemOSPlugin(JarvisPlugin):
         blocked = self._guard("archive_create", approved)
         if blocked is not None:
             return self._block("archive_create", blocked, params)
-        return await self._finish("archive_create", params, archive_create(effective_src, str(dst or "")))
+        return await self._finish("archive_create", params, archive_create(effective_src, str(dst or ""), **self._full_pc_kw()))
 
     async def _tool_wallpaper_set(self, path: str = "", approved: bool = False) -> dict[str, Any]:
         params = {"name": self._base_name(path)}
         blocked = self._guard("wallpaper_set", approved)
         if blocked is not None:
             return self._block("wallpaper_set", blocked, params)
-        return await self._finish("wallpaper_set", params, set_wallpaper(str(path or "")))
+        return await self._finish("wallpaper_set", params, set_wallpaper(str(path or ""), **self._full_pc_kw()))
 
     async def _tool_appearance_set(self, mode: str = "", approved: bool = False) -> dict[str, Any]:
         params = {"mode": str(mode or "").lower()}
@@ -1130,7 +1144,7 @@ class SystemOSPlugin(JarvisPlugin):
         rid = str(run_id or "").strip()
         if not rid:
             return {"available": True, "ok": False, "reason": "run_id is required"}
-        return undo_run_edits(rid)
+        return undo_run_edits(rid, **self._full_pc_kw())
 
     async def _tool_git_status(self, limit: int = 50) -> dict[str, Any]:
         return git_status_info(limit=int(limit or 50))
@@ -1153,8 +1167,8 @@ class SystemOSPlugin(JarvisPlugin):
         return await self._finish(
             "file_patch",
             params,
-            patch_text_file(str(path or ""), str(target or ""), str(replacement or ""), all_occurrences=bool(all_occurrences)),
+            patch_text_file(str(path or ""), str(target or ""), str(replacement or ""), all_occurrences=bool(all_occurrences), **self._full_pc_kw()),
         )
 
     async def _tool_lint(self, path: str = "src") -> dict[str, Any]:
-        return lint_python_path(str(path or "src"))
+        return lint_python_path(str(path or "src"), **self._full_pc_kw())

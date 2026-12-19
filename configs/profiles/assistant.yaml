@@ -17,6 +17,8 @@ system_os:
   enabled: true
   require_approval: false
   require_delete_approval: true
+  full_pc_access: true
+  max_shell_timeout: 300
 
 system_scheduler:
   enabled: true
