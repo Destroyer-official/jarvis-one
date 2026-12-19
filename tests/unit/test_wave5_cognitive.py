@@ -122,3 +122,51 @@ def test_memory_api_surprisal_gate_preserves_episodic_history(tmp_path: Path):
     assert "llama-swap" in stub.writes[0]
     turns = mem.recent_turns("s1", limit=10)
     assert len(turns) == 2
+
+
+def test_closed_loop_harness_weights_biomimetic_recall_and_critic_repair(tmp_path: Path):
+    import json
+    from typing import Any
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, WorklistRun, WorklistStep
+
+    captured: dict[str, Any] = {}
+
+    class _FakeModels:
+        async def generate(self, prompt, *, system="", json_schema=None, **kwargs):
+            captured["prompt"] = prompt
+            captured["schema"] = json_schema
+            return {
+                "content": json.dumps({"retry": True, "tool": "system.files", "arguments": {"folder": "desktop"}}),
+                "backend": "fake",
+                "model": "fake",
+            }
+
+    orch = WorklistOrchestrator(models=_FakeModels(), checkpoint_dir=tmp_path / "ck")
+    orch.catalog = lambda: [  # type: ignore[method-assign]
+        {"name": "system.files", "description": "list files", "category": "files", "safety": "safe", "parameters": {}},
+        {"name": "system.file_read", "description": "read file", "category": "files", "safety": "safe", "parameters": {}},
+    ]
+    orch.biomimetic.retain(
+        "Always resolve desktop path with Path.home() before calling system.file_read",
+        network="opinion",
+        entity="system.file_read",
+        slot="path_error",
+        confidence=0.95,
+        importance=0.9,
+    )
+    orch.harness.evolve_step(label="loop-check")
+    ctx = orch._recall_context("s1", "read desktop file")
+    assert "bio:opinion" in ctx
+    assert len(orch._last_recalled_bio_ids) >= 1
+
+    # Verify weighted recall responds to custom weights
+    w_hits = orch.biomimetic.recall("desktop path", weights={"vector_w": 0.4, "bm25_w": 0.4, "graph_w": 0.2, "top_k": 3})
+    assert w_hits and w_hits[0]["score"] > 0
+
+    run = WorklistRun(run_id="r1", session_id="s1", goal="read desktop file", intent="action")
+    step = WorklistStep(id=1, title="read", tool="system.file_read", arguments={"path": "Desktop/a.txt"})
+    repaired = asyncio.run(orch._try_repair_step(run, step, "File not found: Desktop/a.txt", backend="fake"))
+    assert repaired is not None
+    assert "Critic diagnosis [path_error]" in captured["prompt"]
+    assert set(captured["schema"]["properties"]["tool"]["enum"]) == {"system.files", "system.file_read"}
+    assert orch._last_critic_diag_id > 0

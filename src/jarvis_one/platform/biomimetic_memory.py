@@ -282,12 +282,27 @@ class BiomimeticMemory:
         query: str,
         *,
         networks: Optional[Sequence[str]] = None,
-        top_k: int = 8,
+        top_k: Optional[int] = None,
         include_superseded: bool = False,
         session_id: Optional[str] = None,
         cross_session: bool = False,
+        weights: Optional[dict[str, float]] = None,
     ) -> list[dict[str, Any]]:
-        """Score active nodes by lexical relevance × importance × confidence + 1-hop edge context."""
+        """Score active nodes using promoted HarnessEvolver weights × importance × confidence + 1-hop edges."""
+        w_vec = 0.55
+        w_bm25 = 0.25
+        w_graph = 0.20
+        k = int(top_k or 8)
+        if weights:
+            w_vec = float(weights.get("vector_w", w_vec))
+            w_bm25 = float(weights.get("bm25_w", w_bm25))
+            w_graph = float(weights.get("graph_w", w_graph))
+            if top_k is None and weights.get("top_k"):
+                k = int(weights["top_k"])
+        total_w = max(0.01, w_vec + w_bm25 + w_graph)
+        w_lex = (w_vec + w_bm25) / total_w
+        w_edge_boost = w_graph / total_w
+
         q_toks = _tokens(query)
         clauses = ["1=1"]
         params: list[Any] = []
@@ -305,13 +320,21 @@ class BiomimeticMemory:
         sql = f"SELECT * FROM nodes WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT 300"
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
+            edge_counts = {
+                int(r["nid"]): int(r["c"])
+                for r in conn.execute(
+                    "SELECT src_id AS nid, COUNT(*) AS c FROM edges GROUP BY src_id"
+                ).fetchall()
+            }
             scored: list[tuple[float, dict[str, Any]]] = []
             for r in rows:
                 c_toks = _tokens(f"{r['entity']} {r['slot']} {r['content']}")
                 lex = _jaccard(q_toks, c_toks) if q_toks else 0.25
                 if q_toks and str(query).strip().lower() in str(r["content"]).lower():
                     lex = max(lex, 0.55)
-                score = (0.65 * lex + 0.2 * float(r["importance"] or 0.5) + 0.15 * float(r["confidence"] or 0.5))
+                graph_sig = min(1.0, edge_counts.get(int(r["id"]), 0) / 4.0)
+                base_meta = 0.55 * float(r["importance"] or 0.5) + 0.45 * float(r["confidence"] or 0.5)
+                score = (w_lex * lex + w_edge_boost * (0.5 * graph_sig + 0.5 * base_meta))
                 if q_toks and lex <= 0.0:
                     score *= 0.15
                 d = dict(r)
@@ -323,7 +346,7 @@ class BiomimeticMemory:
                 scored.append((score, d))
 
             scored.sort(key=lambda item: item[0], reverse=True)
-            top = [d for _, d in scored[: max(1, int(top_k or 8))]]
+            top = [d for _, d in scored[: max(1, k)]]
             for item in top:
                 erows = conn.execute(
                     "SELECT src_id, dst_id, edge_type, weight, note FROM edges WHERE src_id = ? OR dst_id = ? LIMIT 8",

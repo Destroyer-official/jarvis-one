@@ -117,12 +117,12 @@ function hideAuthBanner() {
   $("#auth-banner")?.classList.add("hidden");
 }
 
-function showAlert(msg) {
+function showAlert(msg, tone = "error") {
   const box = $("#runtime-alert");
   const txt = $("#runtime-alert-text");
   if (!box || !txt) return;
   txt.textContent = String(msg || "");
-  box.classList.remove("hidden");
+  box.className = "hud-banner alert" + (tone === "ok" ? " ok" : tone === "info" ? " info" : "");
 }
 
 async function api(path, options = {}) {
@@ -1812,7 +1812,7 @@ function bindUI() {
       } else {
         $("#wa-send-text").value = "";
         $("#wa-send-path").value = "";
-        showAlert(`WhatsApp sent to ${to}`);
+        showAlert(`WhatsApp sent to ${to}`, "ok");
         loadWhatsAppTrace();
       }
     } catch (err) {
@@ -1874,7 +1874,7 @@ function bindUI() {
   $("#curate-skills-btn")?.addEventListener("click", async () => {
     try {
       const res = await api("/api/skills/curate", { method: "POST", body: JSON.stringify({}) });
-      showAlert(`Skills curated — archived: ${(res?.archived || []).length}`);
+      showAlert(`Skills curated — archived: ${(res?.archived || []).length}`, "ok");
       loadBriefAndSkills();
     } catch (err) {
       showAlert(`Curate failed: ${err.message}`);
@@ -1895,7 +1895,7 @@ function bindUI() {
     if (box) box.textContent = "Running biomimetic decay & consolidation…";
     try {
       const res = await api("/api/biomimetic/consolidate", { method: "POST", body: JSON.stringify({}) });
-      showAlert(`Consolidated: decayed=${res?.decayed ?? 0}, pruned=${res?.pruned ?? 0}`);
+      showAlert(`Consolidated: decayed=${res?.decayed ?? 0}, pruned=${res?.pruned ?? 0}`, "ok");
       await loadBiomimeticStatus();
     } catch (err) {
       if (box) box.textContent = `Consolidate error: ${err.message}`;
@@ -1906,7 +1906,7 @@ function bindUI() {
     if (box) box.textContent = "Evolving retrieval fusion weights against GEPA…";
     try {
       const res = await api("/api/harness/evolve?label=hud-evolve", { method: "POST", body: JSON.stringify({}) });
-      showAlert(`Harness evolve: score=${Number(res?.score || 0).toFixed(4)} promoted=${Boolean(res?.promoted)}`);
+      showAlert(`Harness evolve: score=${Number(res?.score || 0).toFixed(4)} promoted=${Boolean(res?.promoted)}`, "ok");
       await Promise.all([loadBiomimeticStatus(), loadGepaStatus()]);
     } catch (err) {
       if (box) box.textContent = `Evolve error: ${err.message}`;
@@ -1918,14 +1918,14 @@ function bindUI() {
     const goal = ($("#delegate-goal")?.value || "").trim();
     if (!goal) return;
     try {
-      showAlert(`Delegating [${role}] sub-worker…`);
+      showAlert(`Delegating [${role}] sub-worker…`, "info");
       const res = await api("/api/agent/delegate", {
         method: "POST",
         body: JSON.stringify({ role, goal, session_id: state.sessionId }),
       });
       $("#delegate-goal").value = "";
       state.selectedRunId = res.run_id;
-      showAlert(`Sub-worker [${role}] finished (${res.status}) · run ${res.run_id}`);
+      showAlert(`Sub-worker [${role}] finished (${res.status}) · run ${res.run_id}`, res.status === "completed" ? "ok" : "error");
       await loadRuns();
       inspectRun(res);
     } catch (err) {

@@ -1293,21 +1293,20 @@ class WorklistOrchestrator:
         return " ".join(cleaned_lines)[:360]
 
     def _recall_context(self, session_id: str, goal: str) -> str:
-        if self.memory is None:
-            return ""
-        items: list[Any] = []
-        try:
-            items = list(self.memory.recall(session_id, goal, top_k=4, cross_session=True) or [])
-        except TypeError:
-            try:
-                items = list(self.memory.recall(session_id, goal, top_k=4) or [])
-            except Exception:  # noqa: BLE001
-                items = []
-        except Exception:  # noqa: BLE001
-            items = []
-
         lines: list[str] = []
         seen: set[str] = set()
+        items: list[Any] = []
+        if self.memory is not None:
+            try:
+                items = list(self.memory.recall(session_id, goal, top_k=4, cross_session=True) or [])
+            except TypeError:
+                try:
+                    items = list(self.memory.recall(session_id, goal, top_k=4) or [])
+                except Exception:  # noqa: BLE001
+                    items = []
+            except Exception:  # noqa: BLE001
+                items = []
+
         for item in items[:4]:
             raw_text = getattr(item, "content", None) or getattr(item, "summary", None) or ""
             snippet = self._sanitize_memory_snippet(str(raw_text))
@@ -1316,7 +1315,7 @@ class WorklistOrchestrator:
                 lines.append(f"- {snippet}")
 
         q_words = _tokenize(goal)
-        sem = getattr(self.memory, "semantic", None)
+        sem = getattr(self.memory, "semantic", None) if self.memory is not None else None
         if sem is not None and hasattr(sem, "get_facts"):
             try:
                 for fact in list(sem.get_facts() or []):
@@ -1365,6 +1364,32 @@ class WorklistOrchestrator:
                 latest = sc.get_latest()
                 if latest.get("available") and latest.get("brief"):
                     lines.insert(0, str(latest["brief"])[:600])
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Biomimetic 4-network graph recall scored with promoted HarnessEvolver weights
+        bio = getattr(self, "biomimetic", None)
+        harness = getattr(self, "harness", None)
+        if bio is not None:
+            try:
+                active_w = harness.active_config() if harness is not None else None
+                bio_hits = bio.recall(
+                    goal,
+                    networks=["world", "opinion", "observation"],
+                    top_k=3,
+                    session_id=session_id,
+                    cross_session=True,
+                    weights=active_w,
+                )
+                self._last_recalled_bio_ids = [int(h["id"]) for h in bio_hits if float(h.get("score") or 0.0) >= 0.12]
+                for h in bio_hits:
+                    if float(h.get("score") or 0.0) < 0.12:
+                        continue
+                    tag = f"bio:{h.get('network', 'world')}"
+                    snippet = self._sanitize_memory_snippet(f"[{tag}] {h.get('content', '')}")
+                    if snippet and snippet not in seen:
+                        seen.add(snippet)
+                        lines.append(f"- {snippet}")
             except Exception:  # noqa: BLE001
                 pass
 
@@ -2065,14 +2090,34 @@ class WorklistOrchestrator:
         schema_hint = _compact_schema(meta.get("parameters")) if meta else "{}"
         found_files = [str(f) for f in (run.blackboard.get("found_files") or [])[-6:]]
         found_hint = ("Discovered files: " + json.dumps(found_files, default=str) + "\n") if found_files else ""
+        critic = getattr(self, "critic", None)
+        critic_hint = ""
+        if critic is not None:
+            try:
+                diag = critic.diagnose_symbolic(run_id=run.run_id, tool=step.tool, error=error_text, arguments=step.arguments)
+                self._last_critic_diag_id = int(diag.get("id") or 0)
+                critic_hint = f"Critic diagnosis [{diag['failure_class']}]: {diag['recommendation']}\n"
+            except Exception:  # noqa: BLE001
+                critic_hint = ""
         prompt = (
             f"Goal: {run.goal}\n"
             f"Failed step: {step.tool} with arguments {json.dumps(step.arguments, default=str)}\n"
             f"Schema: {schema_hint}\n"
             f"{found_hint}"
+            f"{critic_hint}"
             f"Error: {error_text}\n"
             "Should we retry with repaired arguments? Output JSON {retry, tool, arguments}."
         )
+        repair_schema = dict(REPAIR_SCHEMA)
+        allowed_repair_tools = [n for n in by_name.keys() if n]
+        if allowed_repair_tools:
+            repair_schema = {
+                **REPAIR_SCHEMA,
+                "properties": {
+                    **REPAIR_SCHEMA["properties"],
+                    "tool": {"type": "string", "enum": allowed_repair_tools},
+                },
+            }
         try:
             res = await self.models.generate(
                 prompt,
@@ -2080,7 +2125,7 @@ class WorklistOrchestrator:
                 temperature=0.0,
                 max_tokens=512,
                 backend=backend,
-                json_schema=REPAIR_SCHEMA,
+                json_schema=repair_schema,
                 smart=True if backend is None else None,
                 task_hint="tool_calling",
             )
@@ -2922,7 +2967,12 @@ class WorklistOrchestrator:
                         result = await self._invoke_step_with_timeout(
                             step.tool, step.arguments, approved=explicitly_approved, run=run, backend=backend
                         )
-                        failure = _result_has_failure(result)
+                        failure = self._verify_step_outcome(step, result)
+                        if not failure and getattr(self, "_last_critic_diag_id", 0):
+                            critic_obj = getattr(self, "critic", None)
+                            if critic_obj is not None:
+                                critic_obj.mark_recovered(int(self._last_critic_diag_id))
+                            self._last_critic_diag_id = 0
                 step.result = result
                 if failure:
                     step.status = "failed"
@@ -3126,6 +3176,15 @@ class WorklistOrchestrator:
                     pass
         if persist_memory:
             self._remember_run(run)
+        if run.status == "completed":
+            bio = getattr(self, "biomimetic", None)
+            if bio is not None:
+                for nid in list(getattr(self, "_last_recalled_bio_ids", None) or []):
+                    try:
+                        bio.reinforce(int(nid))
+                    except Exception:  # noqa: BLE001
+                        pass
+            self._last_recalled_bio_ids = []
         await self._emit("agent.done", run.to_dict())
         self._save_run(run)
         return run

@@ -520,18 +520,25 @@ class SystemSchedulerPlugin(JarvisPlugin):
         elif mem is not None and hasattr(mem, "consolidate"):
             consolidated = await asyncio.to_thread(mem.consolidate, "default")
 
-        # Refresh Sleep-Time <working_brief>, curate learned skills, and refresh AST code graph
+        # Refresh Sleep-Time <working_brief>, curate learned skills, refresh AST code graph,
+        # apply biomimetic importance decay, and run bounded offline harness evolution.
         sleep_result: dict[str, Any] = {}
         curate_result: dict[str, Any] = {}
         graph_result: dict[str, Any] = {}
+        bio_decay_result: dict[str, Any] = {}
+        harness_result: dict[str, Any] = {}
         try:
+            from jarvis_one.platform.biomimetic_memory import BiomimeticMemory
             from jarvis_one.platform.code_graph import CodeGraph
+            from jarvis_one.platform.critic_harness import HarnessEvolver
             from jarvis_one.platform.skill_loop import SkillLoop
             from jarvis_one.platform.sleep_compute import SleepTimeCompute
 
             sleep_result = await asyncio.to_thread(SleepTimeCompute().compile_deterministic, mem)
             curate_result = await asyncio.to_thread(SkillLoop().curate)
             graph_result = await asyncio.to_thread(CodeGraph().index_directory)
+            bio_decay_result = await asyncio.to_thread(BiomimeticMemory().apply_decay)
+            harness_result = await asyncio.to_thread(HarnessEvolver().evolve_step, label="idle-maintenance")
         except Exception as exc:  # noqa: BLE001
             logger.debug("idle maintenance 5-layer refresh failed: %s", exc)
 
@@ -547,6 +554,9 @@ class SystemSchedulerPlugin(JarvisPlugin):
             "sleep_brief_id": sleep_result.get("id"),
             "skills_archived": curate_result.get("archived") or [],
             "code_graph_indexed": graph_result.get("indexed_files", 0),
+            "biomimetic_decayed": bio_decay_result.get("decayed", 0),
+            "biomimetic_pruned": bio_decay_result.get("pruned", 0),
+            "harness_score": harness_result.get("score"),
         }
         await self._publish("scheduler.idle_maintenance", payload)
         return {"allowed": True, "ok": True, **payload}

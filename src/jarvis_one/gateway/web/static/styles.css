@@ -224,6 +224,8 @@ html, body {
 .hud-banner.auth { background: rgba(14, 34, 62, 0.94); border-bottom-color: var(--border-hi); }
 .hud-banner.approval { background: rgba(66, 38, 6, 0.94); border-bottom-color: var(--warn); animation: pulse-amber 1.8s ease-in-out infinite; }
 .hud-banner.alert { background: rgba(64, 16, 22, 0.92); border-bottom-color: var(--danger); }
+.hud-banner.alert.ok { background: rgba(6, 48, 36, 0.94); border-bottom-color: var(--ok); }
+.hud-banner.alert.info { background: rgba(10, 34, 58, 0.94); border-bottom-color: var(--accent); }
 .approval-tag {
   font-family: var(--mono);
   font-size: 10px;
