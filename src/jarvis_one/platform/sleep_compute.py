@@ -121,8 +121,12 @@ class SleepTimeCompute:
         if procedures:
             lines.append("Verified Skills:")
             for p in procedures[:5]:
-                chain = p.get("tool_chain") or []
-                lines.append(f"- {p.get('name') or p.get('trigger')}: {' -> '.join(str(x) for x in chain[:6])}")
+                raw_chain = [str(x) for x in (p.get("tool_chain") or [])]
+                dedup_chain: list[str] = []
+                for step_name in raw_chain:
+                    if not dedup_chain or dedup_chain[-1] != step_name:
+                        dedup_chain.append(step_name)
+                lines.append(f"- {p.get('name') or p.get('trigger')}: {' -> '.join(dedup_chain[:6])}")
         if reflexions:
             lines.append("Lessons to Avoid Repeating:")
             for r in reflexions[:5]:

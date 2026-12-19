@@ -2157,6 +2157,24 @@ class WorklistOrchestrator:
                 tag = f"{res['agent']}:{res.get('backend')}/{res.get('model')}"
                 if tag not in agents_used:
                     agents_used.append(tag)
+            # Blueprint hook: auto-attach structural AST symbol matches when searching files/code
+            if step.tool in {"system.files_search", "system.files"}:
+                q_str = str((step.arguments or {}).get("query") or "").strip()
+                cg = getattr(self, "code_graph", None)
+                if q_str and cg is not None and hasattr(cg, "search_graph"):
+                    try:
+                        hits = cg.search_graph(q_str, limit=5)
+                        if hits:
+                            sym_buf = run.blackboard.setdefault("symbol_matches", [])
+                            for h in hits:
+                                entry_txt = f"{h['qualname']} ({Path(h['path']).name}:{h['start_line']}-{h['end_line']})"
+                                if entry_txt not in sym_buf:
+                                    sym_buf.append(entry_txt)
+                            if len(sym_buf) > 20:
+                                del sym_buf[:-20]
+                            notes.append(f"[code_graph] {'; '.join(sym_buf[-5:])}")
+                    except Exception:  # noqa: BLE001
+                        pass
 
     def _prepare_step_args(self, run: WorklistRun, step: WorklistStep) -> None:
         """Normalize schema-mangled arg keys and auto-wire images or discovered file paths."""

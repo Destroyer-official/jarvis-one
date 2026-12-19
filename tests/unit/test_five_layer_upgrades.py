@@ -184,3 +184,41 @@ def test_brain_facade_exposes_10_compact_tools(tmp_path):
         "browser_control",
         "vision_control",
     }
+
+
+def test_sleep_brief_deduplicates_consecutive_tools_and_orchestrator_attaches_symbols(tmp_path):
+    from jarvis_one.platform.events import EventBus
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, WorklistRun, WorklistStep
+
+    class _DupMem:
+        semantic = None
+
+        @staticmethod
+        def recall_procedures(q, top_k=5):
+            return [{"name": "loop_run", "tool_chain": ["system.files", "system.files", "system.files", "system.info"]}]
+
+        @staticmethod
+        def recall_reflexions(q, top_k=5):
+            return []
+
+    sc = SleepTimeCompute(db_path=tmp_path / "brief2.sqlite")
+    b = sc.compile_deterministic(_DupMem())
+    assert "system.files -> system.info" in b["brief"]
+    assert "system.files -> system.files" not in b["brief"]
+
+    sample = tmp_path / "mod.py"
+    sample.write_text("def my_target_fn():\n    return 1\n", encoding="utf-8")
+    orch = WorklistOrchestrator(settings={}, events=EventBus(), checkpoint_dir=tmp_path / "wk")
+    orch.code_graph.index_directory(tmp_path)
+    run = WorklistRun(run_id="r-sym", session_id="s1", goal="find my_target_fn")
+    step = WorklistStep(
+        id=1,
+        title="Search",
+        tool="system.files_search",
+        arguments={"folder": str(tmp_path), "query": "my_target_fn"},
+        status="done",
+        result={"available": True, "files": []},
+    )
+    orch._record_blackboard(run, step)
+    assert any("my_target_fn" in s for s in run.blackboard.get("symbol_matches", []))
+

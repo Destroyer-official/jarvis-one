@@ -519,11 +519,34 @@ class SystemSchedulerPlugin(JarvisPlugin):
             consolidated = await asyncio.to_thread(mem.consolidate_all, limit_sessions=max(1, int(limit_sessions or 10)))
         elif mem is not None and hasattr(mem, "consolidate"):
             consolidated = await asyncio.to_thread(mem.consolidate, "default")
+
+        # Refresh Sleep-Time <working_brief>, curate learned skills, and refresh AST code graph
+        sleep_result: dict[str, Any] = {}
+        curate_result: dict[str, Any] = {}
+        graph_result: dict[str, Any] = {}
+        try:
+            from jarvis_one.platform.code_graph import CodeGraph
+            from jarvis_one.platform.skill_loop import SkillLoop
+            from jarvis_one.platform.sleep_compute import SleepTimeCompute
+
+            sleep_result = await asyncio.to_thread(SleepTimeCompute().compile_deterministic, mem)
+            curate_result = await asyncio.to_thread(SkillLoop().curate)
+            graph_result = await asyncio.to_thread(CodeGraph().index_directory)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("idle maintenance 5-layer refresh failed: %s", exc)
+
         self._audit(
             action="idle_maintenance",
             decision="allowed",
             params={"limit_sessions": int(limit_sessions or 10)},
             outcome="ok" if consolidated.get("ok", True) else "error",
         )
-        await self._publish("scheduler.idle_maintenance", {"consolidated": consolidated, "idle_seconds": idle_sec})
-        return {"allowed": True, "ok": True, "idle_seconds": idle_sec, "consolidated": consolidated}
+        payload = {
+            "consolidated": consolidated,
+            "idle_seconds": idle_sec,
+            "sleep_brief_id": sleep_result.get("id"),
+            "skills_archived": curate_result.get("archived") or [],
+            "code_graph_indexed": graph_result.get("indexed_files", 0),
+        }
+        await self._publish("scheduler.idle_maintenance", payload)
+        return {"allowed": True, "ok": True, **payload}
