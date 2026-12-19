@@ -33,6 +33,8 @@ const state = {
   wsRetryMs: 1200,
   mediaRecorder: null,
   recordingChunks: [],
+  fsPath: "D:\\",
+  pendingTermExec: null,
 };
 
 // ── DOM & Format Helpers (XSS-safe) ───────────────────────────────────────────
@@ -213,6 +215,8 @@ function switchView(name) {
     $("#badge-wa").textContent = "0";
     loadWhatsAppStatus();
     loadWhatsAppTrace();
+  } else if (name === "terminal") {
+    loadFiles(state.fsPath || "D:\\");
   } else if (name === "worklists") {
     loadModels();
     loadRuns();
@@ -228,6 +232,7 @@ function switchView(name) {
     loadPlugins();
     loadSchedules();
     loadWatcher();
+    loadForgeAudit();
   }
 }
 
@@ -777,6 +782,16 @@ function summarizeEvent(ev) {
   if (t === "agent.step_done") return `#${p.step?.id || ""} ${p.step?.tool || ""} [${p.step?.status}] ${p.step?.duration_ms ? fmtMs(p.step.duration_ms) : ""}${p.step?.error ? " — " + p.step.error : ""}`;
   if (t === "agent.awaiting_approval") return `Delete confirmation [y/N] needed for ${p.step?.tool || "step"}`;
   if (t === "agent.done") return `Completed run ${p.run_id || ""} [${p.status || ""}] via ${p.backend || "auto"}`;
+  if (t === "system.metrics") {
+    const cpu = p.cpu_percent ?? p.cpu?.percent;
+    const ram = p.memory_percent ?? p.memory?.percent;
+    const disk = p.disk_percent ?? p.disk?.percent;
+    const parts = [];
+    if (cpu !== undefined && cpu !== null) parts.push(`CPU ${Number(cpu).toFixed(0)}%`);
+    if (ram !== undefined && ram !== null) parts.push(`RAM ${Number(ram).toFixed(0)}%`);
+    if (disk !== undefined && disk !== null) parts.push(`Disk ${Number(disk).toFixed(0)}%`);
+    if (parts.length) return parts.join(" · ");
+  }
   return prettyJson(p, 200);
 }
 
@@ -938,6 +953,24 @@ function renderProcesses() {
     tr.append(node("td", "", String(p.name || "")));
     tr.append(node("td", "", `${Number(p.cpu_percent || 0).toFixed(1)}%`));
     tr.append(node("td", "", p.memory_rss ? fmtBytes(p.memory_rss) : `${Number(p.memory_percent || 0).toFixed(1)}%`));
+    const tdAct = node("td");
+    const killBtn = node("button", "hud-btn danger xs", "Kill");
+    killBtn.type = "button";
+    killBtn.addEventListener("click", async () => {
+      if (!confirm(`Terminate process ${p.name || "process"} (PID ${p.pid})?`)) return;
+      try {
+        const res = await api("/api/system/terminate", {
+          method: "POST",
+          body: JSON.stringify({ pid: Number(p.pid), force: false, approved: true }),
+        });
+        if (res && res.ok === false && res.reason) showAlert(`Terminate failed: ${res.reason}`);
+        loadProcesses();
+      } catch (err) {
+        showAlert(`Terminate failed: ${err.message}`);
+      }
+    });
+    tdAct.append(killBtn);
+    tr.append(tdAct);
     tbody.append(tr);
   }
 }
@@ -982,9 +1015,10 @@ async function loadMemoryPane() {
   try {
     const data = await api("/api/memory/facts");
     const facts = Array.isArray(data?.facts) ? data.facts : [];
+    const history = Array.isArray(data?.history) ? data.history : [];
     const procedures = Array.isArray(data?.procedures) ? data.procedures : [];
     const reflexions = Array.isArray(data?.reflexions) ? data.reflexions : [];
-    const hints = Array.isArray(data?.hints) ? data.hints : [];
+    const hints = Array.isArray(data?.learned_hints) ? data.learned_hints : (Array.isArray(data?.hints) ? data.hints : []);
     body.replaceChildren();
 
     body.append(node("div", "subhead", `SEMANTIC FACTS (${facts.length})`));
@@ -1000,6 +1034,16 @@ async function loadMemoryPane() {
           loadMemoryPane();
         });
         row.append(del);
+        body.append(row);
+      }
+    }
+
+    if (history.length) {
+      body.append(node("div", "subhead", `FACT HISTORY (${history.length})`));
+      for (const h of history.slice(0, 20)) {
+        const row = node("div", "fact-row");
+        const stamp = h.superseded_at ? `superseded ${fmtTime(h.superseded_at)}` : (h.valid_from ? `from ${fmtTime(h.valid_from)}` : "history");
+        row.append(node("span", "muted", `[${h.category}] ${h.key} = ${h.value} (${stamp})`));
         body.append(row);
       }
     }
@@ -1067,8 +1111,22 @@ async function loadBriefAndSkills() {
       } else {
         for (const sk of items) {
           const li = node("li", "ev-item wa");
-          li.append(node("div", "ev-type", `${sk.name} (uses=${sk.uses})`));
+          li.style.cursor = "pointer";
+          li.title = "Click to view full SKILL.md";
+          li.append(node("div", "ev-type", `${sk.name} (uses=${sk.uses}${sk.archived ? ", archived" : ""})`));
           li.append(node("div", "ev-body", sk.summary || ""));
+          li.addEventListener("click", async () => {
+            try {
+              const full = await api(`/api/skills/${encodeURIComponent(sk.slug || sk.name)}`);
+              if (bbox) {
+                bbox.textContent = full?.ok
+                  ? `# SKILL.md: ${full.name} (${full.slug})\n\n${full.content || ""}`
+                  : `Skill error: ${full?.reason || "unavailable"}`;
+              }
+            } catch (err) {
+              if (bbox) bbox.textContent = `Skill load error: ${err.message}`;
+            }
+          });
           slist.append(li);
         }
       }
@@ -1128,7 +1186,47 @@ async function loadSchedules() {
       const li = node("li", `ev-item ${j.enabled ? "wa" : ""}`);
       const top = node("div", "ev-top");
       top.append(node("span", "ev-type", j.name || j.id));
-      top.append(node("span", `badge ${j.enabled ? "ok" : ""}`, j.enabled ? "ACTIVE" : "PAUSED"));
+      const actions = node("div", "head-actions");
+      actions.append(node("span", `badge ${j.enabled ? "ok" : ""}`, j.enabled ? "ACTIVE" : "PAUSED"));
+      const runBtn = node("button", "hud-btn ghost xs", "Run");
+      runBtn.type = "button";
+      runBtn.addEventListener("click", async () => {
+        try {
+          await api(`/api/schedules/${encodeURIComponent(j.id)}/run`, {
+            method: "POST",
+            body: JSON.stringify({ approved: true }),
+          });
+          loadSchedules();
+        } catch (err) {
+          showAlert(`Run job failed: ${err.message}`);
+        }
+      });
+      const toggleBtn = node("button", "hud-btn ghost xs", j.enabled ? "Pause" : "Resume");
+      toggleBtn.type = "button";
+      toggleBtn.addEventListener("click", async () => {
+        try {
+          await api(`/api/schedules/${encodeURIComponent(j.id)}/enabled`, {
+            method: "POST",
+            body: JSON.stringify({ enabled: !j.enabled, approved: true }),
+          });
+          loadSchedules();
+        } catch (err) {
+          showAlert(`Toggle job failed: ${err.message}`);
+        }
+      });
+      const delBtn = node("button", "hud-btn danger xs", "Delete");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", async () => {
+        if (!confirm(`Delete scheduled job "${j.name || j.id}"?`)) return;
+        try {
+          await api(`/api/schedules/${encodeURIComponent(j.id)}?approved=true`, { method: "DELETE" });
+          loadSchedules();
+        } catch (err) {
+          showAlert(`Delete job failed: ${err.message}`);
+        }
+      });
+      actions.append(runBtn, toggleBtn, delBtn);
+      top.append(actions);
       li.append(top);
       li.append(node("div", "ev-body", `${j.tool || ""} · ${JSON.stringify(j.schedule || {})}`));
       list.append(li);
@@ -1157,6 +1255,288 @@ async function loadWatcher() {
       list.append(li);
     }
   } catch { /* ignore */ }
+}
+
+async function loadForgeAudit() {
+  const list = $("#forge-list");
+  if (!list) return;
+  try {
+    const data = await api("/api/forge/audit");
+    const plugins = Array.isArray(data?.plugins) ? data.plugins : [];
+    list.replaceChildren();
+    const summary = node("li", "ev-item wa");
+    summary.append(node("div", "ev-type", `AUDIT: ${data?.plugin_count ?? plugins.length} plugins`));
+    summary.append(node("div", "ev-body", `Missing cfg: ${(data?.missing_config || []).length} · Orphan: ${(data?.orphan_config || []).length} · Missing tests: ${(data?.missing_tests || []).length}`));
+    list.append(summary);
+    for (const p of plugins) {
+      const hasGap = !p.in_config || !p.has_tests;
+      const li = node("li", `ev-item ${hasGap ? "think" : "step"}`);
+      const top = node("div", "ev-top");
+      top.append(node("span", "ev-type", p.name));
+      top.append(node("span", `badge ${p.built_in ? "hot" : "ok"}`, p.built_in ? "BUILT-IN" : "FORGED"));
+      li.append(top);
+      li.append(node("div", "ev-body", `cfg=${p.in_config ? (p.profile_enabled ?? p.config_enabled ? "ON" : "OFF") : "MISSING"} · tests=${p.has_tests ? "YES" : "NO"}`));
+      list.append(li);
+    }
+  } catch (err) {
+    list.replaceChildren(node("li", "muted", `Forge audit error: ${err.message}`));
+  }
+}
+
+// ── Full-PC Explorer, AST Code Graph & Warm Console ──────────────────────────
+
+function parentFolderPath(p) {
+  const s = String(p || "").trim();
+  if (!s || /^[a-zA-Z]:\\?$/.test(s)) return s || "D:\\";
+  const cleaned = s.replace(/[\\/]+$/, "");
+  const idx = Math.max(cleaned.lastIndexOf("\\"), cleaned.lastIndexOf("/"));
+  if (idx < 0) return ".";
+  if (idx === 2 && /^[a-zA-Z]:/.test(cleaned)) return cleaned.slice(0, 3);
+  return cleaned.slice(0, idx) || ".";
+}
+
+async function readFilePreview(filePath) {
+  const title = $("#preview-title");
+  const body = $("#preview-body");
+  if (!body) return;
+  if (title) title.textContent = `FILE: ${filePath}`;
+  body.textContent = "Reading file…";
+  try {
+    const res = await api(`/api/system/files/read?path=${encodeURIComponent(filePath)}&max_bytes=65536`);
+    if (res?.ok) {
+      const meta = `// ${res.path} (${fmtBytes(res.size)}${res.truncated ? ", truncated" : ""})\n`;
+      body.textContent = meta + (res.content ?? "");
+    } else {
+      body.textContent = `Cannot read file: ${res?.reason || "unavailable"}`;
+    }
+  } catch (err) {
+    body.textContent = `Read error: ${err.message}`;
+  }
+}
+
+async function readSymbolSnippet(path, symbol, startLine, endLine) {
+  const title = $("#preview-title");
+  const body = $("#preview-body");
+  if (!body) return;
+  if (title) title.textContent = `AST: ${symbol || path}`;
+  body.textContent = "Loading symbol snippet…";
+  try {
+    const qs = new URLSearchParams({ path: path || "", symbol: symbol || "" });
+    if (startLine) qs.set("start_line", String(startLine));
+    if (endLine) qs.set("end_line", String(endLine));
+    const res = await api(`/api/code_graph/snippet?${qs.toString()}`);
+    if (res?.ok) {
+      body.textContent = `// ${res.path}:${res.start_line}-${res.end_line} (${res.total_lines} lines total)\n${res.content || ""}`;
+    } else {
+      body.textContent = `Snippet error: ${res?.reason || "not found"}`;
+    }
+  } catch (err) {
+    body.textContent = `Snippet error: ${err.message}`;
+  }
+}
+
+async function trashPath(targetPath) {
+  if (!confirm(`Move to Recycle Bin? [y/N]\n\n${targetPath}`)) return;
+  try {
+    const res = await api("/api/system/files/trash", {
+      method: "POST",
+      body: JSON.stringify({ path: targetPath, approved: true }),
+    });
+    if (res?.ok === false && res.reason) showAlert(`Trash failed: ${res.reason}`);
+    else loadFiles(state.fsPath);
+  } catch (err) {
+    showAlert(`Trash failed: ${err.message}`);
+  }
+}
+
+async function loadFiles(folder) {
+  const list = $("#fs-list");
+  const nav = $("#fs-path-input");
+  if (!list) return;
+  const target = String(folder || "D:\\").trim();
+  list.replaceChildren(node("li", "muted", `Loading ${target}…`));
+  try {
+    const data = await api(`/api/system/files?folder=${encodeURIComponent(target)}&limit=120`);
+    if (data?.path) {
+      state.fsPath = data.path;
+      if (nav) nav.value = data.path;
+    } else {
+      state.fsPath = target;
+      if (nav) nav.value = target;
+    }
+    const items = Array.isArray(data?.files) ? data.files : [];
+    list.replaceChildren();
+    if (!data?.available) {
+      list.append(node("li", "muted", data?.reason || `Cannot open ${target}`));
+      return;
+    }
+    if (!items.length) {
+      list.append(node("li", "muted", "Folder is empty."));
+      return;
+    }
+    for (const entry of items) {
+      const li = node("li", "fs-row");
+      const info = node("div", "fs-info");
+      info.style.cursor = "pointer";
+      info.append(node("strong", "", `${entry.is_dir ? "[DIR] " : ""}${entry.name}`));
+      info.append(node("div", "muted mono", `${entry.is_dir ? "folder" : fmtBytes(entry.size)} · ${fmtDateTime(entry.modified)}`));
+      info.addEventListener("click", () => {
+        if (entry.is_dir) loadFiles(entry.path);
+        else readFilePreview(entry.path);
+      });
+      const act = node("div", "head-actions");
+      const delBtn = node("button", "hud-btn ghost xs", "Trash");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", (e) => { e.stopPropagation(); trashPath(entry.path); });
+      act.append(delBtn);
+      li.append(info, act);
+      list.append(li);
+    }
+  } catch (err) {
+    list.replaceChildren(node("li", "muted", `Explorer error: ${err.message}`));
+  }
+}
+
+async function runPcSearch(query) {
+  const list = $("#fs-list");
+  if (!list) return;
+  const q = String(query || "").trim();
+  if (!q) return loadFiles(state.fsPath || "D:\\");
+  list.replaceChildren(node("li", "muted", `Searching files & AST symbols for "${q}"…`));
+  try {
+    const folder = state.fsPath || ".";
+    const res = await api(`/api/pc/search?q=${encodeURIComponent(q)}&folder=${encodeURIComponent(folder)}&limit=30`);
+    const files = Array.isArray(res?.files) ? res.files : [];
+    const symbols = Array.isArray(res?.symbols) ? res.symbols : [];
+    list.replaceChildren();
+    const head = node("li", "muted mono", `Engines: ${res?.file_engine || "?"} + ${res?.code_graph_engine || "?"} · ${files.length} files · ${symbols.length} AST symbols`);
+    list.append(head);
+
+    if (symbols.length) {
+      list.append(node("li", "subhead", `AST SYMBOLS (${symbols.length})`));
+      for (const s of symbols) {
+        const li = node("li", "fs-row");
+        const info = node("div", "fs-info");
+        info.style.cursor = "pointer";
+        info.append(node("strong", "", `${s.kind || "sym"} ${s.qualname || s.name}`));
+        info.append(node("div", "muted mono", `${s.path}:${s.start_line}-${s.end_line}`));
+        info.addEventListener("click", () => readSymbolSnippet(s.path, s.qualname || s.name, s.start_line, s.end_line));
+        li.append(info);
+        list.append(li);
+      }
+    }
+    if (files.length) {
+      list.append(node("li", "subhead", `MATCHING FILES (${files.length})`));
+      for (const f of files) {
+        const li = node("li", "fs-row");
+        const info = node("div", "fs-info");
+        info.style.cursor = "pointer";
+        info.append(node("strong", "", f.name || f.path));
+        info.append(node("div", "muted mono", f.path || ""));
+        info.addEventListener("click", () => {
+          if (f.is_dir) loadFiles(f.path);
+          else readFilePreview(f.path);
+        });
+        const act = node("div", "head-actions");
+        const delBtn = node("button", "hud-btn ghost xs", "Trash");
+        delBtn.type = "button";
+        delBtn.addEventListener("click", (e) => { e.stopPropagation(); trashPath(f.path); });
+        act.append(delBtn);
+        li.append(info, act);
+        list.append(li);
+      }
+    }
+    if (!files.length && !symbols.length) {
+      list.append(node("li", "muted", `No files or symbols matched "${q}".`));
+    }
+  } catch (err) {
+    list.replaceChildren(node("li", "muted", `Search error: ${err.message}`));
+  }
+}
+
+function appendTermEntry(label, body, tone = "") {
+  const out = $("#term-output");
+  if (!out) return;
+  const entry = node("div", `term-entry ${tone}`.trim());
+  entry.append(node("div", "ev-type", label));
+  const pre = node("pre", "mono");
+  pre.style.margin = "2px 0 0";
+  pre.style.whiteSpace = "pre-wrap";
+  pre.textContent = body;
+  entry.append(pre);
+  out.append(entry);
+  out.scrollTop = out.scrollHeight;
+}
+
+async function runTermExec(engine, code, approvedDelete = false) {
+  const cmd = String(code || "").trim();
+  if (!cmd) return;
+  const endpoint = engine === "python" ? "/api/exec/python" : "/api/exec/shell";
+  const payload = engine === "python"
+    ? { code: cmd, approved_delete: approvedDelete }
+    : { command: cmd, approved_delete: approvedDelete };
+  const bar = $("#term-approve-bar");
+  const barText = $("#term-approve-text");
+  try {
+    const res = await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
+    if (res?.decision === "approval_required") {
+      state.pendingTermExec = { engine, code: cmd };
+      if (barText) barText.textContent = `Delete detected (${(res.symbols || []).join(", ") || res.reason || "delete"}). Execute? [y/N]`;
+      bar?.classList.remove("hidden");
+      appendTermEntry(`[${engine.toUpperCase()}] y/N GATE`, `${res.reason || "Delete confirmation required"}\n> ${cmd}`, "warn");
+      return;
+    }
+    state.pendingTermExec = null;
+    bar?.classList.add("hidden");
+    const chunks = [`> ${cmd}`];
+    if (res?.stdout) chunks.push(res.stdout.trimEnd());
+    if (res?.stderr) chunks.push(`STDERR:\n${res.stderr.trimEnd()}`);
+    if (!res?.stdout && !res?.stderr) chunks.push(res?.ok ? "(ok, no output)" : (res?.reason || "failed"));
+    const rc = res?.returncode !== undefined ? `rc=${res.returncode}` : (res?.ok ? "ok" : "err");
+    appendTermEntry(`[${engine.toUpperCase()}] ${rc} · ${fmtMs(res?.duration_ms)}`, chunks.join("\n"), res?.ok ? "ok" : "err");
+  } catch (err) {
+    appendTermEntry(`[${engine.toUpperCase()}] ERROR`, `> ${cmd}\n${err.message}`, "err");
+  }
+}
+
+async function runQuickOsControl(op) {
+  try {
+    if (op === "lock") {
+      const res = await api("/api/system/power", { method: "POST", body: JSON.stringify({ action: "lock", dry_run: false, confirm: "lock", approved: true }) });
+      if (res?.ok === false && res.reason) showAlert(`Lock PC: ${res.reason}`);
+    } else if (op === "mute" || op === "unmute") {
+      const res = await api("/api/system/volume/set", { method: "POST", body: JSON.stringify({ action: op, approved: true }) });
+      if (res?.ok === false && res.reason) showAlert(`${op}: ${res.reason}`);
+    } else if (op === "screenshot") {
+      const res = await api("/api/automation/screenshot", { method: "POST", body: JSON.stringify({}) });
+      const msg = res?.path ? `Screenshot saved: ${res.path}` : (res?.reason || JSON.stringify(res).slice(0, 140));
+      showAlert(msg);
+    } else if (op === "sleep") {
+      if (!confirm("Put this PC to Sleep now?")) return;
+      const res = await api("/api/system/power", { method: "POST", body: JSON.stringify({ action: "sleep", dry_run: false, confirm: "sleep", approved: true }) });
+      if (res?.ok === false && res.reason) showAlert(`Sleep PC: ${res.reason}`);
+    }
+  } catch (err) {
+    showAlert(`PC control (${op}) failed: ${err.message}`);
+  }
+}
+
+async function runLayer0RouteTest(query) {
+  const out = $("#router-test-out");
+  const q = String(query || "").trim();
+  if (!out || !q) return;
+  out.textContent = "Routing…";
+  try {
+    const res = await api("/api/layer0/route", { method: "POST", body: JSON.stringify({ query: q, top_k: 5 }) });
+    const top = res?.top || res?.matches?.[0];
+    if (!top) {
+      out.textContent = `No match (${fmtMs(res?.latency_ms)})`;
+      return;
+    }
+    out.textContent = `Top: ${top.name} [${top.kind}] score=${Number(top.score || 0).toFixed(3)} · confident=${Boolean(res.confident)} · ${res.source} · ${fmtMs(res.latency_ms)}`;
+  } catch (err) {
+    out.textContent = `Route error: ${err.message}`;
+  }
 }
 
 // ── Persistent Real-Time WebSocket Stream ─────────────────────────────────────
@@ -1358,6 +1738,108 @@ function bindUI() {
   $("#refresh-plugins")?.addEventListener("click", loadPlugins);
   $("#refresh-schedules")?.addEventListener("click", loadSchedules);
   $("#refresh-watcher")?.addEventListener("click", loadWatcher);
+  $("#refresh-forge")?.addEventListener("click", loadForgeAudit);
+
+  $("#watcher-start-btn")?.addEventListener("click", async () => {
+    try {
+      await api("/api/system/watcher/start", { method: "POST", body: JSON.stringify({ approved: true }) });
+      loadWatcher();
+    } catch (err) { showAlert(`Watcher start failed: ${err.message}`); }
+  });
+  $("#watcher-stop-btn")?.addEventListener("click", async () => {
+    try {
+      await api("/api/system/watcher/stop", { method: "POST", body: JSON.stringify({ approved: true }) });
+      loadWatcher();
+    } catch (err) { showAlert(`Watcher stop failed: ${err.message}`); }
+  });
+
+  $("#wa-send-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const to = ($("#wa-send-to")?.value || "").trim();
+    const text = ($("#wa-send-text")?.value || "").trim();
+    const path = ($("#wa-send-path")?.value || "").trim();
+    if (!to || (!text && !path)) {
+      showAlert("Provide a recipient and either message text or a file path.");
+      return;
+    }
+    try {
+      const res = await api("/api/whatsapp/send", {
+        method: "POST",
+        body: JSON.stringify({ to, text, path }),
+      });
+      if (res?.ok === false || res?.error || res?.reason) {
+        showAlert(`WhatsApp send: ${res.reason || res.error || "failed"}`);
+      } else {
+        $("#wa-send-text").value = "";
+        $("#wa-send-path").value = "";
+        showAlert(`WhatsApp sent to ${to}`);
+        loadWhatsAppTrace();
+      }
+    } catch (err) {
+      showAlert(`WhatsApp send failed: ${err.message}`);
+    }
+  });
+
+  $("#fs-up-btn")?.addEventListener("click", () => loadFiles(parentFolderPath(state.fsPath)));
+  $$(".fs-jump").forEach((b) => b.addEventListener("click", () => loadFiles(b.dataset.path)));
+  $("#fs-nav-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    loadFiles($("#fs-path-input")?.value || "D:\\");
+  });
+  $("#pc-search-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runPcSearch($("#pc-search-input")?.value || "");
+  });
+  $("#term-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = $("#term-input");
+    const cmd = input?.value || "";
+    if (!cmd.trim()) return;
+    if (input) input.value = "";
+    runTermExec($("#term-engine")?.value || "shell", cmd, false);
+  });
+  $("#term-clear-btn")?.addEventListener("click", () => {
+    $("#term-output")?.replaceChildren(node("div", "muted mono", "Console cleared."));
+  });
+  $("#term-approve-yes")?.addEventListener("click", () => {
+    const p = state.pendingTermExec;
+    if (p) runTermExec(p.engine, p.code, true);
+  });
+  $("#term-approve-no")?.addEventListener("click", () => {
+    state.pendingTermExec = null;
+    $("#term-approve-bar")?.classList.add("hidden");
+    appendTermEntry("[GATE] CANCELLED", "Delete aborted by user [N].", "warn");
+  });
+  $("#preview-clear-btn")?.addEventListener("click", () => {
+    if ($("#preview-title")) $("#preview-title").textContent = "FILE / SYMBOL INSPECTOR";
+    if ($("#preview-body")) $("#preview-body").textContent = "Cleared.";
+  });
+
+  $$(".os-ctrl").forEach((b) => b.addEventListener("click", () => runQuickOsControl(b.dataset.op)));
+  $("#router-test-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runLayer0RouteTest($("#router-test-input")?.value || "");
+  });
+
+  $("#compile-brief-llm-btn")?.addEventListener("click", async () => {
+    const box = $("#working-brief-box");
+    if (box) box.textContent = "Compiling Sleep-Time <working_brief> with local LLM…";
+    try {
+      const res = await api("/api/sleep/run?use_llm=true", { method: "POST", body: JSON.stringify({}) });
+      if (box) box.textContent = res.brief || "(empty)";
+    } catch (err) {
+      if (box) box.textContent = `LLM compile error: ${err.message}`;
+    }
+  });
+  $("#curate-skills-btn")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/skills/curate", { method: "POST", body: JSON.stringify({}) });
+      showAlert(`Skills curated — archived: ${(res?.archived || []).length}`);
+      loadBriefAndSkills();
+    } catch (err) {
+      showAlert(`Curate failed: ${err.message}`);
+    }
+  });
 
   $("#memory-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1440,6 +1922,8 @@ async function bootData() {
     loadWhatsAppStatus(),
     loadWhatsAppTrace(),
     loadRuns(),
+    loadMemoryPane(),
+    loadBriefAndSkills(),
   ]);
 }
 

@@ -2501,11 +2501,12 @@ async def code_graph_trace(symbol: str = "", limit: int = 20):
 
 @router.get("/api/pc/search")
 async def api_pc_search(q: str = "", folder: str = ".", limit: int = 20):
+    import asyncio as _asyncio
     from jarvis_one.platform.code_graph import CodeGraph, pc_search
 
     orch = _state.get("orchestrator")
     cg = getattr(orch, "code_graph", None) or CodeGraph()
-    return pc_search(q, folder=folder, limit=limit, code_graph=cg, full_pc_access=True)
+    return await _asyncio.to_thread(pc_search, q, folder=folder, limit=limit, code_graph=cg, full_pc_access=True)
 
 
 @router.get("/api/ambient/status")
@@ -2565,3 +2566,39 @@ async def curate_learned_skills():
     orch = _state.get("orchestrator")
     sl = getattr(orch, "skill_loop", None) or SkillLoop()
     return sl.curate()
+
+
+@router.get("/api/system/files/read")
+async def system_files_read(path: str = "", max_bytes: int = Query(65536, ge=256, le=2097152)):
+    """Read UTF-8 text from any file on the PC (honors system_os full_pc_access)."""
+    return await (await _system_tool("system.file_read")).handler(path=str(path or ""), max_bytes=int(max_bytes or 65536))
+
+
+@router.get("/api/code_graph/snippet")
+async def code_graph_snippet(path: str = "", symbol: str = "", start_line: Optional[int] = None, end_line: Optional[int] = None):
+    """Return exact line range or AST function/class body."""
+    from jarvis_one.platform.code_graph import CodeGraph
+
+    orch = _state.get("orchestrator")
+    cg = getattr(orch, "code_graph", None) or CodeGraph()
+    return cg.get_code_snippet(path, symbol=symbol or None, start_line=start_line, end_line=end_line)
+
+
+class WhatsAppSendRequest(BaseModel):
+    to: str
+    text: str = ""
+    path: str = ""
+
+
+@router.post("/api/whatsapp/send")
+async def whatsapp_send(req: WhatsAppSendRequest):
+    """Send a real outbound WhatsApp message or file via whatsapp_bridge."""
+    tool = await _get_plugin_tool("whatsapp.send")
+    if tool is None:
+        raise HTTPException(status_code=503, detail="WhatsApp send tool not available")
+    kwargs: dict[str, Any] = {"to": req.to, "approved": True}
+    if req.text:
+        kwargs["text"] = req.text
+    if req.path:
+        kwargs["path"] = req.path
+    return await tool.handler(**kwargs)

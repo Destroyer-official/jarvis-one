@@ -334,10 +334,14 @@ def pc_search(
             file_engine = "system_ops_walk"
 
     if not files:
+        is_drive_root = len(str(folder or "").strip()) <= 3 and ":" in str(folder or "")
         res = system_ops.search_files(
             folder=folder or "home",
             query=q,
             limit=limit,
+            max_depth=2 if is_drive_root else 4,
+            max_dirs=400 if is_drive_root else 1200,
+            max_seconds=2.5,
             full_pc_access=full_pc_access,
         )
         files = list(res.get("files") or [])

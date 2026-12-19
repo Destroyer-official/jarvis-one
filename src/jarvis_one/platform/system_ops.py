@@ -1794,6 +1794,7 @@ def search_files(
     home: Path | None = None,
     max_depth: int = 4,
     max_dirs: int = 2000,
+    max_seconds: float | None = None,
     full_pc_access: bool = False,
 ) -> dict[str, Any]:
     import fnmatch as _fnmatch
@@ -1829,8 +1830,11 @@ def search_files(
     rows: list[dict[str, Any]] = []
     visited = 0
     seen_paths: set[str] = set()
+    deadline = (time.monotonic() + float(max_seconds)) if max_seconds and max_seconds > 0 else None
     stack: list[tuple[Path, int]] = [(t, 0) for t in reversed(targets)]
     while stack and visited < max_dirs and len(rows) < limit * 4:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         current, depth = stack.pop()
         visited += 1
         try:

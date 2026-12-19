@@ -84,6 +84,10 @@
           <span class="nav-label">WhatsApp Trace</span>
           <span class="nav-badge hidden" id="badge-wa">0</span>
         </button>
+        <button type="button" class="nav-btn" data-view="terminal">
+          <span class="nav-glyph">⌘</span>
+          <span class="nav-label">Terminal &amp; Files</span>
+        </button>
         <button type="button" class="nav-btn" data-view="worklists">
           <span class="nav-glyph">◫</span>
           <span class="nav-label">Runs &amp; Models</span>
@@ -293,6 +297,12 @@
                 <span>Allowlist: <strong id="wa-allow-count">--</strong></span>
                 <span>Mode: <strong id="wa-mode">--</strong></span>
               </div>
+              <form id="wa-send-form" class="wa-send-form">
+                <input id="wa-send-to" type="text" placeholder="To (e.g. 919064140129)" required>
+                <input id="wa-send-text" type="text" placeholder="Message text…">
+                <input id="wa-send-path" type="text" placeholder="Optional file path (any drive)">
+                <button type="submit" class="hud-btn primary xs">Send</button>
+              </form>
               <ul id="wa-chat-list" class="wa-list">
                 <li class="muted">Waiting for WhatsApp exchanges…</li>
               </ul>
@@ -312,6 +322,73 @@
                   <strong>NO EXCHANGE SELECTED</strong>
                   <span>Click any WhatsApp chat on the left to inspect: incoming message → model called → thinking / reasoning → every tool call &amp; JSON output → repairs → final reply.</span>
                 </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════ VIEW 2.5: REAL TERMINAL, FILE EXPLORER & CODE GRAPH ════════ -->
+        <section class="hud-view" id="view-terminal">
+          <div class="split-view term-grid">
+            <div class="hud-card">
+              <div class="card-head">
+                <h2>FULL-PC FILE EXPLORER &amp; CODE GRAPH</h2>
+                <button id="fs-up-btn" class="hud-btn ghost xs" type="button">Up</button>
+              </div>
+              <div class="quick-bar">
+                <button type="button" class="quick-chip fs-jump" data-path="C:\">C:\</button>
+                <button type="button" class="quick-chip fs-jump" data-path="D:\">D:\</button>
+                <button type="button" class="quick-chip fs-jump" data-path="E:\">E:\</button>
+                <button type="button" class="quick-chip fs-jump" data-path="desktop">Desktop</button>
+                <button type="button" class="quick-chip fs-jump" data-path="downloads">Downloads</button>
+                <button type="button" class="quick-chip fs-jump" data-path="documents">Documents</button>
+                <button type="button" class="quick-chip fs-jump" data-path=".">Repo</button>
+              </div>
+              <form id="fs-nav-form" class="inline-form" style="margin-bottom:6px;">
+                <input id="fs-path-input" type="text" value="D:\" placeholder="Enter any folder or drive path…">
+                <button type="submit" class="hud-btn primary xs">Open</button>
+              </form>
+              <form id="pc-search-form" class="inline-form" style="margin-bottom:8px;">
+                <input id="pc-search-input" type="search" placeholder="Search files + AST symbols (e.g. WorklistOrchestrator)…">
+                <button type="submit" class="hud-btn ghost xs">Search</button>
+              </form>
+              <ul id="fs-list" class="wa-list">
+                <li class="muted">Select a drive or folder to browse.</li>
+              </ul>
+            </div>
+
+            <div class="col-stack">
+              <div class="hud-card grow">
+                <div class="card-head">
+                  <div class="head-left">
+                    <h2>DIRECT WARM CONSOLE</h2>
+                    <select id="term-engine" class="mini-select">
+                      <option value="shell">PowerShell (~4 ms warm)</option>
+                      <option value="python">Python (~0.8 ms warm)</option>
+                    </select>
+                  </div>
+                  <button id="term-clear-btn" class="hud-btn ghost xs" type="button">Clear</button>
+                </div>
+                <div id="term-output" class="term-output"><div class="muted mono">Ready. Commands execute live via persistent warm workers with delete-only [y/N] guard.</div></div>
+                <div id="term-approve-bar" class="hud-banner approval hidden" style="margin-top:6px;border-radius:6px;">
+                  <span id="term-approve-text">Delete detected</span>
+                  <div class="approval-actions">
+                    <button id="term-approve-yes" class="hud-btn warn xs" type="button">YES (y)</button>
+                    <button id="term-approve-no" class="hud-btn ghost xs" type="button">NO (N)</button>
+                  </div>
+                </div>
+                <form id="term-form" class="inline-form" style="margin-top:8px;">
+                  <input id="term-input" type="text" class="mono" placeholder="Enter PowerShell command or Python code…" autocomplete="off">
+                  <button type="submit" class="hud-btn primary xs">RUN</button>
+                </form>
+              </div>
+
+              <div class="hud-card grow">
+                <div class="card-head">
+                  <h2 id="preview-title">FILE / SYMBOL INSPECTOR</h2>
+                  <button id="preview-clear-btn" class="hud-btn ghost xs" type="button">Clear</button>
+                </div>
+                <pre id="preview-body" class="term-output mono" style="margin:0;">Click any file or AST code-graph symbol on the left to inspect its real content.</pre>
               </div>
             </div>
           </div>
@@ -398,6 +475,19 @@
                 <button id="index-graph-btn" class="hud-btn ghost xs" type="button">Index src/</button>
               </div>
               <div id="layer0-status-box" class="disk-card"><div class="muted">Loading Layer 0 &amp; graph…</div></div>
+              <div class="subhead" style="margin-top:8px;">QUICK PC CONTROLS</div>
+              <div class="quick-bar" style="margin-bottom:6px;">
+                <button type="button" class="quick-chip os-ctrl" data-op="lock">Lock PC</button>
+                <button type="button" class="quick-chip os-ctrl" data-op="mute">Mute</button>
+                <button type="button" class="quick-chip os-ctrl" data-op="unmute">Unmute</button>
+                <button type="button" class="quick-chip os-ctrl" data-op="screenshot">Screenshot</button>
+                <button type="button" class="quick-chip os-ctrl" data-op="sleep">Sleep PC</button>
+              </div>
+              <form id="router-test-form" class="inline-form">
+                <input id="router-test-input" type="text" placeholder="Test Layer 0 semantic router…">
+                <button type="submit" class="hud-btn ghost xs">Route</button>
+              </form>
+              <div id="router-test-out" class="muted mono" style="font-size:10px;margin-top:4px;"></div>
             </div>
 
             <div class="col-stack">
@@ -408,8 +498,8 @@
                 </div>
                 <div class="table-wrap">
                   <table class="hud-table">
-                    <thead><tr><th>PID</th><th>Name</th><th>CPU%</th><th>Mem</th></tr></thead>
-                    <tbody id="proc-tbody"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+                    <thead><tr><th>PID</th><th>Name</th><th>CPU%</th><th>Mem</th><th></th></tr></thead>
+                    <tbody id="proc-tbody"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
                   </table>
                 </div>
               </div>
@@ -444,11 +534,17 @@
               </ul>
               <div class="subhead" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
                 <span>SLEEP-TIME WORKING BRIEF</span>
-                <button id="compile-brief-btn" class="hud-btn ghost xs" type="button">Compile</button>
+                <div class="head-actions">
+                  <button id="compile-brief-btn" class="hud-btn ghost xs" type="button">Compile</button>
+                  <button id="compile-brief-llm-btn" class="hud-btn ghost xs" type="button">w/ LLM</button>
+                </div>
               </div>
-              <pre id="working-brief-box" class="xray-stage" style="margin:0;font-family:var(--mono);font-size:10px;white-space:pre-wrap;max-height:140px;overflow-y:auto;">Not compiled yet.</pre>
-              <div class="subhead" style="margin-top:8px;">HERMES LEARNED SKILLS (SKILL.md)</div>
-              <ul id="skills-list" class="event-stream" style="max-height:140px;">
+              <pre id="working-brief-box" class="xray-stage" style="margin:0;font-family:var(--mono);font-size:10px;white-space:pre-wrap;max-height:130px;overflow-y:auto;">Not compiled yet.</pre>
+              <div class="subhead" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+                <span>HERMES LEARNED SKILLS (SKILL.md)</span>
+                <button id="curate-skills-btn" class="hud-btn ghost xs" type="button">Curate</button>
+              </div>
+              <ul id="skills-list" class="event-stream" style="max-height:130px;">
                 <li class="muted">No crystallized skills yet.</li>
               </ul>
             </div>
@@ -498,10 +594,23 @@
               <div class="hud-card grow">
                 <div class="card-head">
                   <h2>FILE WATCHER EVENTS</h2>
-                  <button id="refresh-watcher" class="hud-btn ghost xs" type="button">Sync</button>
+                  <div class="head-actions">
+                    <button id="watcher-start-btn" class="hud-btn ghost xs" type="button">Start</button>
+                    <button id="watcher-stop-btn" class="hud-btn ghost xs" type="button">Stop</button>
+                    <button id="refresh-watcher" class="hud-btn ghost xs" type="button">Sync</button>
+                  </div>
                 </div>
                 <ul id="watcher-list" class="event-stream">
                   <li class="muted">Loading watcher events…</li>
+                </ul>
+              </div>
+              <div class="hud-card grow">
+                <div class="card-head">
+                  <h2>PLUGIN FORGE AUDIT</h2>
+                  <button id="refresh-forge" class="hud-btn ghost xs" type="button">Sync</button>
+                </div>
+                <ul id="forge-list" class="event-stream">
+                  <li class="muted">Loading forge audit…</li>
                 </ul>
               </div>
             </div>
