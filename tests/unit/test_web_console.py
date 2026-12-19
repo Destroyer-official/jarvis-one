@@ -39,3 +39,29 @@ def test_console_uses_the_model_and_chat_endpoints():
     assert 'method: "POST"' in script
     assert "/api/system/info" in script
     assert "/api/schedules" in script
+
+
+def test_hud_views_and_observability_endpoints():
+    html = client.get("/").text
+    assert "arc-core" in html
+    assert "wa-xray-body" in html
+    assert "event-stream-list" in html
+    assert "approval-banner" in html
+    assert "KILL ALL" in html
+
+    script = client.get("/ui/app.js").text
+    assert "/api/events/recent" in script
+    assert "/api/whatsapp/trace" in script
+    assert "/api/audit/recent" in script
+    assert "/api/agent/approve" in script
+
+    ev = client.get("/api/events/recent?limit=10")
+    assert ev.status_code == 200 and "events" in ev.json()
+
+    wa = client.get("/api/whatsapp/trace?limit=10")
+    assert wa.status_code == 200 and "items" in wa.json()
+
+    aud = client.get("/api/audit/recent?limit=10")
+    assert aud.status_code == 200
+    body = aud.json()
+    assert "execution" in body and "system" in body

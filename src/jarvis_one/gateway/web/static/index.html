@@ -4,235 +4,507 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JARVIS ONE Console</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070d19'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%235eead4' stroke-width='2.5'/%3E%3Ctext x='32' y='39' font-family='monospace' font-size='22' font-weight='bold' fill='%235eead4' text-anchor='middle'%3EJ1%3C/text%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23040811'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%2338e8ff' stroke-width='2.5'/%3E%3Ccircle cx='32' cy='32' r='11' fill='none' stroke='%2338e8ff' stroke-width='2'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%2338e8ff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/ui/styles.css">
 </head>
 <body>
-  <div class="ambient-grid" aria-hidden="true"></div>
-  <div class="shell">
-    <header class="topbar">
+  <div class="hud-bg" aria-hidden="true"></div>
+  <div class="hud-scan" aria-hidden="true"></div>
+
+  <div class="hud-shell">
+    <!-- TOP TACTICAL HEADER -->
+    <header class="hud-topbar">
       <div class="brand">
-        <div class="arc-logo" aria-hidden="true">
-          <span class="arc-ring"></span>
-          <span class="logo">J1</span>
+        <div class="arc-mini" id="arc-header" data-mode="idle" aria-hidden="true">
+          <span class="ring r1"></span>
+          <span class="ring r2"></span>
+          <span class="core"></span>
         </div>
-        <div>
-          <div class="brand-row">
+        <div class="brand-text">
+          <div class="brand-title-row">
             <h1>JARVIS ONE</h1>
-            <span class="version-pill">TACTICAL HUD · LOCAL AI</span>
+            <span class="mk-pill">MARK VII · TACTICAL HUD</span>
+            <span class="ws-badge" id="ws-status"><span class="ws-dot"></span>CONNECTING</span>
           </div>
-          <p>multi-slm worklist orchestrator · whatsapp · memory · desktop os</p>
+          <p class="brand-sub">AUTONOMOUS MULTI-SLM COMMAND BRIDGE · WHATSAPP · MEMORY · FULL-PC OS</p>
         </div>
       </div>
-      <div class="chips" id="health-chips">
-        <span class="chip muted">connecting…</span>
+
+      <div class="top-telemetry" id="health-chips">
+        <span class="hud-chip muted">LINKING…</span>
       </div>
-      <button id="kill-all-btn" class="danger-btn" type="button" title="Global Kill Switch: stop all running &amp; pending tasks">Kill All</button>
+
+      <div class="top-actions">
+        <button id="token-btn" class="hud-btn ghost" type="button" title="Configure Gateway Token">Token</button>
+        <button id="kill-all-btn" class="hud-btn danger" type="button" title="Global Kill Switch: stop all running &amp; pending tasks">KILL ALL</button>
+      </div>
     </header>
 
-    <div id="runtime-alert" class="runtime-alert hidden" role="status">
-      <span id="runtime-alert-text"></span>
-      <button id="dismiss-alert" class="ghost" type="button">Dismiss</button>
-    </div>
-
-    <div id="auth-banner" class="auth-banner hidden" role="region" aria-label="Gateway token">
-      <div class="auth-copy">
-        <strong>Gateway Token Required</strong>
-        <span>Enter your <code>JARVIS_GATEWAY_TOKEN</code> to unlock API &amp; live telemetry.</span>
+    <!-- AUTH / TOKEN BAR -->
+    <div id="auth-banner" class="hud-banner auth hidden" role="region" aria-label="Gateway token">
+      <div>
+        <strong>GATEWAY AUTHENTICATION REQUIRED</strong>
+        <span class="muted">Enter your <code>JARVIS_GATEWAY_TOKEN</code> to unlock live telemetry, WhatsApp trace, and controls.</span>
       </div>
-      <form id="auth-form" class="auth-form">
+      <form id="auth-form" class="inline-form">
         <input id="token-input" type="password" placeholder="Paste bearer token…" autocomplete="off" required>
-        <button type="submit">Unlock</button>
+        <button type="submit" class="hud-btn primary">UNLOCK</button>
       </form>
     </div>
 
-    <main class="layout">
-      <!-- LEFT RAIL: MODEL ROUTING + MEMORY EXPLORER -->
-      <aside class="panel rail-left" aria-labelledby="models-title">
-        <div class="panel-head">
-          <h2 id="models-title">Model Routing</h2>
-          <button id="refresh-models" class="ghost" type="button">Refresh</button>
-        </div>
+    <!-- GLOBAL DELETE-ONLY [y/N] APPROVAL ALERT BAR -->
+    <div id="approval-banner" class="hud-banner approval hidden" role="alert">
+      <div class="approval-info">
+        <span class="approval-tag">DELETE CONFIRMATION [y/N]</span>
+        <strong id="approval-text">Action awaiting confirmation</strong>
+      </div>
+      <div class="approval-actions">
+        <button id="approval-yes-btn" class="hud-btn warn" type="button">YES — Trash (y)</button>
+        <button id="approval-no-btn" class="hud-btn ghost" type="button">NO — Cancel (N)</button>
+      </div>
+    </div>
 
-        <label class="field">
-          <span>Active Route</span>
-          <select id="backend-select">
-            <option value="">Auto Smart Cascade (Recommended)</option>
-          </select>
-        </label>
-        <p class="hint" id="routing-hint">Smart cascade routes simple chat, reasoning, coding, and tool plans across local SLMs.</p>
+    <!-- RUNTIME ALERT BAR -->
+    <div id="runtime-alert" class="hud-banner alert hidden" role="status">
+      <span id="runtime-alert-text"></span>
+      <button id="dismiss-alert" class="hud-btn ghost" type="button">Dismiss</button>
+    </div>
 
-        <ul id="backend-list" class="backend-list">
-          <li class="muted">Loading backends…</li>
-        </ul>
+    <!-- MAIN HUD BODY -->
+    <div class="hud-body">
+      <!-- LEFT NAVIGATION RAIL -->
+      <nav class="hud-nav" aria-label="HUD views">
+        <button type="button" class="nav-btn active" data-view="ops">
+          <span class="nav-glyph">◈</span>
+          <span class="nav-label">Live Ops</span>
+          <span class="nav-badge hidden" id="badge-ops">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="whatsapp">
+          <span class="nav-glyph">◉</span>
+          <span class="nav-label">WhatsApp Trace</span>
+          <span class="nav-badge hidden" id="badge-wa">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="worklists">
+          <span class="nav-glyph">◫</span>
+          <span class="nav-label">Runs &amp; Models</span>
+          <span class="nav-badge hidden" id="badge-runs">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="system">
+          <span class="nav-glyph">◬</span>
+          <span class="nav-label">System &amp; Audit</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="memory">
+          <span class="nav-glyph">◎</span>
+          <span class="nav-label">Memory Brain</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="plugins">
+          <span class="nav-glyph">⬢</span>
+          <span class="nav-label">Plugins &amp; MCP</span>
+        </button>
 
-        <div class="panel-head memory-head">
-          <h2>Memory Recall</h2>
-          <span class="badge" id="mem-tier-badge">5 tiers</span>
-        </div>
-        <form id="memory-form" class="memory-search">
-          <input id="memory-query" type="search" placeholder="Search remembered facts…">
-          <button type="submit" class="ghost">Find</button>
-        </form>
-        <ul id="memory-results" class="memory-results">
-          <li class="muted">Query long-term episodic &amp; vector memory.</li>
-        </ul>
-      </aside>
-
-      <!-- CENTER STAGE: COMMAND CHAT + LIVE WORKLIST -->
-      <section class="panel chat" aria-labelledby="chat-title">
-        <div class="panel-head chat-head">
-          <div class="chat-title-group">
-            <h2 id="chat-title">Command Center</h2>
-            <span class="ws-pill" id="ws-status"><span class="ws-dot"></span>events</span>
+        <div class="nav-footer">
+          <div class="mini-meter">
+            <span>CPU</span><strong id="nav-cpu">--%</strong>
+            <div class="bar"><div id="nav-cpu-bar"></div></div>
           </div>
-          <div class="chat-actions">
-            <span class="muted session" id="session-label"></span>
-            <button id="clear-chat" class="ghost" type="button" title="Clear this chat session history">Clear</button>
-            <button id="new-chat" class="ghost" type="button">New Chat</button>
+          <div class="mini-meter">
+            <span>RAM</span><strong id="nav-ram">--%</strong>
+            <div class="bar"><div class="blue" id="nav-ram-bar"></div></div>
+          </div>
+          <div class="mini-meter">
+            <span>CLOCK</span><strong id="nav-clock">--:--:--</strong>
           </div>
         </div>
+      </nav>
 
-        <div class="quick-bar" id="quick-bar" aria-label="Quick commands">
-          <button type="button" class="quick-chip" data-prompt="check my OS info, CPU, RAM, and disks">OS &amp; Disks</button>
-          <button type="button" class="quick-chip" data-prompt="list running apps and top CPU processes">Apps &amp; Processes</button>
-          <button type="button" class="quick-chip" data-prompt="take a screenshot and describe what is on screen">Screen Vision</button>
-          <button type="button" class="quick-chip" data-prompt="search the internet for latest Python release notes">Web Research</button>
-          <button type="button" class="quick-chip" data-prompt="collaborate as a team to write and verify a Python backup script">Agent Team</button>
-        </div>
+      <!-- VIEWS STAGE -->
+      <main class="hud-stage">
+        <!-- ════════ VIEW 1: LIVE OPS (OVERVIEW + COMMAND BRIDGE) ════════ -->
+        <section class="hud-view active" id="view-ops">
+          <div class="ops-grid">
+            <!-- COL 1: ARC CORE + ACTIVE PIPELINE + HOT MODELS -->
+            <div class="col-stack">
+              <div class="hud-card arc-card">
+                <div class="card-head">
+                  <h2>CORE STATE</h2>
+                  <span class="state-pill" id="core-state-pill">IDLE</span>
+                </div>
+                <div class="arc-showcase">
+                  <div class="arc-reactor" id="arc-core" data-mode="idle" aria-hidden="true">
+                    <div class="ar-outer"></div>
+                    <div class="ar-ticks"></div>
+                    <div class="ar-mid"></div>
+                    <div class="ar-inner"></div>
+                    <div class="ar-center">
+                      <span id="arc-label">J.A.R.V.I.S</span>
+                      <small id="arc-sub">STANDBY</small>
+                    </div>
+                  </div>
+                </div>
+                <div class="pipeline-tracker" id="live-pipeline">
+                  <div class="pipe-node" data-stage="in"><span>IN</span></div>
+                  <div class="pipe-node" data-stage="route"><span>MODEL</span></div>
+                  <div class="pipe-node" data-stage="think"><span>THINK</span></div>
+                  <div class="pipe-node" data-stage="exec"><span>EXEC</span></div>
+                  <div class="pipe-node" data-stage="out"><span>OUT</span></div>
+                </div>
+                <div class="live-thought-box" id="live-thought-box">
+                  <div class="lt-meta">
+                    <span id="lt-channel">CHANNEL: —</span>
+                    <span id="lt-model">MODEL: AUTO</span>
+                  </div>
+                  <div class="lt-text" id="lt-text">Awaiting incoming WhatsApp message or console instruction.</div>
+                </div>
+              </div>
 
-        <div id="transcript" class="transcript" aria-live="polite">
-          <div class="empty" id="empty-state">
-            <div class="empty-core" aria-hidden="true">J1</div>
-            <strong>Ready for instructions</strong>
-            <span>Ask a question in Chat mode or give a multi-step goal in Auto Work List mode.</span>
-          </div>
-        </div>
-
-        <form id="chat-form" class="composer">
-          <div class="composer-bar">
-            <div class="composer-controls">
-              <label class="mode-toggle" title="Auto builds and executes a multi-step work list when tools are needed">
-                <span>Mode</span>
-                <select id="mode-select">
-                  <option value="auto" selected>Auto (Work List + Chat)</option>
-                  <option value="chat">Chat Only (Fastest)</option>
-                </select>
-              </label>
-              <label class="mode-toggle checkbox-pill" title="Speak assistant replies aloud using local Kokoro v1.0 TTS">
-                <input type="checkbox" id="tts-toggle">
-                <span>Voice Reply</span>
-              </label>
-              <label class="mode-toggle checkbox-pill" title="Execute all tools automatically (only file/folder deletion asks y/n)">
-                <input type="checkbox" id="auto-caution-toggle" checked>
-                <span>Auto Actions</span>
-              </label>
+              <div class="hud-card grow">
+                <div class="card-head">
+                  <h2>MODEL CASCADE</h2>
+                  <button id="refresh-models" class="hud-btn ghost xs" type="button">Sync</button>
+                </div>
+                <label class="field">
+                  <span>ACTIVE ROUTE</span>
+                  <select id="backend-select">
+                    <option value="">Auto Smart Cascade (Recommended)</option>
+                  </select>
+                </label>
+                <p class="hint" id="routing-hint">Routes fast chat, reasoning, coding, and tool plans across local SLMs.</p>
+                <ul id="backend-list" class="model-list compact">
+                  <li class="muted">Loading backends…</li>
+                </ul>
+              </div>
             </div>
-            <span class="composer-status muted" id="live-status-text">Idle</span>
-          </div>
 
-          <div class="composer-row">
-            <button id="mic-btn" class="icon-btn ghost" type="button" title="Voice input (Speech-to-Text)">Mic</button>
-            <textarea id="message" rows="2" required
-              placeholder="Ask JARVIS or give a goal… (Enter to send, Shift+Enter for new line)"></textarea>
-            <button id="cancel-live" class="danger-btn hidden" type="button">Stop</button>
-            <button id="send" type="submit">Send</button>
-          </div>
-        </form>
-      </section>
+            <!-- COL 2: COMMAND CENTER CHAT -->
+            <div class="hud-card chat-card">
+              <div class="card-head">
+                <div class="head-left">
+                  <h2>COMMAND CENTER</h2>
+                  <span class="muted mono" id="session-label"></span>
+                </div>
+                <div class="head-actions">
+                  <button id="clear-chat" class="hud-btn ghost xs" type="button">Clear</button>
+                  <button id="new-chat" class="hud-btn ghost xs" type="button">New Session</button>
+                </div>
+              </div>
 
-      <!-- RIGHT RAIL: TABBED TELEMETRY / ACTIVITY & WHATSAPP / PLUGINS & MCP -->
-      <aside class="panel rail-right" aria-labelledby="runtime-title">
-        <div class="panel-head">
-          <div class="tabs" role="tablist" aria-label="Inspector views">
-            <button type="button" class="tab active" data-tab="telemetry" role="tab" aria-selected="true" id="runtime-title">Runtime</button>
-            <button type="button" class="tab" data-tab="activity" role="tab" aria-selected="false">Work &amp; WA</button>
-            <button type="button" class="tab" data-tab="memory" role="tab" aria-selected="false">Memory</button>
-            <button type="button" class="tab" data-tab="plugins" role="tab" aria-selected="false">Plugins</button>
-          </div>
-          <button id="refresh-runtime" class="ghost" type="button">Refresh</button>
-        </div>
+              <div class="quick-bar">
+                <button type="button" class="quick-chip" data-prompt="check my OS info, CPU, RAM, and disks">OS &amp; Disks</button>
+                <button type="button" class="quick-chip" data-prompt="list running apps and top CPU processes">Processes</button>
+                <button type="button" class="quick-chip" data-prompt="list files on D:\ drive">Scan D:\</button>
+                <button type="button" class="quick-chip" data-prompt="take a screenshot and describe what is on screen">Screen Vision</button>
+                <button type="button" class="quick-chip" data-prompt="search the internet for latest Python release notes">Web Research</button>
+                <button type="button" class="quick-chip" data-prompt="check my WhatsApp status">WA Status</button>
+              </div>
 
-        <div class="tab-pane active" id="pane-telemetry">
-          <div class="telemetry-bars">
-            <div class="meter-card">
-              <div class="meter-head"><span>CPU Load</span><strong id="meter-cpu-val">…</strong></div>
-              <div class="meter-track"><div class="meter-fill" id="meter-cpu-bar"></div></div>
+              <div id="transcript" class="transcript" aria-live="polite">
+                <div class="empty" id="empty-state">
+                  <div class="empty-ring">J1</div>
+                  <strong>COMMAND BRIDGE ONLINE</strong>
+                  <span>Send any goal — JARVIS plans, selects the right local model, runs tools across your PC, and shows every thought &amp; step live.</span>
+                </div>
+              </div>
+
+              <form id="chat-form" class="composer">
+                <div class="composer-meta">
+                  <div class="composer-toggles">
+                    <label class="toggle-pill">
+                      <span>Mode</span>
+                      <select id="mode-select">
+                        <option value="auto" selected>Auto (Worklist + Chat)</option>
+                        <option value="chat">Chat Only (Fastest)</option>
+                      </select>
+                    </label>
+                    <label class="toggle-pill chk">
+                      <input type="checkbox" id="tts-toggle">
+                      <span>Voice Out</span>
+                    </label>
+                    <label class="toggle-pill chk">
+                      <input type="checkbox" id="auto-caution-toggle" checked>
+                      <span>Direct Exec</span>
+                    </label>
+                  </div>
+                  <span class="mono muted" id="live-status-text">Idle</span>
+                </div>
+                <div class="composer-row">
+                  <button id="mic-btn" class="hud-btn ghost" type="button" title="Voice input (STT)">MIC</button>
+                  <textarea id="message" rows="2" required
+                    placeholder="Issue a command or question… (Enter to send, Shift+Enter for newline)"></textarea>
+                  <button id="cancel-live" class="hud-btn danger hidden" type="button">STOP</button>
+                  <button id="send" class="hud-btn primary" type="submit">SEND</button>
+                </div>
+              </form>
             </div>
-            <div class="meter-card">
-              <div class="meter-head"><span>Memory</span><strong id="meter-ram-val">…</strong></div>
-              <div class="meter-track"><div class="meter-fill blue" id="meter-ram-bar"></div></div>
+
+            <!-- COL 3: REAL-TIME TELEMETRY EVENT STREAM -->
+            <div class="col-stack">
+              <div class="hud-card telemetry-mini-card">
+                <div class="card-head">
+                  <h2>HOST TELEMETRY</h2>
+                  <button id="refresh-runtime" class="hud-btn ghost xs" type="button">Sync</button>
+                </div>
+                <div class="mini-stats-grid">
+                  <div class="stat-tile"><small>CPU</small><strong id="tile-cpu">--</strong></div>
+                  <div class="stat-tile"><small>RAM</small><strong id="tile-ram">--</strong></div>
+                  <div class="stat-tile"><small>GPU</small><strong id="tile-gpu">--</strong></div>
+                  <div class="stat-tile"><small>ACCESS</small><strong id="tile-access">--</strong></div>
+                </div>
+              </div>
+
+              <div class="hud-card grow">
+                <div class="card-head">
+                  <h2>LIVE EVENT STREAM</h2>
+                  <div class="head-actions">
+                    <select id="event-filter" class="mini-select">
+                      <option value="">All</option>
+                      <option value="whatsapp.">WA</option>
+                      <option value="agent.">Agent</option>
+                      <option value="system.">Sys</option>
+                      <option value="watcher.">Watch</option>
+                      <option value="schedule.">Cron</option>
+                    </select>
+                    <button id="refresh-events" class="hud-btn ghost xs" type="button">Sync</button>
+                  </div>
+                </div>
+                <ul id="event-stream-list" class="event-stream">
+                  <li class="muted">Listening for live events…</li>
+                </ul>
+              </div>
             </div>
           </div>
+        </section>
 
-          <dl class="runtime">
-            <div><dt>Gateway</dt><dd id="rt-gateway">…</dd></div>
-            <div><dt>Compute</dt><dd id="rt-gpu">…</dd></div>
-            <div><dt>Kernel</dt><dd id="rt-kernel">…</dd></div>
-            <div><dt>Plugins</dt><dd id="rt-plugins">…</dd></div>
-            <div><dt>Memory</dt><dd id="rt-memory">…</dd></div>
-            <div><dt>OS</dt><dd id="rt-os">…</dd></div>
-            <div><dt>CPU</dt><dd id="rt-cpu">…</dd></div>
-            <div><dt>RAM</dt><dd id="rt-ram">…</dd></div>
-            <div><dt>Schedules</dt><dd id="rt-schedules">…</dd></div>
-            <div><dt>Arming</dt><dd id="rt-automation">…</dd></div>
-            <div><dt>Security</dt><dd id="rt-security">…</dd></div>
-          </dl>
-          <p class="hint">
-            Desktop automation and Burp remain approval-gated. Session 1 interactive mode enables Vulkan GPU offload.
-          </p>
-        </div>
-
-        <div class="tab-pane" id="pane-activity">
-          <div class="subbar">
-            <div class="filter-pills">
-              <button type="button" class="pill active" data-filter="all">All</button>
-              <button type="button" class="pill" data-filter="runs">Work Lists</button>
-              <button type="button" class="pill" data-filter="wa">WhatsApp</button>
+        <!-- ════════ VIEW 2: WHATSAPP & AI X-RAY TRACE ════════ -->
+        <section class="hud-view" id="view-whatsapp">
+          <div class="split-view wa-grid">
+            <div class="hud-card">
+              <div class="card-head">
+                <div class="head-left">
+                  <h2>WHATSAPP LIVE INBOX</h2>
+                  <span class="state-pill" id="wa-conn-pill">CHECKING…</span>
+                </div>
+                <div class="head-actions">
+                  <button id="refresh-wa" class="hud-btn ghost xs" type="button">Sync</button>
+                  <button id="clear-wa" class="hud-btn ghost xs" type="button">Clear History</button>
+                </div>
+              </div>
+              <div class="wa-meta-bar" id="wa-meta-bar">
+                <span>Bridge: <strong id="wa-bridge-url">--</strong></span>
+                <span>Allowlist: <strong id="wa-allow-count">--</strong></span>
+                <span>Mode: <strong id="wa-mode">--</strong></span>
+              </div>
+              <ul id="wa-chat-list" class="wa-list">
+                <li class="muted">Waiting for WhatsApp exchanges…</li>
+              </ul>
             </div>
-            <div style="display:flex;gap:6px;">
-              <button id="refresh-activity" class="ghost" type="button">Sync</button>
-              <button id="clear-activity" class="ghost" type="button" title="Clear old Work List &amp; WhatsApp history">Clear</button>
+
+            <div class="hud-card xray-card">
+              <div class="card-head">
+                <div class="head-left">
+                  <h2>AI X-RAY PIPELINE INSPECTOR</h2>
+                  <span class="mono muted" id="xray-run-id">Select a WhatsApp message</span>
+                </div>
+                <span class="state-pill" id="xray-status">—</span>
+              </div>
+              <div id="wa-xray-body" class="xray-body">
+                <div class="empty">
+                  <div class="empty-ring">◉</div>
+                  <strong>NO EXCHANGE SELECTED</strong>
+                  <span>Click any WhatsApp chat on the left to inspect: incoming message → model called → thinking / reasoning → every tool call &amp; JSON output → repairs → final reply.</span>
+                </div>
+              </div>
             </div>
           </div>
-          <ul id="activity-list" class="activity-list">
-            <li class="muted">No recent activity yet.</li>
-          </ul>
-        </div>
+        </section>
 
-        <div class="tab-pane" id="pane-plugins">
-          <div class="subbar">
-            <span class="hint" id="plugins-summary" style="margin:0;">Scanning plugins &amp; MCP…</span>
-            <button id="refresh-plugins" class="ghost" type="button">Sync</button>
+        <!-- ════════ VIEW 3: WORKLIST RUNS & MODEL FLEET ════════ -->
+        <section class="hud-view" id="view-worklists">
+          <div class="runs-top">
+            <div class="hud-card">
+              <div class="card-head">
+                <h2>LOCAL SLM FLEET &amp; ROUTING MATRIX</h2>
+                <button id="refresh-models-2" class="hud-btn ghost xs" type="button">Sync Fleet</button>
+              </div>
+              <div id="fleet-grid" class="fleet-grid">
+                <div class="muted">Loading local models…</div>
+              </div>
+            </div>
           </div>
-          <ul id="plugins-list" class="plugins-list">
-            <li class="muted">Loading capabilities…</li>
-          </ul>
-        </div>
+          <div class="split-view runs-split">
+            <div class="hud-card">
+              <div class="card-head">
+                <h2>WORKLIST RUN HISTORY</h2>
+                <div class="head-actions">
+                  <button id="refresh-runs" class="hud-btn ghost xs" type="button">Sync</button>
+                  <button id="clear-activity" class="hud-btn ghost xs" type="button">Clear</button>
+                </div>
+              </div>
+              <ul id="runs-list" class="wa-list">
+                <li class="muted">No worklist runs yet.</li>
+              </ul>
+            </div>
+            <div class="hud-card">
+              <div class="card-head">
+                <h2>RUN TRACE &amp; STEP INSPECTOR</h2>
+                <div class="head-actions" id="run-inspector-actions"></div>
+              </div>
+              <div id="run-xray-body" class="xray-body">
+                <div class="empty">
+                  <div class="empty-ring">◫</div>
+                  <strong>SELECT A RUN</strong>
+                  <span>Inspect exact planning model, thought trace, step arguments, outputs, repairs, and timings.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
 
-        <div class="tab-pane" id="pane-memory">
-          <div class="subbar">
-            <span class="hint" style="margin:0;">4-Layer Memory Editor</span>
-            <button id="refresh-memory-pane" class="ghost" type="button">Sync</button>
-          </div>
-          <form id="fact-form" class="fact-form">
-            <input id="fact-category" type="text" value="user" placeholder="category" required>
-            <input id="fact-key" type="text" placeholder="key (e.g. name)" required>
-            <input id="fact-value" type="text" placeholder="value" required>
-            <button type="submit">Save Fact</button>
-          </form>
-          <div id="memory-pane-body" class="memory-pane-body">
-            <div class="muted">Open tab or click Sync to load stored facts, playbooks, and Reflexion lessons.</div>
-          </div>
-        </div>
-      </aside>
-    </main>
+        <!-- ════════ VIEW 4: SYSTEM TELEMETRY, DISKS, PROCESSES & AUDIT ════════ -->
+        <section class="hud-view" id="view-system">
+          <div class="sys-grid">
+            <div class="hud-card">
+              <div class="card-head">
+                <h2>HARDWARE &amp; ACCESS STATUS</h2>
+                <button id="refresh-system" class="hud-btn ghost xs" type="button">Sync</button>
+              </div>
+              <div class="telemetry-bars">
+                <div class="meter-card">
+                  <div class="meter-head"><span>CPU LOAD</span><strong id="meter-cpu-val">--</strong></div>
+                  <div class="meter-track"><div class="meter-fill" id="meter-cpu-bar"></div></div>
+                </div>
+                <div class="meter-card">
+                  <div class="meter-head"><span>MEMORY</span><strong id="meter-ram-val">--</strong></div>
+                  <div class="meter-track"><div class="meter-fill blue" id="meter-ram-bar"></div></div>
+                </div>
+              </div>
+              <dl class="kv-grid">
+                <div><dt>Gateway</dt><dd id="rt-gateway">--</dd></div>
+                <div><dt>Compute</dt><dd id="rt-gpu">--</dd></div>
+                <div><dt>Kernel</dt><dd id="rt-kernel">--</dd></div>
+                <div><dt>Plugins</dt><dd id="rt-plugins">--</dd></div>
+                <div><dt>Memory</dt><dd id="rt-memory">--</dd></div>
+                <div><dt>OS</dt><dd id="rt-os">--</dd></div>
+                <div><dt>CPU</dt><dd id="rt-cpu">--</dd></div>
+                <div><dt>RAM</dt><dd id="rt-ram">--</dd></div>
+                <div><dt>PC Access</dt><dd id="rt-fullpc">--</dd></div>
+                <div><dt>Schedules</dt><dd id="rt-schedules">--</dd></div>
+                <div><dt>Automation</dt><dd id="rt-automation">--</dd></div>
+                <div><dt>Security</dt><dd id="rt-security">--</dd></div>
+              </dl>
+              <div class="subhead">DRIVES &amp; STORAGE</div>
+              <div id="disks-grid" class="disks-grid"><div class="muted">Loading disks…</div></div>
+            </div>
 
-    <footer>
-      <span>100% Local-First · Multi-SLM Orchestration · Zero Cloud Required</span>
-      <a href="/docs" target="_blank" rel="noreferrer">OpenAPI Docs</a>
+            <div class="col-stack">
+              <div class="hud-card grow">
+                <div class="card-head">
+                  <h2>RUNNING PROCESSES</h2>
+                  <input id="proc-filter" class="mini-input" type="search" placeholder="Filter name…">
+                </div>
+                <div class="table-wrap">
+                  <table class="hud-table">
+                    <thead><tr><th>PID</th><th>Name</th><th>CPU%</th><th>Mem</th></tr></thead>
+                    <tbody id="proc-tbody"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="hud-card grow">
+                <div class="card-head">
+                  <h2>EXECUTION &amp; SYSTEM AUDIT LOG</h2>
+                  <button id="refresh-audit" class="hud-btn ghost xs" type="button">Sync</button>
+                </div>
+                <ul id="audit-list" class="event-stream">
+                  <li class="muted">Loading audit trail…</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════ VIEW 5: MEMORY BRAIN (4-LAYER EDITOR + RECALL) ════════ -->
+        <section class="hud-view" id="view-memory">
+          <div class="split-view mem-grid">
+            <div class="hud-card">
+              <div class="card-head">
+                <h2>SEMANTIC RECALL SEARCH</h2>
+                <span class="state-pill" id="mem-tier-badge">5 TIERS</span>
+              </div>
+              <form id="memory-form" class="inline-form">
+                <input id="memory-query" type="search" placeholder="Search remembered facts, events &amp; episodes…">
+                <button type="submit" class="hud-btn primary xs">RECALL</button>
+              </form>
+              <ul id="memory-results" class="wa-list mem-results">
+                <li class="muted">Query long-term episodic, semantic &amp; vector memory.</li>
+              </ul>
+            </div>
+            <div class="hud-card">
+              <div class="card-head">
+                <h2>4-LAYER MEMORY EDITOR</h2>
+                <button id="refresh-memory-pane" class="hud-btn ghost xs" type="button">Sync</button>
+              </div>
+              <form id="fact-form" class="fact-grid">
+                <input id="fact-category" type="text" value="user" placeholder="category" required>
+                <input id="fact-key" type="text" placeholder="key (e.g. name)" required>
+                <input id="fact-value" type="text" placeholder="value" required>
+                <button type="submit" class="hud-btn primary xs">SAVE FACT</button>
+              </form>
+              <div id="memory-pane-body" class="memory-pane-body">
+                <div class="muted">Open tab or click Sync to view stored facts, procedures, and Reflexion lessons.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════ VIEW 6: PLUGINS, MCP, SCHEDULER & WATCHER ════════ -->
+        <section class="hud-view" id="view-plugins">
+          <div class="split-view plugins-grid">
+            <div class="hud-card">
+              <div class="card-head">
+                <div class="head-left">
+                  <h2>PLUGINS &amp; MCP HUB</h2>
+                  <span class="muted mono" id="plugins-summary">Scanning…</span>
+                </div>
+                <button id="refresh-plugins" class="hud-btn ghost xs" type="button">Sync</button>
+              </div>
+              <div id="plugins-list" class="plugin-matrix">
+                <div class="muted">Loading plugins &amp; MCP servers…</div>
+              </div>
+            </div>
+            <div class="col-stack">
+              <div class="hud-card grow">
+                <div class="card-head">
+                  <h2>SCHEDULER / PROACTIVE DAEMON</h2>
+                  <button id="refresh-schedules" class="hud-btn ghost xs" type="button">Sync</button>
+                </div>
+                <ul id="schedules-list" class="event-stream">
+                  <li class="muted">Loading scheduled jobs…</li>
+                </ul>
+              </div>
+              <div class="hud-card grow">
+                <div class="card-head">
+                  <h2>FILE WATCHER EVENTS</h2>
+                  <button id="refresh-watcher" class="hud-btn ghost xs" type="button">Sync</button>
+                </div>
+                <ul id="watcher-list" class="event-stream">
+                  <li class="muted">Loading watcher events…</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <footer class="hud-footer">
+      <span>100% LOCAL-FIRST · STARK TACTICAL INTERFACE · ZERO CLOUD REQUIRED</span>
+      <div class="footer-links">
+        <span id="footer-uptime" class="mono"></span>
+        <a href="/docs" target="_blank" rel="noreferrer">OpenAPI Docs</a>
+      </div>
     </footer>
   </div>
+
   <script src="/ui/app.js" defer></script>
 </body>
 </html>

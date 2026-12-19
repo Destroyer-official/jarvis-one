@@ -209,8 +209,19 @@ _PROACTIVE_EVENT_TOPICS = (
     "schedule.ran",
     "schedule.failed",
     "forge.created",
-    "agent.done",
+    "whatsapp.received",
+    "whatsapp.inbound",
+    "whatsapp.sent_file",
+    "agent.received",
+    "agent.thinking",
+    "agent.plan",
+    "agent.step_start",
+    "agent.step_repair",
+    "agent.replan",
+    "agent.step_done",
     "agent.awaiting_approval",
+    "agent.done",
+    "agent.kill_all",
 )
 
 

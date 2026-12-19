@@ -1,5 +1,5 @@
-const $ = (selector) => document.querySelector(selector);
-const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const SESSION_KEY = "jarvis.session_id";
 const TOKEN_KEY = "jarvis.gateway_token";
@@ -15,32 +15,112 @@ function ensureSessionId() {
 
 const state = {
   sessionId: ensureSessionId(),
+  activeView: "ops",
   backends: [],
-  routing: null,
   loadedBackends: [],
-  busy: false,
+  routing: null,
+  waTrace: [],
+  waLivePending: new Map(), // session_id -> live inbound object
+  selectedWaIndex: -1,
+  runs: [],
+  selectedRunId: null,
+  events: [],
+  processes: [],
+  pendingApproval: null, // { run_id, step, goal }
   activeRunId: null,
-  pendingApprovalRunId: null,
-  pendingBubble: null,
-  liveSteps: [],
-  activityFilter: "all",
-  lastActivity: { runs: [], whatsapp: [] },
+  busy: false,
   eventsWs: null,
+  wsRetryMs: 1200,
   mediaRecorder: null,
   recordingChunks: [],
-  alertDismissed: false,
 };
 
-function showAuthBanner() {
-  const banner = $("#auth-banner");
-  if (banner) banner.classList.remove("hidden");
-  const input = $("#token-input");
-  if (input) input.focus();
+// ── DOM & Format Helpers (XSS-safe) ───────────────────────────────────────────
+
+function node(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  return el;
 }
 
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 19).replace("T", " ");
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function fmtDateTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 19).replace("T", " ");
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function fmtBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let idx = 0;
+  let val = n;
+  while (val >= 1024 && idx < units.length - 1) { val /= 1024; idx += 1; }
+  return `${val.toFixed(idx >= 3 ? 1 : 0)} ${units[idx]}`;
+}
+
+function fmtMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return "";
+  return n >= 1000 ? `${(n / 1000).toFixed(2)}s` : `${Math.round(n)}ms`;
+}
+
+function fmtUptime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${h}h ${m}m ${s % 60}s`;
+}
+
+function prettyJson(val, maxLen = 2600) {
+  try {
+    const raw = JSON.stringify(val, null, 2);
+    return raw.length > maxLen ? raw.slice(0, maxLen) + "\n…(truncated)" : raw;
+  } catch {
+    return String(val ?? "");
+  }
+}
+
+function roleTag(name) {
+  const n = String(name || "").toLowerCase();
+  if (n.includes("fast")) return "TRIAGE 1B";
+  if (n.includes("lfm")) return "ROUTER 1.7B";
+  if (n.includes("think")) return "REASON 2B";
+  if (n.includes("coder")) return "CODER 2B";
+  if (n.includes("brain")) return "PLANNER 4B";
+  if (n.includes("local")) return "CHAT 4B";
+  if (n.includes("vlm")) return "VISION 2B";
+  if (n.includes("det")) return "FAST-PATH";
+  return "";
+}
+
+// ── Auth & API Helper ─────────────────────────────────────────────────────────
+
+function showAuthBanner() {
+  $("#auth-banner")?.classList.remove("hidden");
+  $("#token-input")?.focus();
+}
 function hideAuthBanner() {
-  const banner = $("#auth-banner");
-  if (banner) banner.classList.add("hidden");
+  $("#auth-banner")?.classList.add("hidden");
+}
+
+function showAlert(msg) {
+  const box = $("#runtime-alert");
+  const txt = $("#runtime-alert-text");
+  if (!box || !txt) return;
+  txt.textContent = String(msg || "");
+  box.classList.remove("hidden");
 }
 
 async function api(path, options = {}) {
@@ -48,49 +128,40 @@ async function api(path, options = {}) {
   const headers = { "Content-Type": "application/json", ...(extraHeaders || {}) };
   const tok = localStorage.getItem(TOKEN_KEY);
   if (tok && !headers.Authorization) headers.Authorization = `Bearer ${tok}`;
-  const response = await fetch(path, { headers, ...rest });
-
-  if (response.status === 401) {
-    showAuthBanner();
-  }
-
-  let payload = null;
-  const type = response.headers.get("content-type") || "";
-  if (type.includes("application/json")) {
-    payload = await response.json();
-  } else {
-    payload = await response.text();
-  }
-  if (!response.ok) {
+  const res = await fetch(path, { headers, ...rest });
+  if (res.status === 401) showAuthBanner();
+  const ctype = res.headers.get("content-type") || "";
+  const payload = ctype.includes("application/json") ? await res.json() : await res.text();
+  if (!res.ok) {
     const detail = payload && typeof payload === "object" ? payload.detail : payload;
-    throw new Error(detail || `HTTP ${response.status}`);
+    throw new Error(detail || `HTTP ${res.status}`);
   }
   hideAuthBanner();
   return payload;
 }
 
-function node(tag, className, text) {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text !== undefined) element.textContent = text;
-  return element;
-}
+// ── Arc Reactor & Live Pipeline State ─────────────────────────────────────────
 
-function fmtTime(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 19).replace("T", " ");
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-function setHeaderChips(chips) {
-  const container = $("#health-chips");
-  if (!container) return;
-  container.replaceChildren();
-  for (const item of chips) {
-    container.append(node("span", `chip ${item.tone || ""}`.trim(), item.text));
+function setCoreState(mode, pillText, subText, channelText, modelText, thoughtText, stages = {}) {
+  const hdr = $("#arc-header");
+  const core = $("#arc-core");
+  const pill = $("#core-state-pill");
+  const sub = $("#arc-sub");
+  if (hdr) hdr.dataset.mode = mode;
+  if (core) core.dataset.mode = mode;
+  if (pill) {
+    pill.textContent = pillText;
+    pill.className = "state-pill" + (mode === "wa" ? " ok" : mode === "thinking" || mode === "awaiting" ? " warn" : mode === "error" ? " bad" : "");
   }
+  if (sub) sub.textContent = subText;
+  if (channelText !== undefined && $("#lt-channel")) $("#lt-channel").textContent = channelText;
+  if (modelText !== undefined && $("#lt-model")) $("#lt-model").textContent = modelText;
+  if (thoughtText !== undefined && $("#lt-text")) $("#lt-text").textContent = thoughtText;
+
+  $$("#live-pipeline .pipe-node").forEach((el) => {
+    const st = el.dataset.stage;
+    el.className = "pipe-node" + (stages[st] ? ` ${stages[st]}` : "");
+  });
 }
 
 function setLiveStatus(text) {
@@ -98,29 +169,76 @@ function setLiveStatus(text) {
   if (el) el.textContent = text;
 }
 
-function roleTagForBackend(name) {
-  const n = String(name || "").toLowerCase();
-  if (n.includes("fast")) return "fast 1b";
-  if (n.includes("lfm")) return "talk 1.7b";
-  if (n.includes("think")) return "reason 2b";
-  if (n.includes("brain")) return "plan 4b";
-  if (n.includes("coder")) return "code 2b";
-  if (n.includes("local")) return "chat 4b";
-  if (n.includes("ollama")) return "ollama";
-  return "";
+function showApprovalBanner(runId, step, goal) {
+  state.pendingApproval = { run_id: runId, step, goal };
+  const banner = $("#approval-banner");
+  const text = $("#approval-text");
+  if (!banner || !text) return;
+  const target = step?.arguments?.path || step?.arguments?.command || step?.arguments?.argv || step?.tool || "target";
+  text.textContent = `Delete via ${step?.tool || "tool"}: ${typeof target === "string" ? target : JSON.stringify(target)} (Run ${runId})`;
+  banner.classList.remove("hidden");
+  setCoreState("awaiting", "DELETE [y/N]", "CONFIRM?", "CHANNEL: GATE", "SAFETY: y/N", `Waiting for confirmation before deleting: ${target}`, { in: "done", route: "done", think: "done", exec: "warn" });
 }
 
-// ── Markdown / Rich Safe Text Renderer ────────────────────────────────────────
+function hideApprovalBanner() {
+  state.pendingApproval = null;
+  $("#approval-banner")?.classList.add("hidden");
+}
 
-function appendInlineFormatted(parent, text) {
+async function resolveApproval(approved) {
+  const pending = state.pendingApproval;
+  if (!pending) return;
+  try {
+    await api("/api/agent/approve", {
+      method: "POST",
+      body: JSON.stringify({ run_id: pending.run_id, approved: Boolean(approved) }),
+    });
+    hideApprovalBanner();
+    setCoreState(approved ? "executing" : "idle", approved ? "APPROVED" : "CANCELLED", approved ? "TRASHING" : "STANDBY");
+    loadRuns();
+    loadWhatsAppTrace();
+  } catch (err) {
+    showAlert(`Approval failed: ${err.message}`);
+  }
+}
+
+// ── Navigation Views ──────────────────────────────────────────────────────────
+
+function switchView(name) {
+  state.activeView = name;
+  $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+  $$(".hud-view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
+  if (name === "whatsapp") {
+    $("#badge-wa")?.classList.add("hidden");
+    $("#badge-wa").textContent = "0";
+    loadWhatsAppStatus();
+    loadWhatsAppTrace();
+  } else if (name === "worklists") {
+    loadModels();
+    loadRuns();
+  } else if (name === "system") {
+    loadSystemTelemetry();
+    loadProcesses();
+    loadAudit();
+  } else if (name === "memory") {
+    loadMemoryPane();
+  } else if (name === "plugins") {
+    loadPlugins();
+    loadSchedules();
+    loadWatcher();
+  }
+}
+
+// ── Safe Markdown Renderer ────────────────────────────────────────────────────
+
+function appendInline(parent, text) {
   const parts = String(text || "").split(/(`[^`]+`|\*\*[^*]+\*\*|https?:\/\/[^\s)]+)/g);
   for (const part of parts) {
     if (!part) continue;
     if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
       parent.append(node("code", "", part.slice(1, -1)));
     } else if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
-      const strong = node("strong", "", part.slice(2, -2));
-      parent.append(strong);
+      parent.append(node("strong", "", part.slice(2, -2)));
     } else if (/^https?:\/\//.test(part)) {
       const a = node("a", "", part);
       a.href = part;
@@ -136,1115 +254,1150 @@ function appendInlineFormatted(parent, text) {
 function buildRichContent(text) {
   const container = node("div", "content");
   const raw = String(text || "");
-  const fenceRegex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
-  let lastIndex = 0;
-  let match;
-
-  const pushPlainBlock = (chunk) => {
-    const lines = chunk.split(/\r?\n/);
-    let listEl = null;
-    for (const line of lines) {
+  const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+  let last = 0;
+  let m;
+  const pushPlain = (chunk) => {
+    let ul = null;
+    for (const line of chunk.split(/\r?\n/)) {
       const bullet = line.match(/^\s*[-*]\s+(.+)$/);
       if (bullet) {
-        if (!listEl) listEl = node("ul");
+        if (!ul) ul = node("ul");
         const li = node("li");
-        appendInlineFormatted(li, bullet[1]);
-        listEl.append(li);
+        appendInline(li, bullet[1]);
+        ul.append(li);
       } else {
-        if (listEl) {
-          container.append(listEl);
-          listEl = null;
-        }
+        if (ul) { container.append(ul); ul = null; }
         if (line.trim()) {
           const p = node("p");
-          appendInlineFormatted(p, line);
+          appendInline(p, line);
           container.append(p);
         }
       }
     }
-    if (listEl) container.append(listEl);
+    if (ul) container.append(ul);
   };
-
-  while ((match = fenceRegex.exec(raw)) !== null) {
-    if (match.index > lastIndex) {
-      pushPlainBlock(raw.slice(lastIndex, match.index));
-    }
-    const lang = match[1] || "text";
-    const code = match[2].replace(/\n$/, "");
+  while ((m = fenceRe.exec(raw)) !== null) {
+    if (m.index > last) pushPlain(raw.slice(last, m.index));
     const card = node("div", "code-card");
     const head = node("div", "code-head");
-    head.append(node("span", "", lang));
-    const copyBtn = node("button", "ghost", "Copy");
-    copyBtn.type = "button";
-    copyBtn.addEventListener("click", () => {
+    head.append(node("span", "", m[1] || "text"));
+    const btn = node("button", "hud-btn ghost xs", "Copy");
+    btn.type = "button";
+    const code = m[2].replace(/\n$/, "");
+    btn.addEventListener("click", () => {
       navigator.clipboard?.writeText(code).catch(() => {});
-      copyBtn.textContent = "Copied";
-      setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+      btn.textContent = "Copied";
+      setTimeout(() => { btn.textContent = "Copy"; }, 1100);
     });
-    head.append(copyBtn);
+    head.append(btn);
     card.append(head);
     const pre = node("pre");
     pre.textContent = code;
     card.append(pre);
     container.append(card);
-    lastIndex = fenceRegex.lastIndex;
+    last = fenceRe.lastIndex;
   }
-  if (lastIndex < raw.length) {
-    pushPlainBlock(raw.slice(lastIndex));
-  }
-  if (!container.childNodes.length) {
-    container.append(node("p", "", raw || "(empty response)"));
-  }
+  if (last < raw.length) pushPlain(raw.slice(last));
+  if (!container.childNodes.length) container.append(node("p", "", raw || "(empty response)"));
   return container;
 }
 
-// ── Models ────────────────────────────────────────────────────────────────────
-
-function renderBackends() {
-  const list = $("#backend-list");
-  const select = $("#backend-select");
-  list.replaceChildren();
-
-  const previous = select.value || "";
-  select.replaceChildren(new Option("Auto Smart Cascade (Recommended)", ""));
-
-  if (!state.backends.length) {
-    list.append(node("li", "muted", "No backends configured."));
-    return;
-  }
-
-  const sortedBackends = [...state.backends].sort((a, b) => {
-    const aLoaded = (a.loaded || state.loadedBackends.includes(a.name)) ? 2 : (a.available ? 1 : 0);
-    const bLoaded = (b.loaded || state.loadedBackends.includes(b.name)) ? 2 : (b.available ? 1 : 0);
-    if (aLoaded !== bLoaded) return bLoaded - aLoaded;
-    return String(a.name || "").localeCompare(String(b.name || ""));
-  });
-
-  for (const backend of sortedBackends) {
-    const option = new Option(
-      `${backend.name}${backend.available ? "" : " — offline"}`,
-      backend.name,
-    );
-    select.append(option);
-
-    const item = node("li", `backend${previous === backend.name ? " pinned" : ""}`);
-    item.title = "Click to pin/unpin this backend";
-    item.addEventListener("click", () => {
-      select.value = select.value === backend.name ? "" : backend.name;
-      renderBackends();
-      renderRouting();
-    });
-
-    const top = node("div", "backend-top");
-    const name = node("span", "backend-name");
-    name.append(node("span", `dot ${backend.available ? "up" : ""}`.trim()));
-    name.append(node("span", "", backend.name));
-    top.append(name);
-
-    const tags = node("div", "backend-tags");
-    const roleTag = roleTagForBackend(backend.name);
-    if (roleTag) tags.append(node("span", "badge role", roleTag));
-    const isLoaded = backend.loaded || state.loadedBackends.includes(backend.name);
-    if (isLoaded) tags.append(node("span", "badge hot", "resident"));
-    else tags.append(node("span", "badge", backend.available ? "ready" : "offline"));
-    top.append(tags);
-    item.append(top);
-
-    const bits = [];
-    if (backend.kind) bits.push(backend.kind);
-    if (!backend.available && backend.reason) {
-      bits.push(String(backend.reason).split("(")[0].replace(/[A-Z]:\\[^\s]+/gi, "local path").trim());
-    } else if (backend.model) {
-      bits.push(backend.model);
-    }
-    if (bits.length) item.append(node("div", "backend-meta", bits.join(" · ")));
-    list.append(item);
-  }
-
-  const selected = select.value || previous || "";
-  select.value = [...select.options].some((option) => option.value === selected) ? selected : "";
-}
-
-function renderRouting() {
-  const routing = state.routing;
-  const hint = $("#routing-hint");
-  const selected = $("#backend-select").value;
-
-  if (selected) {
-    const backend = state.backends.find((entry) => entry.name === selected);
-    if (backend) {
-      hint.textContent = backend.available
-        ? `Pinned to ${backend.name}${backend.model ? ` (${backend.model})` : ""}.`
-        : `Pinned to ${backend.name}, currently offline: ${backend.reason || "unavailable"}.`;
-      return;
-    }
-  }
-
-  if (!routing) {
-    hint.textContent = "Routing information unavailable.";
-    return;
-  }
-  const ready = Array.isArray(routing.available)
-    ? routing.available.length
-    : state.backends.filter((b) => b.available).length;
-  hint.textContent = `${ready}/${state.backends.length} ready · smart cascade active`;
-}
+// ── Models & Fleet ────────────────────────────────────────────────────────────
 
 async function loadModels() {
   try {
-    const result = await api("/api/models/backends");
-    state.backends = result.backends || [];
-    state.routing = {
-      ...(result.routing || {}),
-      default: result.default,
-      available: result.available,
-    };
-    renderBackends();
-    renderRouting();
-  } catch (error) {
-    $("#backend-list").replaceChildren(
-      node("li", "muted", `Could not load backends: ${error.message}`),
-    );
-    $("#routing-hint").textContent = "Model router unavailable.";
+    const [bData, sData] = await Promise.all([
+      api("/api/models/backends"),
+      api("/api/models/status").catch(() => ({})),
+    ]);
+    state.backends = Array.isArray(bData?.backends) ? bData.backends : [];
+    state.routing = bData?.routing || null;
+    state.loadedBackends = Array.isArray(sData?.loaded_backends) ? sData.loaded_backends : [];
+    renderModels();
+  } catch (err) {
+    const list = $("#backend-list");
+    if (list) list.replaceChildren(node("li", "muted", `Model load error: ${err.message}`));
   }
 }
 
-// ── Memory Explorer ───────────────────────────────────────────────────────────
+function renderModels() {
+  const list = $("#backend-list");
+  const select = $("#backend-select");
+  const fleet = $("#fleet-grid");
+  const prev = select ? select.value : "";
+  if (select) select.replaceChildren(new Option("Auto Smart Cascade (Recommended)", ""));
+  if (list) list.replaceChildren();
+  if (fleet) fleet.replaceChildren();
 
-async function searchMemory(event) {
-  if (event) event.preventDefault();
-  const q = ($("#memory-query")?.value || "").trim();
-  const box = $("#memory-results");
-  if (!box) return;
-  if (!q) {
-    box.replaceChildren(node("li", "muted", "Enter a keyword to search JARVIS memory."));
+  const sorted = [...state.backends].sort((a, b) => {
+    const score = (x) => ((x.loaded || state.loadedBackends.includes(x.name)) ? 2 : (x.available ? 1 : 0));
+    return score(b) - score(a) || String(a.name).localeCompare(String(b.name));
+  });
+
+  for (const b of sorted) {
+    if (select) select.append(new Option(`${b.name}${b.available ? "" : " (offline)"}`, b.name));
+    const isHot = Boolean(b.loaded || state.loadedBackends.includes(b.name));
+    const role = roleTag(b.name);
+
+    if (list) {
+      const li = node("li", `model-item${prev === b.name ? " pinned" : ""}`);
+      li.addEventListener("click", () => {
+        if (!select) return;
+        select.value = select.value === b.name ? "" : b.name;
+        renderModels();
+      });
+      const top = node("div", "model-top");
+      const nameWrap = node("span");
+      nameWrap.append(node("span", `dot ${b.available ? "up" : ""}`.trim()));
+      nameWrap.append(node("span", "", b.name));
+      top.append(nameWrap);
+      const badge = node("span", `badge ${isHot ? "hot" : b.available ? "ok" : "bad"}`, isHot ? "HOT" : b.available ? "READY" : "OFF");
+      top.append(badge);
+      li.append(top);
+      if (role || b.model) {
+        li.append(node("div", "muted mono", `${role ? role + " · " : ""}${b.model || ""}`));
+      }
+      list.append(li);
+    }
+
+    if (fleet) {
+      const card = node("div", `fleet-card${isHot ? " hot" : ""}`);
+      const top = node("div", "model-top");
+      top.append(node("strong", "", b.name));
+      top.append(node("span", `badge ${isHot ? "hot" : b.available ? "ok" : "bad"}`, isHot ? "RESIDENT" : b.available ? "READY" : "OFFLINE"));
+      card.append(top);
+      if (role) card.append(node("div", "meta", `Role: ${role}`));
+      if (b.model) card.append(node("div", "meta", `Model: ${b.model}`));
+      if (b.reason || b.degraded_reason) card.append(node("div", "meta", `Note: ${b.reason || b.degraded_reason}`));
+      fleet.append(card);
+    }
+  }
+  if (select && prev) select.value = prev;
+  if (!sorted.length && list) list.append(node("li", "muted", "No backends reported."));
+}
+
+// ── Shared Step / X-Ray Run Renderer ──────────────────────────────────────────
+
+function buildStepRow(step) {
+  const row = node("div", `step-row ${step.status || "pending"}`);
+  const head = node("div", "step-row-head");
+  const icon = step.status === "done" ? "✓" : step.status === "failed" ? "✗" : step.status === "running" ? "⟳" : step.status === "awaiting_approval" ? "⚠" : "•";
+  head.append(node("strong", "", `${icon} #${step.id} ${step.tool} — ${step.title || ""}`));
+  const tags = node("span", "msg-tags");
+  if (step.safety) tags.append(node("span", `badge ${step.safety === "dangerous" ? "bad" : step.safety === "caution" ? "warn" : "ok"}`, step.safety));
+  if (step.duration_ms) tags.append(node("span", "badge", fmtMs(step.duration_ms)));
+  tags.append(node("span", `badge ${step.status === "done" ? "ok" : step.status === "failed" ? "bad" : step.status === "running" ? "hot" : ""}`, step.status));
+  head.append(tags);
+  row.append(head);
+
+  const det = node("details");
+  det.append(node("summary", "", step.error ? "View error, args & output" : "Inspect arguments & output"));
+  const body = { arguments: step.arguments || {} };
+  if (step.error) body.error = step.error;
+  if (step.result !== undefined && step.result !== null) body.result = step.result;
+  det.append(node("pre", "", prettyJson(body)));
+  row.append(det);
+  return row;
+}
+
+function renderXrayRun(container, run, opts = {}) {
+  container.replaceChildren();
+  const inbound = opts.inbound || null;
+
+  // Stage 1: Incoming Message / Goal
+  const s1 = node("div", `xray-stage ${inbound ? "wa" : ""}`);
+  const s1h = node("div", "xray-stage-head");
+  s1h.append(node("span", "", inbound ? "1. WHATSAPP MESSAGE RECEIVED" : "1. INSTRUCTION RECEIVED"));
+  s1h.append(node("span", "", fmtDateTime((inbound && inbound.sent_at) || (run && run.sent_at) || "")));
+  s1.append(s1h);
+  const s1Meta = [];
+  if (inbound?.sender_last4) s1Meta.push(`Sender: •••${inbound.sender_last4}`);
+  if (inbound?.session_id) s1Meta.push(`Session: ${inbound.session_id}`);
+  if (inbound?.decision) s1Meta.push(`Decision: ${inbound.decision}`);
+  if (s1Meta.length) s1.append(node("div", "muted mono", s1Meta.join(" · ")));
+  s1.append(node("pre", "", (inbound && inbound.message) || (run && run.goal) || "(empty)"));
+  container.append(s1);
+
+  if (!run) {
+    if (inbound) {
+      const sReply = node("div", "xray-stage wa");
+      const sh = node("div", "xray-stage-head");
+      sh.append(node("span", "", inbound.livePending ? "2. AI PROCESSING LIVE…" : "2. DIRECT REPLY SENT"));
+      sh.append(node("span", "", inbound.duration_ms ? fmtMs(inbound.duration_ms) : ""));
+      sReply.append(sh);
+      sReply.append(node("pre", "", inbound.reply || (inbound.livePending ? "Waiting for model router & orchestrator trace…" : "(no linked worklist run recorded)")));
+      container.append(sReply);
+    }
     return;
   }
-  box.replaceChildren(node("li", "muted", "Searching semantic & episodic tiers…"));
-  try {
-    const res = await api("/api/memory/recall", {
-      method: "POST",
-      body: JSON.stringify({ session_id: state.sessionId, query: q, top_k: 6 }),
+
+  // Stage 2: Model Router
+  const s2 = node("div", "xray-stage");
+  const s2h = node("div", "xray-stage-head");
+  s2h.append(node("span", "", "2. AI MODEL CALLED & INTENT"));
+  s2h.append(node("span", "", `intent: ${run.intent || "—"}`));
+  s2.append(s2h);
+  const modelLine = [
+    `Backend: ${run.backend || "auto"}`,
+    run.model ? `Model: ${run.model}` : null,
+    roleTag(run.backend) ? `Role: ${roleTag(run.backend)}` : null,
+    run.agents_used?.length ? `Agents: ${run.agents_used.join(", ")}` : null,
+  ].filter(Boolean).join("  |  ");
+  s2.append(node("pre", "", modelLine));
+  if (run.goal_summary) s2.append(node("div", "muted mono", `Plan Summary: ${run.goal_summary}`));
+  container.append(s2);
+
+  // Stage 3: Thinking / Reasoning
+  const s3 = node("div", "xray-stage think");
+  const s3h = node("div", "xray-stage-head");
+  s3h.append(node("span", "", "3. AI THINKING / REASONING TRACE"));
+  s3h.append(node("span", "", run.thinking ? `${run.thinking.length} chars` : "none emitted"));
+  s3.append(s3h);
+  s3.append(node("pre", "", run.thinking || "No explicit <think> block emitted (direct structured JSON plan)."));
+  container.append(s3);
+
+  // Stage 4: Worklist Tool Steps
+  const s4 = node("div", "xray-stage");
+  const s4h = node("div", "xray-stage-head");
+  s4h.append(node("span", "", `4. TOOLS & EXECUTION STEPS (${(run.steps || []).length})`));
+  s4h.append(node("span", "", run.status || ""));
+  s4.append(s4h);
+  if (run.steps && run.steps.length) {
+    const wrap = node("div", "worklist-box");
+    run.steps.forEach((st) => wrap.append(buildStepRow(st)));
+    s4.append(wrap);
+  } else {
+    s4.append(node("pre", "", "No tool steps invoked (direct conversational answer)."));
+  }
+  container.append(s4);
+
+  // Stage 5: Chronological Trace (Repairs, Replans, Timings)
+  if (run.trace && run.trace.length) {
+    const s5 = node("div", "xray-stage");
+    const s5h = node("div", "xray-stage-head");
+    s5h.append(node("span", "", `5. LIVE CHRONOLOGICAL TRACE (${run.trace.length} events)`));
+    s5.append(s5h);
+    const lines = run.trace.map((ev) => {
+      const parts = [fmtTime(ev.ts), `[${String(ev.stage || "").toUpperCase()}]`];
+      if (ev.tool) parts.push(ev.tool);
+      if (ev.from_tool && ev.to_tool) parts.push(`${ev.from_tool} -> ${ev.to_tool}`);
+      if (ev.backend) parts.push(`via ${ev.backend}`);
+      if (ev.plan_ms) parts.push(`(${fmtMs(ev.plan_ms)})`);
+      if (ev.duration_ms) parts.push(`(${fmtMs(ev.duration_ms)})`);
+      if (ev.error) parts.push(`ERR: ${ev.error}`);
+      if (ev.reason) parts.push(`REASON: ${ev.reason}`);
+      if (ev.added_steps) parts.push(`+${ev.added_steps} steps`);
+      return parts.join(" ");
     });
-    const items = Array.isArray(res.results) ? res.results : [];
-    box.replaceChildren();
-    if (!items.length) {
-      box.append(node("li", "muted", "No matching memories found."));
-      return;
-    }
-    for (const item of items) {
-      const li = node("li", "memory-item");
-      const scoreTxt = typeof item.score === "number" ? ` · score ${item.score.toFixed(2)}` : "";
-      li.append(node("div", "mem-meta", `${item.tier || "memory"}${scoreTxt}`));
-      li.append(node("div", "mem-text", item.summary || item.content || JSON.stringify(item)));
-      box.append(li);
-    }
-  } catch (err) {
-    box.replaceChildren(node("li", "muted", `Memory recall error: ${err.message}`));
+    s5.append(node("pre", "", lines.join("\n")));
+    container.append(s5);
   }
+
+  // Stage 6: Final Reply
+  const s6 = node("div", `xray-stage ${run.status === "failed" ? "err" : "wa"}`);
+  const s6h = node("div", "xray-stage-head");
+  s6h.append(node("span", "", "6. FINAL REPLY & TIMING"));
+  const totalMs = (inbound && inbound.duration_ms) || (run.sent_at && run.replied_at ? new Date(run.replied_at) - new Date(run.sent_at) : null);
+  s6h.append(node("span", "", totalMs && totalMs >= 0 ? `E2E: ${fmtMs(totalMs)}` : fmtTime(run.replied_at)));
+  s6.append(s6h);
+  s6.append(node("pre", "", (inbound && inbound.reply) || run.final_answer || run.degraded_reason || "(empty)"));
+  container.append(s6);
 }
 
-// ── Runtime, Telemetry & Plugins ──────────────────────────────────────────────
+// ── Chat Center ───────────────────────────────────────────────────────────────
 
-function setRuntime(id, text, tone) {
-  const element = document.getElementById(id);
-  if (!element) return;
-  element.textContent = text;
-  element.className = tone || "";
-}
-
-function setMeter(valId, barId, pct, labelText) {
-  const v = document.getElementById(valId);
-  const b = document.getElementById(barId);
-  if (v) v.textContent = labelText;
-  if (b) {
-    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
-    b.style.width = `${clamped}%`;
-  }
-}
-
-function updateAlertBanner(health) {
-  const alertEl = $("#runtime-alert");
-  const alertText = $("#runtime-alert-text");
-  if (!alertEl || !alertText || state.alertDismissed || !health) return;
-  const warnings = [];
-  if (health.windows_session === 0) {
-    warnings.push("Gateway is running in Windows Session 0 (service mode), which disables GPU Vulkan offload & desktop app control. Run Stop-Service JARVISOneGateway (Admin) then scripts/dev/start-jarvis.ps1.");
-  } else if (health.gpu_offload_supported === false) {
-    warnings.push("GPU offload inactive — running on CPU fallback.");
-  }
-  if (warnings.length) {
-    alertText.textContent = warnings.join(" ");
-    alertEl.classList.remove("hidden");
-  } else {
-    alertEl.classList.add("hidden");
-  }
-}
-
-async function loadRuntime() {
-  const results = await Promise.allSettled([
-    api("/api/health"),
-    api("/api/status"),
-    api("/api/plugins"),
-    api("/api/automation/status"),
-    api("/api/security/status", { method: "POST", body: "{}" }),
-    api("/api/system/info"),
-    api("/api/schedules"),
-    api("/api/mcp/servers"),
-  ]);
-
-  const health = results[0].status === "fulfilled" ? results[0].value : null;
-  const status = results[1].status === "fulfilled" ? results[1].value : null;
-  const plugins = results[2].status === "fulfilled" ? results[2].value : [];
-  const automation = results[3].status === "fulfilled" ? results[3].value : null;
-  const security = results[4].status === "fulfilled" ? results[4].value : null;
-  const sysInfo = results[5].status === "fulfilled" ? results[5].value : null;
-  const schedules = results[6].status === "fulfilled" ? results[6].value : null;
-  const mcpData = results[7].status === "fulfilled" ? results[7].value : null;
-
-  if (health) {
-    state.loadedBackends = Array.isArray(health.loaded_backends) ? health.loaded_backends : [];
-    const memory = health.memory || {};
-    const tiers = ["working", "episodic_sqlite", "semantic_sqlite", "archival_vector", "graph"];
-    const up = tiers.filter((tier) => memory[tier] === true || memory[tier] === "ok").length;
-
-    const gpuText = health.gpu_offload_supported
-      ? (health.windows_session === 0 ? "Session 0 (GPU blocked)" : "Vulkan GPU ready")
-      : "CPU mode";
-    const gpuTone = health.gpu_offload_supported && health.windows_session !== 0 ? "ok" : "warn";
-
-    setHeaderChips([
-      { text: `gateway ok · ${health.modules} modules`, tone: "ok" },
-      { text: gpuText, tone: gpuTone },
-      { text: `memory ${up}/${tiers.length}`, tone: up === tiers.length ? "ok" : "warn" },
-      { text: `${health.proactive_plugins || 0} proactive`, tone: "ok" },
-    ]);
-
-    setRuntime("rt-gateway", "online", "ok");
-    setRuntime("rt-gpu", gpuText, gpuTone);
-    setRuntime("rt-kernel", `${health.modules} modules`, "ok");
-    setRuntime("rt-memory", `${up}/${tiers.length} tiers${memory.rerank?.available ? " · rerank" : ""}`, up === tiers.length ? "ok" : "warn");
-    const badge = $("#mem-tier-badge");
-    if (badge) badge.textContent = `${up}/${tiers.length} tiers`;
-    updateAlertBanner(health);
-    if (state.backends.length) renderBackends();
-  } else {
-    setHeaderChips([{ text: "gateway unreachable", tone: "bad" }]);
-    setRuntime("rt-gateway", "unreachable", "bad");
-    setRuntime("rt-gpu", "unknown", "warn");
-    setRuntime("rt-kernel", "unknown", "warn");
-    setRuntime("rt-memory", "unknown", "warn");
-  }
-
-  if (status) {
-    const loaded = status.modules ? status.modules.loaded : 0;
-    const total = status.modules ? status.modules.total : 0;
-    setRuntime("rt-kernel", `${loaded}/${total} modules`, loaded === total ? "ok" : "warn");
-  }
-
-  const pluginEntries = Array.isArray(plugins)
-    ? plugins.filter((entry) => entry.kind === "plugin")
-    : [];
-  if (pluginEntries.length) {
-    const ok = pluginEntries.filter((entry) => entry.ok).length;
-    setRuntime("rt-plugins", `${ok}/${pluginEntries.length} plugins`, ok === pluginEntries.length ? "ok" : "warn");
-    renderPluginsList(pluginEntries, mcpData);
-  } else {
-    setRuntime("rt-plugins", "none discovered", "warn");
-  }
-
-  if (automation && typeof automation === "object") {
-    const armed = automation.armed ? "armed" : "disarmed";
-    const enabled = automation.enabled ? "enabled" : "disabled";
-    setRuntime("rt-automation", `${enabled} · ${armed}${automation.safe_mode ? " · safe" : ""}`, automation.armed ? "warn" : "");
-  } else {
-    setRuntime("rt-automation", "unavailable", "warn");
-  }
-
-  if (security && typeof security === "object") {
-    const connected = security.connected ? "connected" : "offline";
-    setRuntime("rt-security", `${security.enabled ? "enabled" : "disabled"} · ${connected}`, security.connected ? "ok" : "");
-  } else {
-    setRuntime("rt-security", "unavailable", "warn");
-  }
-
-  if (sysInfo && typeof sysInfo === "object") {
-    setRuntime("rt-os", `${sysInfo.os || "?"} ${sysInfo.os_release || ""}`.trim(), "");
-    const cpu = sysInfo.cpu || {};
-    const cpuPct = cpu.percent;
-    setRuntime(
-      "rt-cpu",
-      cpuPct === undefined || cpuPct === null ? `${cpu.logical || "?"} cores` : `${cpuPct}% · ${cpu.logical || "?"} cores`,
-      cpuPct > 90 ? "warn" : "",
-    );
-    setMeter("meter-cpu-val", "meter-cpu-bar", cpuPct || 0, cpuPct == null ? "n/a" : `${cpuPct}%`);
-
-    const mem = sysInfo.memory || {};
-    const memPct = mem.percent;
-    setRuntime("rt-ram", memPct === undefined || memPct === null ? "unknown" : `${memPct}% used`, memPct > 90 ? "warn" : "");
-    setMeter("meter-ram-val", "meter-ram-bar", memPct || 0, memPct == null ? "n/a" : `${memPct}%`);
-  }
-
-  if (schedules && typeof schedules === "object") {
-    const count = schedules.count || 0;
-    setRuntime(
-      "rt-schedules",
-      `${schedules.enabled ? "enabled" : "disabled"} · ${count} job${count === 1 ? "" : "s"}${schedules.loop_running ? " · active" : ""}`,
-      schedules.enabled ? "ok" : "",
-    );
-  }
-
-  loadActivity();
-}
-
-function renderPluginsList(pluginEntries, mcpData) {
-  const list = $("#plugins-list");
-  const summary = $("#plugins-summary");
-  if (!list) return;
-  list.replaceChildren();
-  const servers = mcpData && Array.isArray(mcpData.servers) ? mcpData.servers : [];
-  if (summary) {
-    summary.textContent = `${pluginEntries.length} plugins · ${servers.length} MCP servers`;
-  }
-  for (const s of servers) {
-    const card = node("li", "plugin-card");
-    const top = node("div", "plugin-card-top");
-    top.append(node("strong", "", `MCP · ${s.name}`));
-    top.append(node("span", `badge ${s.enabled ? "hot" : ""}`, s.enabled ? s.transport : "disabled"));
-    card.append(top);
-    card.append(node("div", "plugin-card-meta", `transport: ${s.transport || "stdio"}`));
-    list.append(card);
-  }
-  for (const p of pluginEntries) {
-    const card = node("li", "plugin-card");
-    const top = node("div", "plugin-card-top");
-    top.append(node("span", "", p.name));
-    top.append(node("span", `badge ${p.setup ? "hot" : ""}`, `${p.tools || 0} tools`));
-    card.append(top);
-    if (Array.isArray(p.capabilities) && p.capabilities.length) {
-      card.append(node("div", "plugin-card-meta", p.capabilities.join(" · ")));
-    }
-    list.append(card);
-  }
-}
-
-// ── Activity Feed ─────────────────────────────────────────────────────────────
-
-function renderActivityFeed() {
-  const list = $("#activity-list");
-  if (!list) return;
-  list.replaceChildren();
-  const runs = Array.isArray(state.lastActivity.runs) ? state.lastActivity.runs : [];
-  const wa = Array.isArray(state.lastActivity.whatsapp) ? state.lastActivity.whatsapp : [];
-  const filter = state.activityFilter;
-  let rendered = 0;
-
-  if (filter === "all" || filter === "wa") {
-    for (const item of wa) {
-      rendered += 1;
-      const li = node("li", "activity-item");
-      const top = node("div", "activity-top");
-      top.append(node("span", "", `WhatsApp · …${item.sender_last4 || "????"}`));
-      top.append(node("span", "", item.decision || "ok"));
-      li.append(top);
-      const sentTxt = fmtTime(item.sent_at || item.timestamp);
-      const repTxt = fmtTime(item.replied_at || item.timestamp);
-      if (sentTxt || repTxt) {
-        li.append(node("div", "activity-times", `Sent: ${sentTxt || "n/a"} · Reply: ${repTxt || "n/a"}`));
-      }
-      li.append(node("div", "activity-msg", `In: ${item.message || ""}`));
-      li.append(node("div", "activity-reply", `AI: ${item.reply || ""}`));
-      list.append(li);
-    }
-  }
-
-  if (filter === "all" || filter === "runs") {
-    for (const run of runs) {
-      rendered += 1;
-      const li = node("li", "activity-item");
-      const top = node("div", "activity-top");
-      top.append(node("span", "", `Work List · ${run.status}`));
-      top.append(node("span", "", run.backend || "auto"));
-      li.append(top);
-      const sentTxt = fmtTime(run.sent_at);
-      const repTxt = fmtTime(run.replied_at);
-      if (sentTxt || repTxt) {
-        li.append(node("div", "activity-times", `Sent: ${sentTxt || "n/a"} · Reply: ${repTxt || "n/a"}`));
-      }
-      li.append(node("div", "activity-msg", run.goal || ""));
-      const stepSummary = (run.steps || []).map((s) => `${s.tool}[${s.status}]`).join(", ");
-      if (stepSummary) li.append(node("div", "activity-steps", stepSummary));
-      if (run.final_answer) li.append(node("div", "activity-reply", run.final_answer.slice(0, 220)));
-      list.append(li);
-    }
-  }
-
-  if (!rendered) {
-    list.append(node("li", "muted", "No activity matching this filter yet."));
-  }
-}
-
-async function loadActivity() {
-  try {
-    const data = await api("/api/activity?limit=20");
-    state.lastActivity = {
-      runs: Array.isArray(data.runs) ? data.runs : [],
-      whatsapp: Array.isArray(data.whatsapp) ? data.whatsapp : [],
-    };
-    renderActivityFeed();
-  } catch (error) {
-    const list = $("#activity-list");
-    if (list) list.replaceChildren(node("li", "muted", `Activity unavailable: ${error.message}`));
-  }
-}
-
-// ── Transcript, Worklist & Streaming Live Updates ─────────────────────────────
-
-function appendMessage(role, text, options = {}) {
-  const empty = $("#empty-state");
-  if (empty) empty.remove();
-
-  const bubble = node("div", `msg ${role}${options.degraded ? " degraded" : ""}`.trim());
-  bubble.append(role === "assistant" ? buildRichContent(text) : node("div", "content", text));
-  if (options.meta) bubble.append(node("div", "meta", options.meta));
-
+function addChatBubble(role, text, meta = {}) {
+  $("#empty-state")?.remove();
   const transcript = $("#transcript");
-  transcript.append(bubble);
+  const msg = node("div", `msg ${role}${meta.error ? " error" : ""}`);
+  const head = node("div", "msg-head");
+  head.append(node("strong", "", role === "user" ? "YOU" : "JARVIS ONE"));
+  const tags = node("span", "msg-tags");
+  if (meta.backend) tags.append(node("span", "badge hot", meta.backend));
+  if (meta.model) tags.append(node("span", "badge", meta.model));
+  if (meta.duration_ms) tags.append(node("span", "badge ok", fmtMs(meta.duration_ms)));
+  if (meta.sent_at) tags.append(node("span", "muted", fmtTime(meta.sent_at)));
+  head.append(tags);
+  msg.append(head);
+
+  const bodySlot = node("div", "msg-body");
+  bodySlot.append(buildRichContent(text));
+  msg.append(bodySlot);
+
+  if (meta.thinking) {
+    const td = node("details", "thought-details");
+    td.append(node("summary", "", "AI Thinking / Reasoning"));
+    td.append(node("pre", "", meta.thinking));
+    msg.append(td);
+  }
+  if (Array.isArray(meta.steps) && meta.steps.length) {
+    const wb = node("div", "worklist-box");
+    meta.steps.forEach((st) => wb.append(buildStepRow(st)));
+    msg.append(wb);
+  }
+  if (meta.degraded_reason) {
+    msg.append(node("div", "muted mono", `Degraded: ${meta.degraded_reason}`));
+  }
+  transcript.append(msg);
   transcript.scrollTop = transcript.scrollHeight;
-  return bubble;
+  return { msg, bodySlot };
 }
 
-async function loadHistory() {
-  try {
-    const data = await api(`/api/memory/history?session_id=${encodeURIComponent(state.sessionId)}&limit=30`);
-    const turns = Array.isArray(data.turns) ? data.turns : [];
-    const transcript = $("#transcript");
-    transcript.replaceChildren();
-    if (!turns.length) {
-      const empty = node("div", "empty");
-      empty.id = "empty-state";
-      empty.append(node("div", "empty-core", "J1"));
-      empty.append(node("strong", "", "Ready for instructions"));
-      empty.append(node("span", "", "Ask a question in Chat mode or give a multi-step goal in Auto Work List mode."));
-      transcript.append(empty);
-      return;
-    }
-    for (const turn of turns) {
-      const meta = turn.metadata || {};
-      const sentTxt = fmtTime(meta.sent_at || turn.timestamp);
-      const replyTxt = fmtTime(meta.replied_at || turn.timestamp);
-      if (turn.user_input) {
-        appendMessage("user", turn.user_input, {
-          meta: sentTxt ? `Sent: ${sentTxt}` : undefined,
-        });
-      }
-      if (turn.assistant_response) {
-        const metaParts = [];
-        if (meta.backend) metaParts.push(meta.backend);
-        if (meta.source) metaParts.push(meta.source);
-        if (sentTxt) metaParts.push(`Sent: ${sentTxt}`);
-        if (replyTxt) metaParts.push(`Reply: ${replyTxt}`);
-        appendMessage("assistant", turn.assistant_response, {
-          meta: metaParts.join(" · "),
-        });
-      }
-    }
-  } catch {
-    // preserve current transcript
-  }
-}
-
-function startNewChat() {
-  const id = "web-" + Math.random().toString(36).slice(2, 10);
-  localStorage.setItem(SESSION_KEY, id);
-  state.sessionId = id;
-  $("#session-label").textContent = id;
-  loadHistory();
-}
-
-async function clearCurrentChat() {
-  try {
-    await api("/api/chat/clear", {
-      method: "POST",
-      body: JSON.stringify({ scope: "session", session_id: state.sessionId }),
-    });
-    setLiveStatus("History cleared");
-    await loadHistory();
-    await loadActivity();
-  } catch (error) {
-    setLiveStatus(`Clear failed: ${error.message}`);
-  }
-}
-
-async function clearActivityHistory() {
-  const filter = state.activityFilter || "all";
-  try {
-    if (filter === "wa") {
-      await api("/api/chat/clear", { method: "POST", body: JSON.stringify({ scope: "whatsapp" }) });
-    } else if (filter === "runs") {
-      await api("/api/chat/clear", { method: "POST", body: JSON.stringify({ scope: "worklists" }) });
-    } else {
-      await api("/api/chat/clear", { method: "POST", body: JSON.stringify({ scope: "whatsapp" }) });
-      await api("/api/chat/clear", { method: "POST", body: JSON.stringify({ scope: "worklists" }) });
-    }
-    setLiveStatus("Activity history cleared");
-    await loadActivity();
-  } catch (error) {
-    setLiveStatus(`Clear failed: ${error.message}`);
-  }
-}
-
-function sendOptions() {
-  const backend = $("#backend-select").value || null;
-  const modeEl = $("#mode-select");
-  const mode = modeEl ? modeEl.value : "chat";
-  const toggleEl = $("#auto-caution-toggle");
-  const autoApprove = toggleEl ? Boolean(toggleEl.checked) : true;
-  return {
-    session_id: state.sessionId,
-    message: "",
-    backend,
-    mode,
-    auto_approve_caution: autoApprove,
-    approved_dangerous: autoApprove,
-  };
-}
-
-function renderWorklist(container, result) {
-  if (!Array.isArray(result.steps) || !result.steps.length) return;
-  const existing = container.querySelector(".worklist");
-  if (existing) existing.remove();
-
-  const box = node("div", "worklist");
-  const header = node("div", "worklist-head");
-  header.append(node("span", "", `Work List (${result.status || "done"})`));
-  const doneCount = result.steps.filter((s) => s.status === "done").length;
-  header.append(node("span", "", `${doneCount}/${result.steps.length} steps`));
-  box.append(header);
-
-  const ul = node("ul", "worklist-steps");
-  for (const step of result.steps) {
-    const li = node("li", `step step-${step.status}`);
-    li.append(node("span", "step-badge", step.status));
-    li.append(node("span", "step-title", `${step.id}. ${step.title} (${step.tool})`));
-    if (typeof step.duration_ms === "number" && step.duration_ms > 0) {
-      li.append(node("span", "step-dur", `${Math.round(step.duration_ms)} ms`));
-    }
-    if (step.error) li.append(node("div", "step-err", step.error));
-    if (step.result !== undefined && step.result !== null) {
-      const det = node("details", "step-details");
-      det.append(node("summary", "", "Inspect output"));
-      const pre = node("pre");
-      pre.textContent = typeof step.result === "string"
-        ? step.result.slice(0, 1200)
-        : JSON.stringify(step.result, null, 2).slice(0, 1600);
-      det.append(pre);
-      li.append(det);
-    }
-    ul.append(li);
-  }
-  box.append(ul);
-
-  if (result.status === "awaiting_approval" && result.run_id) {
-    state.pendingApprovalRunId = result.run_id;
-    const actions = node("div", "approval-actions");
-    const pendingTool = String(result.pending_step?.tool || "").toLowerCase();
-    const isDelete = pendingTool.includes("file_trash") || pendingTool.includes("file_delete") || pendingTool === "system.shell";
-    const approveBtn = node("button", "", isDelete ? "Yes (Delete)" : "Yes (Confirm)");
-    approveBtn.type = "button";
-    const denyBtn = node("button", "ghost", "No (Cancel)");
-    denyBtn.type = "button";
-    const cancelBtn = node("button", "danger-btn", "Cancel Run");
-    cancelBtn.type = "button";
-
-    const disableAll = () => {
-      approveBtn.disabled = true;
-      denyBtn.disabled = true;
-      cancelBtn.disabled = true;
-    };
-
-    approveBtn.addEventListener("click", async () => {
-      disableAll();
-      try {
-        const updated = await api("/api/agent/approve", {
-          method: "POST",
-          body: JSON.stringify({ run_id: result.run_id, approved: true }),
-        });
-        state.pendingApprovalRunId = updated.status === "awaiting_approval" ? updated.run_id : null;
-        renderAssistantPayload(container, {
-          response: updated.final_answer || (updated.status === "awaiting_approval" && updated.pending_step
-            ? `Confirm delete (${updated.pending_step.tool}): reply y/n or click Yes`
-            : `Run ${updated.status}`),
-          ...updated,
-        });
-      } catch (err) {
-        actions.replaceChildren(node("span", "step-err", err.message));
-      }
-    });
-
-    denyBtn.addEventListener("click", async () => {
-      disableAll();
-      try {
-        const updated = await api("/api/agent/approve", {
-          method: "POST",
-          body: JSON.stringify({ run_id: result.run_id, approved: false }),
-        });
-        state.pendingApprovalRunId = updated.status === "awaiting_approval" ? updated.run_id : null;
-        renderAssistantPayload(container, {
-          response: updated.final_answer || `Run ${updated.status}`,
-          ...updated,
-        });
-      } catch (err) {
-        actions.replaceChildren(node("span", "step-err", err.message));
-      }
-    });
-
-    cancelBtn.addEventListener("click", async () => {
-      disableAll();
-      try {
-        const updated = await api("/api/agent/cancel", {
-          method: "POST",
-          body: JSON.stringify({ run_id: result.run_id }),
-        });
-        state.pendingApprovalRunId = null;
-        renderAssistantPayload(container, {
-          response: updated.final_answer || "Work list cancelled.",
-          ...updated,
-          available: true,
-        });
-      } catch (err) {
-        actions.replaceChildren(node("span", "step-err", err.message));
-      }
-    });
-
-    actions.append(approveBtn, denyBtn, cancelBtn);
-    box.append(actions);
-  } else if (result.run_id && state.pendingApprovalRunId === result.run_id) {
-    state.pendingApprovalRunId = null;
-  }
-  container.append(box);
-}
-
-async function speakText(text) {
-  const clean = String(text || "").trim();
-  if (!clean) return;
-  try {
-    await api("/api/tts/speak", {
-      method: "POST",
-      body: JSON.stringify({ text: clean.slice(0, 600) }),
-    });
-  } catch {
-    // Voice hardware / TTS optional; ignore silently
-  }
-}
-
-function renderAssistantPayload(bubble, result) {
-  bubble.classList.remove("pending");
-  bubble.replaceChildren();
-  bubble.append(buildRichContent(result.response || "(empty response)"));
-  if (result.degraded_reason) bubble.classList.add("degraded");
-  renderWorklist(bubble, result);
-
-  const meta = [];
-  if (result.backend) meta.push(result.backend);
-  if (result.model) meta.push(result.model);
-  if (Array.isArray(result.agents_used) && result.agents_used.length) {
-    meta.push(`Agents: ${result.agents_used.map((a) => String(a).split(":")[0]).join(", ")}`);
-  }
-  meta.push(result.available ? "ready" : "degraded");
-  if (result.sent_at) meta.push(`Sent: ${fmtTime(result.sent_at)}`);
-  if (result.replied_at) meta.push(`Reply: ${fmtTime(result.replied_at)}`);
-  if (result.memories_used) meta.push(`${result.memories_used} memories`);
-
-  const metaRow = node("div", "meta");
-  metaRow.append(node("span", "", meta.join(" · ")));
-  if (result.response) {
-    const speakBtn = node("button", "ghost", "Speak");
-    speakBtn.type = "button";
-    speakBtn.addEventListener("click", () => speakText(result.response));
-    metaRow.append(speakBtn);
-  }
-  bubble.append(metaRow);
-}
-
-async function cancelActiveRun() {
-  if (!state.activeRunId) return;
-  const btn = $("#cancel-live");
-  if (btn) btn.disabled = true;
-  try {
-    await api("/api/agent/cancel", {
-      method: "POST",
-      body: JSON.stringify({ run_id: state.activeRunId }),
-    });
-    setLiveStatus("Cancelled");
-  } catch {
-    // ignore if already finished
-  }
-}
-
-async function sendMessage(event) {
-  event.preventDefault();
-  if (state.busy) return;
-
-  const input = $("#message");
-  const message = input.value.trim();
-  if (!message) return;
-
+async function sendChat(text) {
+  const message = String(text || "").trim();
+  if (!message || state.busy) return;
   state.busy = true;
-  state.activeRunId = null;
-  state.liveSteps = [];
-  $("#send").disabled = true;
-  input.value = "";
-  setLiveStatus("Thinking / planning…");
+  const mode = $("#mode-select")?.value || "auto";
+  const backend = $("#backend-select")?.value || null;
+  const autoCaution = Boolean($("#auto-caution-toggle")?.checked);
+  const t0 = performance.now();
+  const sentAt = new Date().toISOString();
 
-  const clientSentIso = new Date().toISOString();
-  appendMessage("user", message, { meta: `Sent: ${fmtTime(clientSentIso)}` });
-  const pending = appendMessage("assistant", "Planning & executing…", { meta: "waiting for model router" });
-  pending.classList.add("pending");
-  state.pendingBubble = pending;
+  addChatBubble("user", message, { sent_at: sentAt });
+  const pending = addChatBubble("assistant", "Planning & selecting local model…", { backend: backend || "auto" });
+  $("#cancel-live")?.classList.remove("hidden");
+  setLiveStatus("Thinking…");
+  setCoreState("thinking", "THINKING", "PLANNING", "CHANNEL: WEB", `MODEL: ${(backend || "AUTO").toUpperCase()}`, message, { in: "done", route: "active", think: "active" });
 
   try {
-    const confirmMatch = state.pendingApprovalRunId && /^(y|yes|ok|okay|confirm|approve|n|no|deny|cancel)$/i.exec(message);
-    let result;
-    if (confirmMatch) {
-      const approved = /^(y|yes|ok|okay|confirm|approve)$/i.test(confirmMatch[1]);
-      const updated = await api("/api/agent/approve", {
-        method: "POST",
-        body: JSON.stringify({ run_id: state.pendingApprovalRunId, approved }),
-      });
-      state.pendingApprovalRunId = updated.status === "awaiting_approval" ? updated.run_id : null;
-      result = {
-        response: updated.final_answer || `Run ${updated.status}`,
-        ...updated,
-      };
+    const payload = {
+      session_id: state.sessionId,
+      message,
+      mode,
+      backend: backend || undefined,
+      auto_approve_caution: autoCaution,
+      approved_dangerous: autoCaution,
+    };
+    const data = await api("/api/chat", { method: "POST", body: JSON.stringify(payload) });
+    pending.msg.remove();
+    const elapsed = Math.round(performance.now() - t0);
+    if (data.run_id) state.activeRunId = data.run_id;
+    addChatBubble("assistant", data.response || data.final_answer || "(empty response)", {
+      backend: data.backend,
+      model: data.model,
+      duration_ms: elapsed,
+      sent_at: data.replied_at || new Date().toISOString(),
+      steps: data.steps || [],
+      thinking: data.thinking || "",
+      degraded_reason: data.degraded_reason || "",
+      error: data.available === false,
+    });
+    if (data.status === "awaiting_approval" && data.run_id && data.pending_step) {
+      showApprovalBanner(data.run_id, data.pending_step, message);
     } else {
-      const payload = { ...sendOptions(), message };
-      result = await api("/api/chat", {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
-      state.pendingApprovalRunId = result.status === "awaiting_approval" ? result.run_id : null;
+      setCoreState("idle", "COMPLETE", "STANDBY", "CHANNEL: WEB", `MODEL: ${String(data.backend || "auto").toUpperCase()}`, (data.response || "").slice(0, 180), { in: "done", route: "done", think: "done", exec: data.steps?.length ? "done" : "", out: "done" });
     }
-
-    state.pendingBubble = null;
-    state.activeRunId = null;
-    $("#cancel-live")?.classList.add("hidden");
-    renderAssistantPayload(pending, result);
-    setLiveStatus("Ready");
-    if ($("#tts-toggle")?.checked && result.response) {
-      speakText(result.response);
+    if ($("#tts-toggle")?.checked && data.response) {
+      api("/api/tts/speak", { method: "POST", body: JSON.stringify({ text: String(data.response).slice(0, 500) }) }).catch(() => {});
     }
-    loadActivity();
-    loadRuntime();
-  } catch (error) {
-    state.pendingBubble = null;
-    state.activeRunId = null;
-    $("#cancel-live")?.classList.add("hidden");
-    pending.classList.remove("pending");
-    pending.classList.add("degraded");
-    pending.replaceChildren();
-    pending.append(buildRichContent("Chat request failed."));
-    pending.append(node("div", "meta", error.message));
-    setLiveStatus("Error");
+    loadRuns();
+    loadEventsRecent();
+  } catch (err) {
+    pending.msg.remove();
+    addChatBubble("assistant", `Error: ${err.message}`, { error: true, sent_at: new Date().toISOString() });
+    setCoreState("error", "ERROR", "FAULT", "CHANNEL: WEB", undefined, err.message);
   } finally {
     state.busy = false;
-    $("#send").disabled = false;
-    input.focus();
+    $("#cancel-live")?.classList.add("hidden");
+    setLiveStatus("Idle");
   }
+}
+
+// ── WhatsApp Live Inbox & X-Ray Trace ─────────────────────────────────────────
+
+async function loadWhatsAppStatus() {
+  try {
+    const s = await api("/api/whatsapp/status");
+    const pill = $("#wa-conn-pill");
+    if (pill) {
+      const ok = Boolean(s?.enabled && (s?.bridge_reachable || s?.connected));
+      pill.textContent = ok ? "ONLINE" : s?.enabled ? "BRIDGE WAIT" : "DISABLED";
+      pill.className = `state-pill ${ok ? "ok" : s?.enabled ? "warn" : "bad"}`;
+    }
+    if ($("#wa-bridge-url")) $("#wa-bridge-url").textContent = s?.bridge_url || "—";
+    if ($("#wa-allow-count")) $("#wa-allow-count").textContent = String(s?.allow_from_count ?? (Array.isArray(s?.allow_from) ? s.allow_from.length : "—"));
+    if ($("#wa-mode")) $("#wa-mode").textContent = s?.owner_full_control ? "OWNER FULL PC" : s?.auto_agent ? "AUTO AGENT" : "SAFE";
+  } catch {
+    if ($("#wa-conn-pill")) $("#wa-conn-pill").textContent = "OFFLINE";
+  }
+}
+
+async function loadWhatsAppTrace() {
+  try {
+    const data = await api("/api/whatsapp/trace?limit=40");
+    state.waTrace = Array.isArray(data?.items) ? data.items : [];
+    renderWhatsAppList();
+  } catch { /* ignore when unauth */ }
+}
+
+function renderWhatsAppList() {
+  const list = $("#wa-chat-list");
+  if (!list) return;
+  list.replaceChildren();
+
+  const merged = [];
+  for (const [, p] of state.waLivePending.entries()) {
+    merged.push({ ...p, livePending: true });
+  }
+  for (const item of state.waTrace) merged.push(item);
+
+  if (!merged.length) {
+    list.append(node("li", "muted", "No WhatsApp exchanges yet. Send a message to your JARVIS WhatsApp number to watch the live trace."));
+    return;
+  }
+
+  merged.forEach((item, idx) => {
+    const li = node("li", `wa-item${idx === state.selectedWaIndex ? " selected" : ""}${item.livePending ? " live-pending" : ""}`);
+    li.addEventListener("click", () => {
+      state.selectedWaIndex = idx;
+      renderWhatsAppList();
+      $("#xray-run-id").textContent = item.run_id ? `RUN ${item.run_id}` : item.livePending ? "LIVE INBOUND" : "DIRECT CHAT";
+      const xp = $("#xray-status");
+      if (xp) {
+        xp.textContent = item.livePending ? "THINKING…" : (item.run?.status || item.outcome || item.decision || "—").toUpperCase();
+        xp.className = `state-pill ${item.livePending ? "warn" : item.outcome === "ok" ? "ok" : item.outcome === "error" ? "bad" : ""}`;
+      }
+      renderXrayRun($("#wa-xray-body"), item.run || null, { inbound: item });
+    });
+
+    const top = node("div", "wa-top");
+    top.append(node("strong", "", `WA •••${item.sender_last4 || "????"}`));
+    top.append(node("span", "muted", fmtTime(item.sent_at || item.timestamp)));
+    li.append(top);
+    li.append(node("div", "wa-msg", item.message || "(empty)"));
+    li.append(node("div", "wa-reply", item.livePending ? "⟳ Processing with AI…" : (item.reply || "")));
+
+    const foot = node("div", "wa-foot");
+    if (item.livePending) foot.append(node("span", "badge warn", "IN PROGRESS"));
+    if (item.run?.backend) foot.append(node("span", "badge hot", item.run.backend));
+    if (item.run?.steps?.length) foot.append(node("span", "badge", `${item.run.steps.length} steps`));
+    if (item.duration_ms) foot.append(node("span", "badge ok", fmtMs(item.duration_ms)));
+    if (item.decision && !item.livePending) foot.append(node("span", "badge", item.decision));
+    li.append(foot);
+    list.append(li);
+  });
+
+  if (state.selectedWaIndex === -1 && merged.length) {
+    state.selectedWaIndex = 0;
+    const first = merged[0];
+    $("#xray-run-id").textContent = first.run_id ? `RUN ${first.run_id}` : first.livePending ? "LIVE INBOUND" : "DIRECT CHAT";
+    renderXrayRun($("#wa-xray-body"), first.run || null, { inbound: first });
+  }
+}
+
+// ── Worklist Runs ─────────────────────────────────────────────────────────────
+
+async function loadRuns() {
+  try {
+    const data = await api("/api/agent/runs?limit=40");
+    state.runs = Array.isArray(data?.runs) ? data.runs : [];
+    renderRuns();
+  } catch { /* ignore */ }
+}
+
+function renderRuns() {
+  const list = $("#runs-list");
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.runs.length) {
+    list.append(node("li", "muted", "No worklist runs recorded yet."));
+    return;
+  }
+  const activeCount = state.runs.filter((r) => r.status === "running" || r.status === "awaiting_approval").length;
+  const badge = $("#badge-runs");
+  if (badge) {
+    badge.textContent = String(activeCount);
+    badge.classList.toggle("hidden", activeCount === 0);
+  }
+  for (const run of state.runs) {
+    const li = node("li", `wa-item${run.run_id === state.selectedRunId ? " selected" : ""}`);
+    li.addEventListener("click", () => {
+      state.selectedRunId = run.run_id;
+      renderRuns();
+      inspectRun(run);
+    });
+    const top = node("div", "wa-top");
+    top.append(node("strong", "", `${run.run_id} · ${run.intent}`));
+    top.append(node("span", `badge ${run.status === "completed" ? "ok" : run.status === "failed" ? "bad" : run.status === "awaiting_approval" ? "warn" : "hot"}`, run.status));
+    li.append(top);
+    li.append(node("div", "wa-msg", run.goal || run.goal_summary || ""));
+    const foot = node("div", "wa-foot");
+    if (run.backend) foot.append(node("span", "badge hot", run.backend));
+    foot.append(node("span", "badge", `${(run.steps || []).length} steps`));
+    foot.append(node("span", "muted", fmtTime(run.sent_at)));
+    li.append(foot);
+    list.append(li);
+  }
+}
+
+function inspectRun(run) {
+  const acts = $("#run-inspector-actions");
+  if (acts) {
+    acts.replaceChildren();
+    if (run.status === "awaiting_approval") {
+      const y = node("button", "hud-btn warn xs", "YES (y)");
+      y.addEventListener("click", () => api("/api/agent/approve", { method: "POST", body: JSON.stringify({ run_id: run.run_id, approved: true }) }).then(loadRuns));
+      const n = node("button", "hud-btn ghost xs", "NO (N)");
+      n.addEventListener("click", () => api("/api/agent/approve", { method: "POST", body: JSON.stringify({ run_id: run.run_id, approved: false }) }).then(loadRuns));
+      acts.append(y, n);
+    } else if (run.status === "running") {
+      const c = node("button", "hud-btn danger xs", "Cancel");
+      c.addEventListener("click", () => api("/api/agent/cancel", { method: "POST", body: JSON.stringify({ run_id: run.run_id }) }).then(loadRuns));
+      acts.append(c);
+    } else {
+      const r = node("button", "hud-btn ghost xs", "Resume");
+      r.addEventListener("click", () => api("/api/agent/resume", { method: "POST", body: JSON.stringify({ run_id: run.run_id }) }).then(loadRuns).catch((e) => showAlert(e.message)));
+      acts.append(r);
+    }
+  }
+  renderXrayRun($("#run-xray-body"), run);
 }
 
 // ── Live Event Stream ─────────────────────────────────────────────────────────
 
-function handleLiveEvent(msg) {
-  if (!msg || typeof msg !== "object") return;
-  const evType = msg.type;
-  const data = msg.data || {};
-  if (
-    state.busy &&
-    state.pendingBubble &&
-    (data.session_id === state.sessionId || (state.activeRunId && data.run_id === state.activeRunId))
-  ) {
-    if (evType === "agent.plan") {
-      state.activeRunId = data.run_id || state.activeRunId;
-      state.liveSteps = Array.isArray(data.steps) ? data.steps : [];
-      if (state.activeRunId) {
-        const cancelBtn = $("#cancel-live");
-        if (cancelBtn) {
-          cancelBtn.classList.remove("hidden");
-          cancelBtn.disabled = false;
-        }
-      }
-      setLiveStatus(state.liveSteps.length ? `Executing ${state.liveSteps.length} steps…` : "Generating answer…");
-      renderWorklist(state.pendingBubble, { status: data.status || "running", steps: state.liveSteps, run_id: state.activeRunId });
-    } else if (evType === "agent.step_start" || evType === "agent.step_done") {
-      const step = data.step;
-      if (step && Array.isArray(state.liveSteps)) {
-        const idx = state.liveSteps.findIndex((s) => s.id === step.id);
-        if (idx >= 0) state.liveSteps[idx] = step;
-        else state.liveSteps.push(step);
-        setLiveStatus(`Step ${step.id}: ${step.tool} (${step.status})`);
-        renderWorklist(state.pendingBubble, { status: "running", steps: state.liveSteps, run_id: state.activeRunId });
-      }
-    }
-  }
-  if (evType && (evType.startsWith("whatsapp.") || evType.startsWith("scheduler.") || evType === "agent.done")) {
-    loadActivity();
-  }
+function pushLiveEvent(ev) {
+  state.events.unshift(ev);
+  if (state.events.length > 150) state.events.length = 150;
+  renderEventStream();
 }
 
-function connectEventsStream() {
-  const tok = localStorage.getItem(TOKEN_KEY);
-  const pill = $("#ws-status");
-  if (!tok) {
-    if (pill) pill.classList.remove("live");
+function summarizeEvent(ev) {
+  const t = String(ev.type || "");
+  const p = ev.payload || ev.data || {};
+  if (t === "whatsapp.received") return `Inbound from •••${p.sender_last4 || "????"}: ${p.message || ""}`;
+  if (t === "whatsapp.inbound") return `Replied (${p.decision || p.outcome}${p.duration_ms ? ", " + fmtMs(p.duration_ms) : ""}): ${p.reply || p.message || ""}`;
+  if (t === "agent.received") return `Run ${p.run_id || ""}: ${p.goal || ""}`;
+  if (t === "agent.thinking") return `Model ${p.backend || "auto"} (${fmtMs(p.plan_ms)}) -> ${p.intent} (${p.step_count || 0} steps)${p.thinking ? "\n" + p.thinking : ""}`;
+  if (t === "agent.step_start") return `Executing #${p.step?.id || ""} ${p.step?.tool || ""}: ${JSON.stringify(p.step?.arguments || {})}`.slice(0, 200);
+  if (t === "agent.step_repair") return `REPAIR #${p.step_id}: ${p.from_tool} -> ${p.to_tool} (${p.reason || ""})`;
+  if (t === "agent.replan") return `REPLAN +${p.added_steps} steps (${(p.tools || []).join(", ")})`;
+  if (t === "agent.step_done") return `#${p.step?.id || ""} ${p.step?.tool || ""} [${p.step?.status}] ${p.step?.duration_ms ? fmtMs(p.step.duration_ms) : ""}${p.step?.error ? " — " + p.step.error : ""}`;
+  if (t === "agent.awaiting_approval") return `Delete confirmation [y/N] needed for ${p.step?.tool || "step"}`;
+  if (t === "agent.done") return `Completed run ${p.run_id || ""} [${p.status || ""}] via ${p.backend || "auto"}`;
+  return prettyJson(p, 200);
+}
+
+function renderEventStream() {
+  const list = $("#event-stream-list");
+  if (!list) return;
+  const filter = $("#event-filter")?.value || "";
+  const items = filter ? state.events.filter((e) => String(e.type || "").startsWith(filter)) : state.events;
+  list.replaceChildren();
+  if (!items.length) {
+    list.append(node("li", "muted", "No events yet."));
     return;
   }
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  try {
-    if (state.eventsWs && state.eventsWs.readyState <= 1) state.eventsWs.close();
-    const ws = new WebSocket(`${proto}//${location.host}/api/ws/__events__?token=${encodeURIComponent(tok)}`);
-    state.eventsWs = ws;
-    ws.onopen = () => {
-      if (pill) pill.classList.add("live");
-    };
-    ws.onmessage = (event) => {
-      try {
-        handleLiveEvent(JSON.parse(event.data));
-      } catch {
-        // ignore non-json frames
+  for (const ev of items.slice(0, 60)) {
+    const t = String(ev.type || "");
+    const cls = t.startsWith("whatsapp.") ? "wa" : (t.includes("thinking") || t.includes("repair") || t.includes("awaiting")) ? "think" : (t.includes("alert") || t.includes("fail") || t.includes("kill")) ? "err" : "step";
+    const li = node("li", `ev-item ${cls}`);
+    const top = node("div", "ev-top");
+    top.append(node("span", "ev-type", t));
+    top.append(node("span", "ev-time", fmtTime(ev.timestamp)));
+    li.append(top);
+    li.append(node("div", "ev-body", summarizeEvent(ev)));
+    li.addEventListener("click", () => {
+      const p = ev.payload || ev.data || {};
+      if (t.startsWith("whatsapp.")) switchView("whatsapp");
+      else if (p.run_id) {
+        switchView("worklists");
+        state.selectedRunId = p.run_id;
+        loadRuns();
       }
-    };
-    ws.onclose = () => {
-      if (pill) pill.classList.remove("live");
-      setTimeout(connectEventsStream, 10000);
-    };
-  } catch {
-    if (pill) pill.classList.remove("live");
+    });
+    list.append(li);
   }
 }
 
-// ── Voice Input (Web Speech fallback + Server STT) ────────────────────────────
+async function loadEventsRecent() {
+  try {
+    const data = await api("/api/events/recent?limit=80");
+    state.events = Array.isArray(data?.events) ? data.events : [];
+    renderEventStream();
+  } catch { /* ignore */ }
+}
 
-function toggleMic() {
-  const btn = $("#mic-btn");
-  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (SpeechRec) {
-    if (state.speechRec) {
-      state.speechRec.stop();
+// ── System Telemetry, Disks, Processes & Audit ────────────────────────────────
+
+async function loadSystemTelemetry() {
+  try {
+    const [status, health, info, sysStatus, disks, gpu, sec, sched] = await Promise.all([
+      api("/api/status").catch(() => null),
+      api("/api/health").catch(() => null),
+      api("/api/system/info").catch(() => null),
+      api("/api/system/status").catch(() => null),
+      api("/api/system/disks").catch(() => null),
+      api("/api/system/gpu").catch(() => null),
+      api("/api/security/status", { method: "POST", body: JSON.stringify({ probe: false }) }).catch(() => null),
+      api("/api/schedules").catch(() => null),
+    ]);
+
+    const cpuPct = info?.cpu?.percent;
+    const ramPct = info?.memory?.percent;
+    const modLabel = status?.modules && typeof status.modules === "object"
+      ? `${status.modules.loaded ?? "?"}/${status.modules.total ?? "?"}`
+      : String(status?.modules ?? "—");
+    const gpuOk = Boolean(health?.gpu_offload_supported ?? status?.gpu_offload_supported);
+    const chips = [];
+    if (status) {
+      chips.push({ text: status.integrated ? `KERNEL ${modLabel}` : "KERNEL PARTIAL", tone: status.integrated ? "ok" : "warn" });
+      chips.push({ text: gpuOk ? "GPU VULKAN" : "CPU", tone: gpuOk ? "info" : "warn" });
+    }
+    if (cpuPct !== undefined) {
+      chips.push({ text: `CPU ${Math.round(cpuPct)}%`, tone: cpuPct > 85 ? "bad" : "" });
+      if ($("#tile-cpu")) $("#tile-cpu").textContent = `${Math.round(cpuPct)}%`;
+      if ($("#nav-cpu")) $("#nav-cpu").textContent = `${Math.round(cpuPct)}%`;
+      if ($("#nav-cpu-bar")) $("#nav-cpu-bar").style.width = `${Math.min(100, cpuPct)}%`;
+      if ($("#meter-cpu-val")) $("#meter-cpu-val").textContent = `${Number(cpuPct).toFixed(1)}%`;
+      if ($("#meter-cpu-bar")) $("#meter-cpu-bar").style.width = `${Math.min(100, cpuPct)}%`;
+    }
+    if (ramPct !== undefined) {
+      chips.push({ text: `RAM ${Math.round(ramPct)}%`, tone: ramPct > 88 ? "bad" : "" });
+      if ($("#tile-ram")) $("#tile-ram").textContent = `${Math.round(ramPct)}%`;
+      if ($("#nav-ram")) $("#nav-ram").textContent = `${Math.round(ramPct)}%`;
+      if ($("#nav-ram-bar")) $("#nav-ram-bar").style.width = `${Math.min(100, ramPct)}%`;
+      if ($("#meter-ram-val")) $("#meter-ram-val").textContent = `${Number(ramPct).toFixed(1)}%`;
+      if ($("#meter-ram-bar")) $("#meter-ram-bar").style.width = `${Math.min(100, ramPct)}%`;
+    }
+    if (sysStatus) {
+      const fullPc = Boolean(sysStatus.full_pc_access);
+      chips.push({ text: fullPc ? "FULL PC" : "CONFINED", tone: fullPc ? "ok" : "warn" });
+      if ($("#tile-access")) $("#tile-access").textContent = fullPc ? "FULL PC" : "CONFINED";
+      if ($("#rt-fullpc")) $("#rt-fullpc").textContent = `${fullPc ? "UNRESTRICTED" : "CONFINED"} · del=${sysStatus.require_delete_approval ? "y/N" : "auto"}`;
+    }
+    if (gpu && $("#tile-gpu")) {
+      const gname = gpu.gpus?.[0]?.name || (gpuOk ? "Vulkan Ready" : "CPU");
+      $("#tile-gpu").textContent = String(gname).replace("AMD Radeon(TM) ", "").slice(0, 18);
+      if ($("#rt-gpu")) $("#rt-gpu").textContent = String(gname);
+    }
+
+    const hc = $("#health-chips");
+    if (hc) {
+      hc.replaceChildren();
+      chips.forEach((c) => hc.append(node("span", `hud-chip ${c.tone || ""}`.trim(), c.text)));
+    }
+
+    const memHealth = status?.memory_health || health?.memory || null;
+    if ($("#rt-gateway")) $("#rt-gateway").textContent = status ? "Online" : "—";
+    if ($("#rt-kernel")) $("#rt-kernel").textContent = modLabel;
+    if ($("#rt-plugins")) $("#rt-plugins").textContent = `${health?.proactive_plugins ?? status?.proactive_plugins ?? "—"} proactive`;
+    if ($("#rt-memory")) $("#rt-memory").textContent = memHealth ? `SQLite+Vec (${memHealth.stats?.stored ?? 0} stored)` : "—";
+    if ($("#rt-os")) $("#rt-os").textContent = typeof info?.os === "string"
+      ? `${info.os} ${info.os_release || ""}`.trim()
+      : (info?.os?.system ? `${info.os.system} ${info.os.release || ""}`.trim() : "—");
+    if ($("#rt-cpu")) {
+      const cores = info?.cpu?.logical ?? info?.cpu?.count_logical ?? "?";
+      const pct = Math.round(Number(info?.cpu?.percent ?? 0));
+      $("#rt-cpu").textContent = `${cores} threads @ ${pct}%`;
+    }
+    if ($("#rt-ram")) $("#rt-ram").textContent = info?.memory ? `${fmtBytes(info.memory.used)} / ${fmtBytes(info.memory.total)}` : "—";
+    if ($("#rt-schedules")) $("#rt-schedules").textContent = sched?.jobs ? `${sched.jobs.length} jobs` : "—";
+    if ($("#rt-automation")) $("#rt-automation").textContent = sysStatus?.enabled ? "Direct Exec Enabled" : "Disabled";
+    if ($("#rt-security")) $("#rt-security").textContent = sec ? (sec.require_approval ? "Burp Gated" : "Open") : "—";
+    const upSec = info?.uptime_seconds ?? status?.uptime_seconds;
+    if ($("#footer-uptime") && upSec !== undefined) $("#footer-uptime").textContent = `UP ${fmtUptime(upSec)}`;
+
+    const dg = $("#disks-grid");
+    if (dg && Array.isArray(disks?.disks)) {
+      dg.replaceChildren();
+      for (const d of disks.disks) {
+        const card = node("div", "disk-card");
+        card.append(node("strong", "", `${d.mountpoint || d.device} (${d.percent ?? "?"}%)`));
+        card.append(node("div", "muted", `${fmtBytes(d.used)} / ${fmtBytes(d.total)}`));
+        const track = node("div", "meter-track");
+        const fill = node("div", "meter-fill");
+        fill.style.width = `${Math.min(100, Number(d.percent || 0))}%`;
+        track.append(fill);
+        card.append(track);
+        dg.append(card);
+      }
+    }
+  } catch { /* ignore */ }
+}
+
+async function loadProcesses() {
+  try {
+    const data = await api("/api/system/processes?limit=40&sort=cpu");
+    state.processes = Array.isArray(data?.processes) ? data.processes : [];
+    renderProcesses();
+  } catch { /* ignore */ }
+}
+
+function renderProcesses() {
+  const tbody = $("#proc-tbody");
+  if (!tbody) return;
+  const q = ($("#proc-filter")?.value || "").trim().toLowerCase();
+  const rows = q ? state.processes.filter((p) => String(p.name || "").toLowerCase().includes(q)) : state.processes;
+  tbody.replaceChildren();
+  for (const p of rows.slice(0, 40)) {
+    const tr = node("tr");
+    tr.append(node("td", "", String(p.pid ?? "")));
+    tr.append(node("td", "", String(p.name || "")));
+    tr.append(node("td", "", `${Number(p.cpu_percent || 0).toFixed(1)}%`));
+    tr.append(node("td", "", p.memory_rss ? fmtBytes(p.memory_rss) : `${Number(p.memory_percent || 0).toFixed(1)}%`));
+    tbody.append(tr);
+  }
+}
+
+async function loadAudit() {
+  const list = $("#audit-list");
+  if (!list) return;
+  try {
+    const data = await api("/api/audit/recent?limit=60");
+    list.replaceChildren();
+    const execRows = Array.isArray(data?.execution) ? data.execution : [];
+    const sysRows = Array.isArray(data?.system) ? data.system : [];
+    for (const r of execRows) {
+      const li = node("li", `ev-item ${r.status === "failed" ? "err" : "step"}`);
+      const top = node("div", "ev-top");
+      top.append(node("span", "ev-type", `[EXEC] ${r.tool} (${r.status})`));
+      top.append(node("span", "ev-time", fmtTime(r.created_at)));
+      li.append(top);
+      li.append(node("div", "ev-body", `run=${r.run_id} #${r.step_id} ${fmtMs(r.duration_ms)}${r.error ? " · " + r.error : ""}`));
+      list.append(li);
+    }
+    for (const r of sysRows) {
+      const li = node("li", `ev-item ${r.outcome === "blocked" || r.outcome === "error" ? "err" : "wa"}`);
+      const top = node("div", "ev-top");
+      top.append(node("span", "ev-type", `[SYS] ${r.action || r.decision || "op"} (${r.outcome || ""})`));
+      top.append(node("span", "ev-time", fmtTime(r.timestamp)));
+      li.append(top);
+      li.append(node("div", "ev-body", `${r.decision || ""} ${r.detail || JSON.stringify(r.params || {})}`.slice(0, 180)));
+      list.append(li);
+    }
+    if (!execRows.length && !sysRows.length) list.append(node("li", "muted", "No audit records yet."));
+  } catch (err) {
+    list.replaceChildren(node("li", "muted", `Audit error: ${err.message}`));
+  }
+}
+
+// ── Memory Brain ──────────────────────────────────────────────────────────────
+
+async function loadMemoryPane() {
+  const body = $("#memory-pane-body");
+  if (!body) return;
+  try {
+    const data = await api("/api/memory/facts");
+    const facts = Array.isArray(data?.facts) ? data.facts : [];
+    const procedures = Array.isArray(data?.procedures) ? data.procedures : [];
+    const reflexions = Array.isArray(data?.reflexions) ? data.reflexions : [];
+    const hints = Array.isArray(data?.hints) ? data.hints : [];
+    body.replaceChildren();
+
+    body.append(node("div", "subhead", `SEMANTIC FACTS (${facts.length})`));
+    if (!facts.length) {
+      body.append(node("div", "muted", "No structured semantic facts saved yet."));
+    } else {
+      for (const f of facts) {
+        const row = node("div", "fact-row");
+        row.append(node("span", "", `[${f.category}] ${f.key} = ${f.value}`));
+        const del = node("button", "hud-btn ghost xs", "Delete");
+        del.addEventListener("click", async () => {
+          await api(`/api/memory/facts/${encodeURIComponent(f.category)}/${encodeURIComponent(f.key)}`, { method: "DELETE" });
+          loadMemoryPane();
+        });
+        row.append(del);
+        body.append(row);
+      }
+    }
+
+    if (procedures.length) {
+      body.append(node("div", "subhead", `PROCEDURAL PLAYBOOKS (${procedures.length})`));
+      for (const p of procedures.slice(0, 15)) {
+        const row = node("div", "fact-row");
+        row.append(node("span", "", `${p.name || p.trigger}: ${p.description || (p.tool_chain || []).join(" -> ")}`));
+        body.append(row);
+      }
+    }
+    if (reflexions.length) {
+      body.append(node("div", "subhead", `REFLEXION LESSONS (${reflexions.length})`));
+      for (const r of reflexions.slice(0, 15)) {
+        const row = node("div", "fact-row");
+        row.append(node("span", "", `[${r.tool || "tool"}] ${r.lesson || r.error || ""}`));
+        body.append(row);
+      }
+    }
+    if (hints.length) {
+      body.append(node("div", "subhead", `LEARNED HINTS (${hints.length})`));
+      for (const h of hints.slice(0, 10)) {
+        const row = node("div", "fact-row");
+        row.append(node("span", "", typeof h === "string" ? h : JSON.stringify(h)));
+        body.append(row);
+      }
+    }
+  } catch (err) {
+    body.replaceChildren(node("div", "muted", `Memory error: ${err.message}`));
+  }
+}
+
+// ── Plugins, MCP, Schedules & Watcher ─────────────────────────────────────────
+
+async function loadPlugins() {
+  const box = $("#plugins-list");
+  if (!box) return;
+  try {
+    const [plugins, mcp] = await Promise.all([
+      api("/api/plugins"),
+      api("/api/mcp/servers").catch(() => ({ servers: [] })),
+    ]);
+    const list = Array.isArray(plugins) ? plugins : [];
+    const onCount = list.filter((p) => p.ok || p.enabled || p.loaded).length;
+    if ($("#plugins-summary")) $("#plugins-summary").textContent = `${onCount}/${list.length} active · ${(mcp?.servers || []).length} MCP`;
+    box.replaceChildren();
+    for (const p of list) {
+      const isOk = Boolean(p.ok || p.loaded || p.enabled);
+      const tCount = typeof p.tools === "number" ? p.tools : (Array.isArray(p.tools) ? p.tools.length : (p.tool_count ?? 0));
+      const card = node("div", `plugin-card${isOk ? " on" : ""}`);
+      const top = node("div", "top");
+      top.append(node("span", "", p.name));
+      top.append(node("span", `badge ${isOk ? "ok" : p.error ? "bad" : ""}`, p.loaded ? "LOADED" : p.ok ? "ONLINE" : p.enabled ? "ON" : p.error ? "ERR" : "OFF"));
+      card.append(top);
+      card.append(node("div", "muted", `${p.kind || p.category || "plugin"} · ${tCount} tools`));
+      box.append(card);
+    }
+    for (const s of (mcp?.servers || [])) {
+      const card = node("div", `plugin-card${s.enabled ? " on" : ""}`);
+      const top = node("div", "top");
+      top.append(node("span", "", `MCP: ${s.name}`));
+      top.append(node("span", `badge ${s.connected ? "ok" : s.enabled ? "warn" : ""}`, s.connected ? "CONNECTED" : s.enabled ? "ENABLED" : "OFF"));
+      card.append(top);
+      card.append(node("div", "muted", `${s.transport || "stdio"}`));
+      box.append(card);
+    }
+  } catch (err) {
+    box.replaceChildren(node("div", "muted", `Plugin load error: ${err.message}`));
+  }
+}
+
+async function loadSchedules() {
+  const list = $("#schedules-list");
+  if (!list) return;
+  try {
+    const data = await api("/api/schedules");
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    list.replaceChildren();
+    if (!jobs.length) {
+      list.append(node("li", "muted", "No scheduled jobs configured."));
       return;
     }
-    const rec = new SpeechRec();
-    rec.lang = "en-US";
-    rec.interimResults = false;
-    state.speechRec = rec;
-    btn?.classList.add("recording");
-    setLiveStatus("Listening…");
-    rec.onresult = (ev) => {
-      const text = ev.results?.[0]?.[0]?.transcript || "";
-      if (text) {
-        const input = $("#message");
-        input.value = (input.value ? input.value + " " : "") + text;
-      }
-    };
-    rec.onend = () => {
-      state.speechRec = null;
-      btn?.classList.remove("recording");
-      setLiveStatus("Ready");
-    };
-    rec.start();
-    return;
-  }
-  setLiveStatus("Browser voice unavailable");
+    for (const j of jobs) {
+      const li = node("li", `ev-item ${j.enabled ? "wa" : ""}`);
+      const top = node("div", "ev-top");
+      top.append(node("span", "ev-type", j.name || j.id));
+      top.append(node("span", `badge ${j.enabled ? "ok" : ""}`, j.enabled ? "ACTIVE" : "PAUSED"));
+      li.append(top);
+      li.append(node("div", "ev-body", `${j.tool || ""} · ${JSON.stringify(j.schedule || {})}`));
+      list.append(li);
+    }
+  } catch { /* ignore */ }
 }
 
-// ── Init & Event Binding ──────────────────────────────────────────────────────
-
-function bindEvents() {
-  $("#chat-form").addEventListener("submit", sendMessage);
-  $("#message").addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      $("#chat-form").requestSubmit();
+async function loadWatcher() {
+  const list = $("#watcher-list");
+  if (!list) return;
+  try {
+    const data = await api("/api/system/watcher/events?limit=30");
+    const events = Array.isArray(data?.events) ? data.events : [];
+    list.replaceChildren();
+    if (!events.length) {
+      list.append(node("li", "muted", "No file watcher events yet."));
+      return;
     }
+    for (const e of events) {
+      const li = node("li", "ev-item step");
+      const top = node("div", "ev-top");
+      top.append(node("span", "ev-type", e.event_type || e.kind || "file"));
+      top.append(node("span", "ev-time", fmtTime(e.timestamp)));
+      li.append(top);
+      li.append(node("div", "ev-body", e.path || e.src_path || JSON.stringify(e)));
+      list.append(li);
+    }
+  } catch { /* ignore */ }
+}
+
+// ── Persistent Real-Time WebSocket Stream ─────────────────────────────────────
+
+function setWsBadge(live, label) {
+  const el = $("#ws-status");
+  if (!el) return;
+  el.className = `ws-badge${live ? " live" : ""}`;
+  el.replaceChildren(node("span", "ws-dot"), document.createTextNode(label));
+}
+
+function connectEventsWs() {
+  try {
+    if (state.eventsWs) { state.eventsWs.close(); state.eventsWs = null; }
+  } catch { /* ignore */ }
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const tok = localStorage.getItem(TOKEN_KEY) || "";
+  const qs = tok ? `?token=${encodeURIComponent(tok)}` : "";
+  const ws = new WebSocket(`${proto}://${location.host}/api/ws/__events__${qs}`);
+  state.eventsWs = ws;
+
+  ws.onopen = () => {
+    state.wsRetryMs = 1200;
+    setWsBadge(true, "WS LIVE");
+  };
+
+  ws.onmessage = (msg) => {
+    let ev;
+    try { ev = JSON.parse(msg.data); } catch { return; }
+    const type = String(ev.type || "");
+    const p = ev.data || ev.payload || {};
+    pushLiveEvent({ type, timestamp: ev.timestamp || new Date().toISOString(), source: ev.source || "ws", payload: p });
+
+    if (type === "whatsapp.received") {
+      state.waLivePending.set(p.session_id || p.sender_last4 || "live", {
+        sender_last4: p.sender_last4,
+        session_id: p.session_id,
+        message: p.message,
+        sent_at: p.sent_at || ev.timestamp,
+      });
+      if (state.activeView !== "whatsapp") {
+        const b = $("#badge-wa");
+        if (b) { b.textContent = String((Number(b.textContent) || 0) + 1); b.classList.remove("hidden"); }
+      }
+      setCoreState("wa", "WA INBOUND", "RECEIVED", `CHANNEL: WA •••${p.sender_last4 || ""}`, "MODEL: ROUTING…", p.message || "", { in: "active" });
+      renderWhatsAppList();
+    } else if (type === "whatsapp.inbound") {
+      state.waLivePending.delete(p.session_id || p.sender_last4 || "live");
+      setCoreState("idle", "WA REPLIED", "STANDBY", `CHANNEL: WA •••${p.sender_last4 || ""}`, p.decision || "done", p.reply || "", { in: "done", route: "done", think: "done", exec: "done", out: "done" });
+      loadWhatsAppTrace();
+    } else if (type === "agent.received") {
+      setCoreState("thinking", "PLANNING", "ROUTING", `CHANNEL: ${p.session_id || "AGENT"}`, `REQ: ${p.requested_backend || "AUTO"}`, p.goal || "", { in: "done", route: "active" });
+    } else if (type === "agent.thinking") {
+      setCoreState("thinking", "THINKING", p.intent?.toUpperCase() || "PLAN", `RUN: ${p.run_id}`, `MODEL: ${String(p.backend || "auto").toUpperCase()} (${fmtMs(p.plan_ms)})`, p.thinking || p.goal_summary || "", { in: "done", route: "done", think: "active" });
+    } else if (type === "agent.step_start") {
+      setCoreState("executing", "EXECUTING", `STEP #${p.step?.id || ""}`, `TOOL: ${p.step?.tool || ""}`, undefined, JSON.stringify(p.step?.arguments || {}), { in: "done", route: "done", think: "done", exec: "active" });
+    } else if (type === "agent.step_repair") {
+      setCoreState("thinking", "SELF-REPAIR", "PIVOTING", `FROM: ${p.from_tool}`, `TO: ${p.to_tool}`, p.reason || "", { in: "done", route: "done", think: "warn", exec: "active" });
+    } else if (type === "agent.awaiting_approval") {
+      showApprovalBanner(p.run_id, p.step, "");
+    } else if (type === "agent.done") {
+      if (state.pendingApproval && state.pendingApproval.run_id === p.run_id) hideApprovalBanner();
+      setCoreState(p.status === "failed" ? "error" : "idle", p.status === "failed" ? "FAILED" : "COMPLETE", "STANDBY", `RUN: ${p.run_id}`, `MODEL: ${String(p.backend || "auto").toUpperCase()}`, (p.final_answer || "").slice(0, 180), { in: "done", route: "done", think: "done", exec: "done", out: "done" });
+      loadRuns();
+      loadWhatsAppTrace();
+    } else if (type === "system.alert" || type === "schedule.failed") {
+      showAlert(`${type}: ${prettyJson(p, 160)}`);
+    }
+  };
+
+  ws.onclose = () => {
+    setWsBadge(false, "RECONNECT");
+    setTimeout(connectEventsWs, state.wsRetryMs);
+    state.wsRetryMs = Math.min(12000, Math.round(state.wsRetryMs * 1.5));
+  };
+  ws.onerror = () => ws.close();
+}
+
+// ── Wire Controls & Boot ──────────────────────────────────────────────────────
+
+function bindUI() {
+  if ($("#session-label")) $("#session-label").textContent = state.sessionId;
+
+  $$(".nav-btn").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
+
+  $("#token-btn")?.addEventListener("click", () => {
+    $("#auth-banner")?.classList.toggle("hidden");
+    $("#token-input")?.focus();
   });
 
-  $("#auth-form")?.addEventListener("submit", (event) => {
-    event.preventDefault();
+  $("#auth-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
     const val = ($("#token-input")?.value || "").trim();
     if (!val) return;
     localStorage.setItem(TOKEN_KEY, val);
     $("#token-input").value = "";
     hideAuthBanner();
-    connectEventsStream();
-    loadModels();
-    loadRuntime();
-    loadHistory();
+    connectEventsWs();
+    await bootData();
   });
 
-  $("#dismiss-alert")?.addEventListener("click", () => {
-    state.alertDismissed = true;
-    $("#runtime-alert")?.classList.add("hidden");
+  $("#dismiss-alert")?.addEventListener("click", () => $("#runtime-alert")?.classList.add("hidden"));
+  $("#approval-yes-btn")?.addEventListener("click", () => resolveApproval(true));
+  $("#approval-no-btn")?.addEventListener("click", () => resolveApproval(false));
+
+  $("#kill-all-btn")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/agent/kill_all", { method: "POST", body: JSON.stringify({}) });
+      showAlert(`Global Kill Switch triggered — cancelled ${res.cancelled_count ?? (res.cancelled || []).length} run(s).`);
+      hideApprovalBanner();
+      setCoreState("error", "KILLED", "HALTED", "CHANNEL: KILL", "ALL STOPPED", "All running & pending tasks halted.");
+      loadRuns();
+    } catch (err) {
+      showAlert(`Kill All failed: ${err.message}`);
+    }
   });
 
-  $("#refresh-models").addEventListener("click", loadModels);
-  $("#refresh-runtime").addEventListener("click", loadRuntime);
-  $("#refresh-activity")?.addEventListener("click", loadActivity);
-  $("#clear-activity")?.addEventListener("click", clearActivityHistory);
-  $("#refresh-plugins")?.addEventListener("click", loadRuntime);
+  $("#cancel-live")?.addEventListener("click", async () => {
+    if (state.activeRunId) {
+      await api("/api/agent/cancel", { method: "POST", body: JSON.stringify({ run_id: state.activeRunId }) }).catch(() => {});
+    }
+  });
+
+  $("#chat-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const box = $("#message");
+    const text = box.value;
+    box.value = "";
+    sendChat(text);
+  });
+
+  $("#message")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      $("#chat-form")?.requestSubmit();
+    }
+  });
+
+  $$(".quick-chip").forEach((c) => c.addEventListener("click", () => sendChat(c.dataset.prompt)));
+
+  $("#new-chat")?.addEventListener("click", () => {
+    state.sessionId = "web-" + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem(SESSION_KEY, state.sessionId);
+    if ($("#session-label")) $("#session-label").textContent = state.sessionId;
+    $("#transcript")?.replaceChildren(node("div", "empty", "New session started. Ready for commands."));
+  });
+
+  $("#clear-chat")?.addEventListener("click", async () => {
+    await api("/api/chat/clear", { method: "POST", body: JSON.stringify({ session_id: state.sessionId }) }).catch(() => {});
+    $("#transcript")?.replaceChildren(node("div", "empty", "Chat history cleared."));
+  });
+
+  $("#clear-wa")?.addEventListener("click", async () => {
+    await api("/api/chat/clear", { method: "POST", body: JSON.stringify({ scope: "whatsapp" }) }).catch(() => {});
+    state.waTrace = [];
+    state.waLivePending.clear();
+    state.selectedWaIndex = -1;
+    renderWhatsAppList();
+    $("#wa-xray-body")?.replaceChildren(node("div", "empty", "WhatsApp history cleared."));
+  });
+
+  $("#clear-activity")?.addEventListener("click", async () => {
+    await api("/api/chat/clear", { method: "POST", body: JSON.stringify({ scope: "worklists" }) }).catch(() => {});
+    loadRuns();
+  });
+
+  $("#refresh-models")?.addEventListener("click", loadModels);
+  $("#refresh-models-2")?.addEventListener("click", loadModels);
+  $("#refresh-runtime")?.addEventListener("click", loadSystemTelemetry);
+  $("#refresh-system")?.addEventListener("click", () => { loadSystemTelemetry(); loadProcesses(); loadAudit(); });
+  $("#refresh-events")?.addEventListener("click", loadEventsRecent);
+  $("#event-filter")?.addEventListener("change", renderEventStream);
+  $("#refresh-wa")?.addEventListener("click", () => { loadWhatsAppStatus(); loadWhatsAppTrace(); });
+  $("#refresh-runs")?.addEventListener("click", loadRuns);
+  $("#refresh-audit")?.addEventListener("click", loadAudit);
+  $("#proc-filter")?.addEventListener("input", renderProcesses);
   $("#refresh-memory-pane")?.addEventListener("click", loadMemoryPane);
-  $("#fact-form")?.addEventListener("submit", saveMemoryFact);
-  $("#kill-all-btn")?.addEventListener("click", killAllRuns);
-  $("#clear-chat")?.addEventListener("click", clearCurrentChat);
-  $("#new-chat")?.addEventListener("click", startNewChat);
-  $("#cancel-live")?.addEventListener("click", cancelActiveRun);
-  $("#mic-btn")?.addEventListener("click", toggleMic);
-  $("#memory-form")?.addEventListener("submit", searchMemory);
-  $("#backend-select").addEventListener("change", () => {
-    renderBackends();
-    renderRouting();
+  $("#refresh-plugins")?.addEventListener("click", loadPlugins);
+  $("#refresh-schedules")?.addEventListener("click", loadSchedules);
+  $("#refresh-watcher")?.addEventListener("click", loadWatcher);
+
+  $("#memory-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = ($("#memory-query")?.value || "").trim();
+    if (!q) return;
+    const list = $("#memory-results");
+    list.replaceChildren(node("li", "muted", "Recalling…"));
+    try {
+      const res = await api("/api/memory/recall", { method: "POST", body: JSON.stringify({ session_id: state.sessionId, query: q, top_k: 10 }) });
+      const items = Array.isArray(res?.memories) ? res.memories : [];
+      list.replaceChildren();
+      if (!items.length) return list.append(node("li", "muted", "No matching memories found."));
+      for (const m of items) {
+        const li = node("li", "wa-item");
+        li.append(node("div", "wa-msg", m.summary || m.content || JSON.stringify(m)));
+        li.append(node("div", "wa-foot", `${m.tier || "memory"} · score=${Number(m.score || 0).toFixed(2)}`));
+        list.append(li);
+      }
+    } catch (err) {
+      list.replaceChildren(node("li", "muted", `Recall error: ${err.message}`));
+    }
   });
 
-  for (const chip of $$(".quick-chip")) {
-    chip.addEventListener("click", () => {
-      const promptText = chip.getAttribute("data-prompt") || "";
-      const input = $("#message");
-      if (input) {
-        input.value = promptText;
-        input.focus();
-      }
-    });
-  }
-
-  for (const tab of $$(".tab")) {
-    tab.addEventListener("click", () => {
-      const target = tab.getAttribute("data-tab");
-      for (const t of $$(".tab")) {
-        const active = t === tab;
-        t.classList.toggle("active", active);
-        t.setAttribute("aria-selected", active ? "true" : "false");
-      }
-      for (const pane of $$(".tab-pane")) {
-        pane.classList.toggle("active", pane.id === `pane-${target}`);
-      }
-      if (target === "memory") loadMemoryPane();
-    });
-  }
-
-  for (const pill of $$(".filter-pills .pill")) {
-    pill.addEventListener("click", () => {
-      state.activityFilter = pill.getAttribute("data-filter") || "all";
-      for (const p of $$(".filter-pills .pill")) {
-        p.classList.toggle("active", p === pill);
-      }
-      renderActivityFeed();
-    });
-  }
-}
-
-function init() {
-  $("#session-label").textContent = state.sessionId;
-  bindEvents();
-  loadModels();
-  loadRuntime();
-  loadHistory();
-  connectEventsStream();
-  setInterval(loadRuntime, 30000);
-  setInterval(loadActivity, 10000);
-}
-
-async function killAllRuns() {
-  try {
-    const res = await api("/api/agent/kill_all", { method: "POST", body: JSON.stringify({}) });
-    state.pendingApprovalRunId = null;
-    state.activeRunId = null;
-    $("#cancel-live")?.classList.add("hidden");
-    setLiveStatus(`Kill Switch: stopped ${res.cancelled_count || 0} run(s)`);
-    loadActivity();
-  } catch (err) {
-    setLiveStatus(`Kill failed: ${err.message}`);
-  }
-}
-
-async function loadMemoryPane() {
-  const box = $("#memory-pane-body");
-  if (!box) return;
-  try {
-    const data = await api("/api/memory/facts");
-    box.replaceChildren();
-    const facts = Array.isArray(data.facts) ? data.facts : [];
-    const hist = Array.isArray(data.history) ? data.history : [];
-    const procs = Array.isArray(data.procedures) ? data.procedures : [];
-    const refs = Array.isArray(data.reflexions) ? data.reflexions : [];
-
-    const addGroup = (title, items, renderItem) => {
-      const h = node("div", "mem-section-title", `${title} (${items.length})`);
-      box.append(h);
-      if (!items.length) {
-        box.append(node("div", "muted", "None yet."));
-        return;
-      }
-      const ul = node("ul", "memory-results");
-      for (const item of items.slice(0, 20)) ul.append(renderItem(item));
-      box.append(ul);
-    };
-
-    addGroup("Active Facts", facts, (f) => {
-      const li = node("li", "memory-item fact-row");
-      const textWrap = node("div", "");
-      textWrap.append(node("div", "mem-meta", `${f.category} · ${f.key}`));
-      textWrap.append(node("div", "mem-text", String(f.value || "")));
-      const delBtn = node("button", "ghost", "Delete");
-      delBtn.type = "button";
-      delBtn.addEventListener("click", async () => {
-        await api(`/api/memory/facts/${encodeURIComponent(f.category)}/${encodeURIComponent(f.key)}`, { method: "DELETE" });
-        loadMemoryPane();
-      });
-      li.append(textWrap, delBtn);
-      return li;
-    });
-
-    addGroup("Superseded History", hist, (hItem) => {
-      const li = node("li", "memory-item");
-      li.append(node("div", "mem-meta", `${hItem.category} · ${hItem.key} (replaced)`));
-      li.append(node("div", "mem-text", String(hItem.value || "")));
-      return li;
-    });
-
-    addGroup("Procedural Playbooks", procs, (p) => {
-      const li = node("li", "memory-item");
-      li.append(node("div", "mem-meta", p.name || "playbook"));
-      li.append(node("div", "mem-text", String(p.playbook || "")));
-      return li;
-    });
-
-    addGroup("Reflexion Lessons", refs, (r) => {
-      const li = node("li", "memory-item");
-      li.append(node("div", "mem-meta", r.tool || "lesson"));
-      li.append(node("div", "mem-text", String(r.rule || "")));
-      return li;
-    });
-  } catch (err) {
-    box.replaceChildren(node("div", "step-err", `Failed to load memory: ${err.message}`));
-  }
-}
-
-async function saveMemoryFact(event) {
-  event.preventDefault();
-  const category = ($("#fact-category")?.value || "user").trim() || "user";
-  const key = ($("#fact-key")?.value || "").trim();
-  const value = ($("#fact-value")?.value || "").trim();
-  if (!key || !value) return;
-  try {
+  $("#fact-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
     await api("/api/memory/facts", {
       method: "POST",
-      body: JSON.stringify({ category, key, value }),
+      body: JSON.stringify({
+        category: $("#fact-category").value.trim(),
+        key: $("#fact-key").value.trim(),
+        value: $("#fact-value").value.trim(),
+      }),
     });
     $("#fact-key").value = "";
     $("#fact-value").value = "";
     loadMemoryPane();
-  } catch (err) {
-    setLiveStatus(`Save fact failed: ${err.message}`);
-  }
+  });
+
+  $("#mic-btn")?.addEventListener("click", async () => {
+    const btn = $("#mic-btn");
+    if (state.mediaRecorder && state.mediaRecorder.state === "recording") {
+      state.mediaRecorder.stop();
+      btn.textContent = "MIC";
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      state.recordingChunks = [];
+      const mr = new MediaRecorder(stream);
+      mr.ondataavailable = (ev) => { if (ev.data.size) state.recordingChunks.push(ev.data); };
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(state.recordingChunks, { type: "audio/webm" });
+        const reader = new FileReader();
+        reader.onloadend = async () => {
+          const b64 = String(reader.result || "").split(",")[1] || "";
+          try {
+            const stt = await api("/api/stt/transcribe", { method: "POST", body: JSON.stringify({ audio_b64: b64 }) });
+            if (stt?.text) { $("#message").value = stt.text; $("#message").focus(); }
+          } catch (err) {
+            showAlert(`STT error: ${err.message}`);
+          }
+        };
+        reader.readAsDataURL(blob);
+      };
+      mr.start();
+      state.mediaRecorder = mr;
+      btn.textContent = "STOP";
+    } catch (err) {
+      showAlert(`Microphone unavailable: ${err.message}`);
+    }
+  });
 }
 
-document.addEventListener("DOMContentLoaded", init);
+async function bootData() {
+  await Promise.allSettled([
+    loadModels(),
+    loadSystemTelemetry(),
+    loadEventsRecent(),
+    loadWhatsAppStatus(),
+    loadWhatsAppTrace(),
+    loadRuns(),
+  ]);
+}
+
+function startClock() {
+  const tick = () => {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    if ($("#nav-clock")) $("#nav-clock").textContent = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  tick();
+  setInterval(tick, 1000);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  bindUI();
+  startClock();
+  connectEventsWs();
+  bootData();
+  setInterval(() => {
+    if (document.hidden) return;
+    loadSystemTelemetry();
+    if (state.activeView === "whatsapp") loadWhatsAppTrace();
+    if (state.activeView === "system") loadProcesses();
+  }, 5000);
+});

@@ -74,6 +74,8 @@ class ChatResponse(BaseModel):
     status: Optional[str] = None
     steps: Optional[list[dict[str, Any]]] = None
     pending_step: Optional[dict[str, Any]] = None
+    thinking: Optional[str] = None
+    trace: Optional[list[dict[str, Any]]] = None
     agents_used: Optional[list[str]] = None
     sent_at: Optional[str] = None
     replied_at: Optional[str] = None
@@ -541,6 +543,8 @@ async def chat(req: ChatRequest):
             status=payload["status"],
             steps=payload["steps"],
             pending_step=payload["pending_step"],
+            thinking=payload.get("thinking") or "",
+            trace=payload.get("trace") or [],
             agents_used=payload.get("agents_used") or [],
             sent_at=payload.get("sent_at") or sent_at,
             replied_at=replied_at,
@@ -764,6 +768,51 @@ async def gateway_activity(limit: int = 15):
         "events": recent_events,
         "alerts": list(_state.get("proactive_alerts") or [])[:limit],
     }
+
+
+@router.get("/api/events/recent")
+async def events_recent(limit: int = 120, prefix: str = ""):
+    """Return recent EventBus events (full payload) for live HUD observability."""
+    events_bus = _state.get("events")
+    if events_bus is None:
+        return {"events": [], "count": 0}
+    cap = max(1, min(int(limit or 120), 500))
+    pref = str(prefix or "").strip()
+    items = list(getattr(events_bus, "history", []) or [])
+    if pref:
+        items = [ev for ev in items if str(ev.type).startswith(pref)]
+    selected = [ev.to_dict() for ev in items[-cap:]]
+    selected.reverse()
+    return {"events": selected, "count": len(selected)}
+
+
+@router.get("/api/audit/recent")
+async def audit_recent(limit: int = 80):
+    """Return recent SQLite execution_audit rows and system_audit.jsonl events."""
+    cap = max(1, min(int(limit or 80), 300))
+    orchestrator = _state.get("orchestrator")
+    exec_rows = (
+        orchestrator.list_execution_audit(limit=cap)
+        if orchestrator is not None and hasattr(orchestrator, "list_execution_audit")
+        else []
+    )
+    sys_rows: list[dict[str, Any]] = []
+    from pathlib import Path
+    from jarvis_one.platform.paths import REPO_ROOT
+
+    audit_path = REPO_ROOT / "data/logs/system_audit.jsonl"
+    if audit_path.is_file():
+        try:
+            lines = audit_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for raw in reversed(lines[-cap:]):
+                if raw.strip():
+                    try:
+                        sys_rows.append(json.loads(raw))
+                    except json.JSONDecodeError:
+                        continue
+        except OSError:
+            pass
+    return {"execution": exec_rows, "system": sys_rows}
 
 
 @router.get("/api/memory/history")
@@ -2130,6 +2179,34 @@ async def whatsapp_chats(limit: int = 30):
     recent_fn = getattr(wa_plugin, "recent_activity", None)
     items = recent_fn(limit=max(1, min(int(limit or 30), 200))) if callable(recent_fn) else []
     return {"items": items, "count": len(items)}
+
+
+@router.get("/api/whatsapp/trace")
+async def whatsapp_trace(limit: int = 40):
+    """Join recent WhatsApp chats with their matching WorklistRun trace, model, thinking & steps."""
+    reg = _state.get("plugin_registry")
+    if reg is None:
+        return {"items": [], "count": 0}
+    ensure_fn = getattr(reg, "ensure_tool", None)
+    if callable(ensure_fn):
+        try:
+            await ensure_fn("whatsapp.status")
+        except Exception:  # noqa: BLE001
+            pass
+    wa_plugin = reg.plugins.get("whatsapp_bridge")
+    recent_fn = getattr(wa_plugin, "recent_activity", None) if wa_plugin is not None else None
+    items = recent_fn(limit=max(1, min(int(limit or 40), 150))) if callable(recent_fn) else []
+    orchestrator = _state.get("orchestrator")
+    joined: list[dict[str, Any]] = []
+    for item in items:
+        row = dict(item)
+        rid = row.get("run_id")
+        if rid and orchestrator is not None:
+            run_obj = orchestrator.get_run(str(rid))
+            if run_obj is not None:
+                row["run"] = run_obj.to_dict()
+        joined.append(row)
+    return {"items": joined, "count": len(joined)}
 
 
 # ── WebSocket ────────────────────────────────────────────────────────────────

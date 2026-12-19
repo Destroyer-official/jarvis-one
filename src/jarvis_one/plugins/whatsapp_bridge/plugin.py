@@ -1227,6 +1227,17 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         is_forwarded = bool(forwarded or quoted) or self._payload_forwarded(kwargs)
         stripped = message.strip()
         sent_at = _now().isoformat()
+        t_inbound = time.monotonic()
+        if self._is_allowlisted(sender_norm) and not is_group and stripped:
+            await self._publish(
+                "whatsapp.received",
+                {
+                    "session_id": self._session_id(sender_norm, chat_id_str),
+                    "sender_last4": _sender_last4(sender_norm),
+                    "message": redact(stripped[:300]),
+                    "sent_at": sent_at,
+                },
+            )
 
         result = await self._dispatch_inbound(
             sender_norm=sender_norm,
@@ -1238,9 +1249,15 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             no_identity=no_identity,
         )
         replied_at = _now().isoformat()
+        duration_ms = round((time.monotonic() - t_inbound) * 1000.0, 1)
         reply = result["reply"]
         decision = result["decision"]
         outcome = result["outcome"]
+        run_id_val = (
+            (result.get("extra") or {}).get("run_id")
+            if isinstance(result.get("extra"), Mapping)
+            else None
+        )
         self._audit(
             decision=decision,
             sender_norm=sender_norm,
@@ -1257,8 +1274,16 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             "whatsapp.inbound",
             {
                 "sender_sha256_12": _hash12(sender_norm),
+                "sender_last4": _sender_last4(sender_norm),
+                "session_id": self._session_id(sender_norm, chat_id_str),
+                "message": redact(stripped[:300]) if self._is_allowlisted(sender_norm) else "",
+                "reply": redact(str(reply or "")[:500]) if self._is_allowlisted(sender_norm) else "",
                 "decision": decision,
                 "outcome": outcome,
+                "run_id": run_id_val,
+                "sent_at": sent_at,
+                "replied_at": replied_at,
+                "duration_ms": duration_ms,
             },
         )
         if self._is_allowlisted(sender_norm) and decision not in {
@@ -1272,15 +1297,14 @@ class WhatsAppBridgePlugin(JarvisPlugin):
                 "timestamp": replied_at,
                 "sent_at": sent_at,
                 "replied_at": replied_at,
+                "duration_ms": duration_ms,
                 "session_id": self._session_id(sender_norm, chat_id_str),
                 "sender_last4": _sender_last4(sender_norm),
                 "message": redact(stripped[:500]),
                 "reply": redact(str(reply or "")[:1000]),
                 "decision": decision,
                 "outcome": outcome,
-                "run_id": (result.get("extra") or {}).get("run_id")
-                if isinstance(result.get("extra"), Mapping)
-                else None,
+                "run_id": run_id_val,
             }
             self._live_feed.append(feed_entry)
             self._append_persisted_history(feed_entry)

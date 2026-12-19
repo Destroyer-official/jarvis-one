@@ -374,6 +374,8 @@ class WorklistRun:
     pending_step_id: Optional[int] = None
     backend_used: Optional[str] = None
     model_used: Optional[str] = None
+    thinking: str = ""
+    trace: list[dict[str, Any]] = field(default_factory=list)
     available: bool = True
     degraded_reason: Optional[str] = None
     errors: list[str] = field(default_factory=list)
@@ -417,6 +419,8 @@ class WorklistRun:
             "final_answer": self.final_answer,
             "backend": self.backend_used,
             "model": self.model_used,
+            "thinking": self.thinking,
+            "trace": list(self.trace[-120:]),
             "available": self.available,
             "degraded_reason": self.degraded_reason,
             "errors": list(self.errors),
@@ -1406,6 +1410,29 @@ class WorklistOrchestrator:
             return _make("system.files", f"List files in {folder}", {"folder": folder})
         return None
 
+    @staticmethod
+    def _extract_thinking(res: Mapping[str, Any]) -> str:
+        for key in ("thinking", "reasoning", "reasoning_content"):
+            val = res.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()[:2000]
+        raw = str(res.get("content") or res.get("raw_content") or "")
+        match = re.search(r"<think>([\s\S]*?)</think>", raw, re.IGNORECASE)
+        if match:
+            return match.group(1).strip()[:2000]
+        return ""
+
+    @staticmethod
+    def _record_trace(run: WorklistRun, stage: str, **fields: Any) -> None:
+        entry: dict[str, Any] = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "stage": stage,
+            **fields,
+        }
+        run.trace.append(entry)
+        if len(run.trace) > 120:
+            del run.trace[: len(run.trace) - 120]
+
     async def _plan(
         self,
         *,
@@ -1419,6 +1446,8 @@ class WorklistOrchestrator:
         forbid_dangerous: bool = False,
     ) -> tuple[str, str, list[WorklistStep], Optional[str], Optional[str], Optional[str]]:
         if self.models is None:
+            self._last_plan_thinking = ""
+            self._last_plan_source = "unavailable"
             return "chat", goal, [], None, None, "model router unavailable"
 
         if (
@@ -1426,6 +1455,8 @@ class WorklistOrchestrator:
             and not _ACTION_HINT_RE.search(goal)
             and not _URL_OR_FILE_EXT_RE.search(goal)
         ):
+            self._last_plan_thinking = "Direct chat intent matched (fast conversational route)."
+            self._last_plan_source = "chat-shortcut"
             return "chat", goal, [], None, None, None
 
         if self._enabled_mcp_servers() and not self._mcp_tools_cache:
@@ -1443,6 +1474,8 @@ class WorklistOrchestrator:
                     and not (forbid_dangerous and st.safety == "dangerous")
                 ]
                 if allowed:
+                    self._last_plan_thinking = f"0 ms deterministic fast-path matched: {summary}"
+                    self._last_plan_source = "fast-path"
                     return "action", summary, allowed, "deterministic", "fast-path", None
 
         menu = self.select_tool_menu(
@@ -1490,6 +1523,8 @@ class WorklistOrchestrator:
 
         backend_used = res.get("backend")
         model_used = res.get("model")
+        self._last_plan_thinking = self._extract_thinking(res)
+        self._last_plan_source = str(backend_used or "router")
         parsed = res.get("parsed")
         if parsed is None:
             try:
@@ -2351,6 +2386,7 @@ class WorklistOrchestrator:
                 run.status = "awaiting_approval"
                 run.pending_step_id = step.id
                 run.replied_at = datetime.now(timezone.utc).isoformat()
+                self._record_trace(run, "awaiting_approval", step_id=step.id, tool=step.tool, title=step.title)
                 await self._emit(
                     "agent.awaiting_approval",
                     {"run_id": run.run_id, "session_id": run.session_id, "step": step.to_dict()},
@@ -2359,6 +2395,14 @@ class WorklistOrchestrator:
                 return run
 
             step.status = "running"
+            self._record_trace(
+                run,
+                "step_start",
+                step_id=step.id,
+                tool=step.tool,
+                title=step.title,
+                arguments=step.arguments,
+            )
             await self._emit(
                 "agent.step_start",
                 {"run_id": run.run_id, "session_id": run.session_id, "step": step.to_dict()},
@@ -2410,9 +2454,30 @@ class WorklistOrchestrator:
                     self._save_run(run)
                     return run
                 if failure:
+                    orig_tool = step.tool
                     repaired = await self._try_repair_step(run, step, failure, backend=backend)
                     if repaired is not None:
                         step.tool, step.arguments = repaired
+                        self._record_trace(
+                            run,
+                            "step_repair",
+                            step_id=step.id,
+                            from_tool=orig_tool,
+                            to_tool=step.tool,
+                            reason=str(failure)[:240],
+                            arguments=step.arguments,
+                        )
+                        await self._emit(
+                            "agent.step_repair",
+                            {
+                                "run_id": run.run_id,
+                                "session_id": run.session_id,
+                                "step_id": step.id,
+                                "from_tool": orig_tool,
+                                "to_tool": step.tool,
+                                "reason": str(failure)[:240],
+                            },
+                        )
                         result = await self._invoke_step_with_timeout(
                             step.tool, step.arguments, approved=explicitly_approved, run=run, backend=backend
                         )
@@ -2478,6 +2543,14 @@ class WorklistOrchestrator:
                         f"Recovered via {step.tool} with {json.dumps(step.arguments, default=str)[:140]}",
                         session_id=run.session_id,
                     )
+            self._record_trace(
+                run,
+                "step_done" if step.status == "done" else "step_failed",
+                step_id=step.id,
+                tool=step.tool,
+                duration_ms=round(step.duration_ms, 1),
+                error=step.error,
+            )
             await self._emit(
                 "agent.step_done",
                 {"run_id": run.run_id, "session_id": run.session_id, "step": step.to_dict()},
@@ -2495,12 +2568,37 @@ class WorklistOrchestrator:
                     extra_steps = await self._maybe_plan_followup(run, backend=backend)
                     if extra_steps:
                         run.steps.extend(extra_steps)
+                        self._record_trace(
+                            run,
+                            "replan",
+                            added_steps=len(extra_steps),
+                            tools=[s.tool for s in extra_steps],
+                        )
+                        await self._emit(
+                            "agent.replan",
+                            {
+                                "run_id": run.run_id,
+                                "session_id": run.session_id,
+                                "added_steps": len(extra_steps),
+                                "tools": [s.tool for s in extra_steps],
+                            },
+                        )
                         self._save_run(run)
                         await self._emit("agent.plan", run.to_dict())
 
+        self._record_trace(run, "synthesizing", backend=backend or run.backend_used)
         run.final_answer = await self._synthesize(run, backend=backend)
         run.replied_at = datetime.now(timezone.utc).isoformat()
         run.status = "failed" if (run.steps and all(s.status == "failed" for s in run.steps)) else "completed"
+        self._record_trace(
+            run,
+            "done",
+            status=run.status,
+            backend=run.backend_used,
+            model=run.model_used,
+            steps_done=sum(1 for s in run.steps if s.status == "done"),
+            steps_failed=sum(1 for s in run.steps if s.status == "failed"),
+        )
         if (
             run.status == "completed"
             and len([s for s in run.steps if s.status == "done"]) >= 2
@@ -2548,6 +2646,19 @@ class WorklistOrchestrator:
         resolved_history = self._recent_history_messages(
             session_id, limit=6, explicit_history=history
         )
+        await self._emit(
+            "agent.received",
+            {
+                "run_id": run_id,
+                "session_id": session_id,
+                "goal": goal[:400],
+                "requested_backend": backend,
+                "sent_at": sent_at,
+            },
+        )
+        t_plan = time.perf_counter()
+        self._last_plan_thinking = ""
+        self._last_plan_source = ""
         intent, goal_summary, steps, backend_used, model_used, degraded = await self._plan(
             goal=goal,
             session_id=session_id,
@@ -2558,6 +2669,8 @@ class WorklistOrchestrator:
             forbidden_prefixes=forbidden_prefixes,
             forbid_dangerous=forbid_dangerous,
         )
+        plan_ms = round((time.perf_counter() - t_plan) * 1000.0, 1)
+        plan_thinking = str(getattr(self, "_last_plan_thinking", "") or "")
         run = WorklistRun(
             run_id=run_id,
             session_id=session_id,
@@ -2567,6 +2680,7 @@ class WorklistOrchestrator:
             steps=steps,
             backend_used=backend_used,
             model_used=model_used,
+            thinking=plan_thinking,
             available=degraded is None,
             degraded_reason=degraded,
             auto_approve_caution=bool(auto_approve_caution),
@@ -2581,6 +2695,32 @@ class WorklistOrchestrator:
             max_replans=rolling_replans,
             sent_at=sent_at,
             history=resolved_history,
+        )
+        self._record_trace(run, "received", goal=goal[:400], session_id=session_id)
+        self._record_trace(
+            run,
+            "planned",
+            intent=intent,
+            goal_summary=goal_summary[:300],
+            backend=backend_used,
+            model=model_used,
+            plan_ms=plan_ms,
+            step_count=len(steps),
+            thinking=plan_thinking[:600] if plan_thinking else "",
+        )
+        await self._emit(
+            "agent.thinking",
+            {
+                "run_id": run.run_id,
+                "session_id": run.session_id,
+                "intent": intent,
+                "goal_summary": goal_summary[:300],
+                "backend": backend_used,
+                "model": model_used,
+                "plan_ms": plan_ms,
+                "step_count": len(steps),
+                "thinking": plan_thinking[:800],
+            },
         )
         self._save_run(run)
         await self._emit("agent.plan", run.to_dict())
