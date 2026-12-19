@@ -1414,7 +1414,7 @@ class WorklistOrchestrator:
             "1. intent='action' for live PC/OS/disks/apps/processes/files/Desktop/WhatsApp/screenshots/web/scheduling/plugins/teams. Never guess live data.\n"
             "2. Web search->research.deep_run; URL fetch->research.fetch_url; any PC drive/folder/Desktop/files (C:\\, D:\\, E:\\, etc.)->system.files/system.files_search/system.file_read; WhatsApp->whatsapp.send(to,path/text); "
             "memory->memory.remember/memory.recall/memory.graph_query; screen->automation.screenshot+vision.describe/omniparser.ground; missing tools->forge.create(mode='llm')->forge.enable; self-upgrade->forge.upgrade; "
-            "write/save text/JSON/code files directly->system.file_write(path,content) (auto-creates parent dirs; NEVER call system.mkdir on a file path); run Python/PowerShell commands->system.shell(argv=['python','-c',\"from pathlib import Path; ...\"]) (use argv list or forward slashes in Windows paths, NEVER Unix '&&' or cat/grep/rm); teams->agent.think/verify/collaborate.\n"
+            "write/save text/JSON/code files directly->system.file_write(path,content) (auto-creates parent dirs; NEVER call system.mkdir on a file path); run a Python script file->system.shell(argv=['python','D:/path/to/script.py']) (NEVER use read_text() to run a script); teams->agent.think/verify/collaborate.\n"
             "3. intent='chat' for greetings, personal facts ('remember...', 'my ...'), or recall ('what is my...').\n"
             f"4. Handle casual typos naturally. Max {max_steps} steps; use ONLY exact Available Tools names and arg keys.\n"
             'Ex: "send a.txt from desktop via whatsapp 9064140129" -> '
@@ -1556,6 +1556,21 @@ class WorklistOrchestrator:
         if len(run.trace) > 120:
             del run.trace[: len(run.trace) - 120]
 
+    @staticmethod
+    def _choose_plan_task_hint(goal: str) -> str:
+        low = str(goal or "").lower()
+        if any(
+            k in low
+            for k in (".py", ".js", ".ts", ".ps1", ".rs", ".sql", "python script", "write a script", "create a python", "code", "debug", "refactor", "regex", "patch")
+        ):
+            return "coding"
+        if len(low.split()) >= 18 or any(
+            k in low
+            for k in ("research", "collaborate", "team", "analyze", "compare", "forge", "upgrade", "multi-step", "workflow")
+        ):
+            return "reasoning"
+        return "tool_calling"
+
     async def _plan(
         self,
         *,
@@ -1630,17 +1645,23 @@ class WorklistOrchestrator:
             }
         else:
             schema = PLAN_SCHEMA
+        plan_hint = self._choose_plan_task_hint(goal)
         try:
-            res = await self.models.generate(
-                prompt,
-                system=system,
-                temperature=0.0,
-                max_tokens=1536,
-                backend=backend,
-                json_schema=schema,
-                smart=True if backend is None else None,
-                task_hint="tool_calling",
+            res = await asyncio.wait_for(
+                self.models.generate(
+                    prompt,
+                    system=system,
+                    temperature=0.0,
+                    max_tokens=1536,
+                    backend=backend,
+                    json_schema=schema,
+                    smart=True if backend is None else None,
+                    task_hint=plan_hint,
+                ),
+                timeout=60.0,
             )
+        except asyncio.TimeoutError:
+            return "chat", goal, [], None, None, f"planner timed out after 60s ({plan_hint})"
         except ModelRouterError as exc:
             return "chat", goal, [], None, None, str(exc)
 
@@ -2534,9 +2555,10 @@ class WorklistOrchestrator:
         prompt = "\n\n".join(prompt_parts)
         run._replans_used += 1
         try:
-            res = await self.models.generate(
-                prompt,
-                system=(
+            res = await asyncio.wait_for(
+                self.models.generate(
+                    prompt,
+                    system=(
                     "You are JARVIS ONE's adaptive long-horizon planner & recovery engine. Output valid JSON {done, next_steps}. "
                     "Set done=true ONLY when EVERY requirement and step in User Goal already has verified executed tool evidence in Execution Progress; "
                     "if any requested output (directory, JSON/script file, zip archive, zip listing) is still missing, emit concrete next_steps to finish it; "
@@ -2550,7 +2572,9 @@ class WorklistOrchestrator:
                 backend=backend,
                 json_schema=FOLLOWUP_SCHEMA,
                 smart=True if backend is None else None,
-                task_hint="tool_calling",
+                    task_hint=self._choose_plan_task_hint(run.goal) if has_failure else "tool_calling",
+                ),
+                timeout=25.0,
             )
             parsed = res.get("parsed") or json.loads(str(res.get("content") or "{}"))
         except Exception:  # noqa: BLE001
