@@ -37,17 +37,17 @@ from .instant_grammar import InstantDesktopGrammar
 from .live_vision_bus import LiveVisionBus
 from .preflight import PreflightGate
 from .privacy_guard import PrivacyBlinder, get_foreground_window_info
+from .risk_gate import assess_pre_action_risk, run_cancellable_countdown
 from .screen_overlay import ScreenOverlay, parse_overlay_style
 from .six_clocks import SixClockProfiler, SixClockRecord
 from .uia_delta import UIADeltaTracker, UIASnapshot, compute_uia_delta
-
-EXECUTION_MODES = ("dry_run", "background", "drive", "guide")
 from .win32_actuation import (
     AbortError,
     ControlState,
     HumanInterruptHook,
     PausedError,
     Win32Actuator,
+    check_uipi_target,
 )
 
 IS_WINDOWS = os.name == "nt"
@@ -55,6 +55,7 @@ IS_WINDOWS = os.name == "nt"
 DEFAULT_LLAMA_SWAP_URL = "http://127.0.0.1:8080/v1/chat/completions"
 DEFAULT_MODEL = "gguf-local"
 FAST_BURST_MODEL = "gguf-lfm"
+EXECUTION_MODES = ("dry_run", "background", "drive", "guide")
 
 # Decoupled Action Speed profiles (completely independent of Model Speed!)
 ACTION_SPEED_PROFILES: dict[str, dict[str, int]] = {
@@ -263,8 +264,9 @@ def launch_resolved_app(resolved: ResolvedApp) -> dict[str, Any]:
         return {"ok": False, "error": "non_windows"}
     target = resolved.target
     if resolved.kind == "uwp":
-        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{target}"], close_fds=True)
-        return {"ok": True, "app": resolved.name, "kind": "uwp", "target": target}
+        uwp_uri = target if target.lower().startswith("shell:") else f"shell:AppsFolder\\{target}"
+        subprocess.Popen(["explorer.exe", uwp_uri], close_fds=True)
+        return {"ok": True, "app": resolved.name, "kind": "uwp", "target": uwp_uri}
     if resolved.kind == "lnk":
         os.startfile(target)  # type: ignore[attr-defined]
         return {"ok": True, "app": resolved.name, "kind": "lnk", "target": target}
@@ -272,8 +274,8 @@ def launch_resolved_app(resolved: ResolvedApp) -> dict[str, Any]:
     return {"ok": True, "app": resolved.name, "kind": resolved.kind, "target": target}
 
 
-def focus_window_native(*, title: str = "", process: str = "", hwnd: Optional[int] = None) -> dict[str, Any]:
-    """Focus a matching top-level visible window via Win32 API."""
+def focus_window_native(*, title: str = "", process: str = "", hwnd: Optional[int] = None, wait_ms: int = 2500) -> dict[str, Any]:
+    """Focus a matching top-level visible window via Win32 API (polls briefly for cold UWP launches)."""
     if not IS_WINDOWS:
         return {"ok": False, "error": "non_windows"}
     import ctypes  # noqa: PLC0415
@@ -286,37 +288,43 @@ def focus_window_native(*, title: str = "", process: str = "", hwnd: Optional[in
     p_needle = str(process or "").strip().lower()
 
     if not target_hwnd:
+        deadline = time.monotonic() + max(0.0, float(wait_ms) / 1000.0)
         matches: list[tuple[int, str]] = []
+        while True:
+            matches.clear()
 
-        def _enum(h: int, _extra: Any) -> bool:
-            if not win32gui.IsWindowVisible(h):
-                return True
-            wt = str(win32gui.GetWindowText(h) or "")
-            if not wt:
-                return True
-            if t_needle and t_needle not in wt.lower():
-                return True
-            if p_needle:
-                try:
-                    _, pid = win32process.GetWindowThreadProcessId(h)
-                    h_proc = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
-                    pname = ""
-                    if h_proc:
-                        try:
-                            buf = ctypes.create_unicode_buffer(512)
-                            sz = ctypes.c_ulong(len(buf))
-                            if ctypes.windll.kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(sz)):
-                                pname = os.path.basename(buf.value).lower()
-                        finally:
-                            ctypes.windll.kernel32.CloseHandle(h_proc)
-                    if p_needle not in pname:
-                        return True
-                except Exception:  # noqa: BLE001
+            def _enum(h: int, _extra: Any) -> bool:
+                if not win32gui.IsWindowVisible(h):
                     return True
-            matches.append((int(h), wt))
-            return True
+                wt = str(win32gui.GetWindowText(h) or "")
+                if not wt:
+                    return True
+                if t_needle and t_needle not in wt.lower():
+                    return True
+                if p_needle:
+                    try:
+                        _, pid = win32process.GetWindowThreadProcessId(h)
+                        h_proc = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+                        pname = ""
+                        if h_proc:
+                            try:
+                                buf = ctypes.create_unicode_buffer(512)
+                                sz = ctypes.c_ulong(len(buf))
+                                if ctypes.windll.kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(sz)):
+                                    pname = os.path.basename(buf.value).lower()
+                            finally:
+                                ctypes.windll.kernel32.CloseHandle(h_proc)
+                        if p_needle not in pname:
+                            return True
+                    except Exception:  # noqa: BLE001
+                        return True
+                matches.append((int(h), wt))
+                return True
 
-        win32gui.EnumWindows(_enum, None)
+            win32gui.EnumWindows(_enum, None)
+            if matches or time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
         if not matches:
             return {"ok": False, "error": f"no_window_matching(title={title!r}, process={process!r})"}
         target_hwnd = matches[0][0]
@@ -367,11 +375,21 @@ def _is_delete_hotkey(keys: Sequence[str]) -> bool:
     return ("shift" in low or "lshift" in low or "rshift" in low) and ("delete" in low or "del" in low)
 
 
+def _is_sas_hotkey(keys: Sequence[str]) -> bool:
+    low = {str(k).strip().lower() for k in keys}
+    has_ctrl = bool({"ctrl", "control", "lctrl", "rctrl"} & low)
+    has_alt = bool({"alt", "menu", "lalt", "ralt"} & low)
+    has_del = bool({"delete", "del"} & low)
+    return has_ctrl and has_alt and has_del
+
+
 def _needs_delete_confirm(action: dict[str, Any]) -> tuple[bool, str]:
     """Enforce synchronous delete-only [y/N] confirmation invariant across verbs."""
     op = action.get("op", "")
     if op == "confirm":
         return True, str(action.get("prompt") or "Confirm sensitive delete action? [y/N]")
+    if op == "hotkey" and _is_sas_hotkey(action.get("keys") or []):
+        return True, "BLOCKED: Ctrl+Alt+Del system interrupt hotkey is disallowed"
     if op == "hotkey" and _is_delete_hotkey(action.get("keys") or []):
         return True, "Permanent Shift+Delete hotkey detected; confirm [y/N]?"
     # Check shell/python payloads if passed via optional API shortcut
@@ -409,6 +427,10 @@ class HyperdriveStreamExecutor:
         mode: str = "background",
         only_app: str = "",
         clock_profiler: Optional[SixClockProfiler] = None,
+        undo_journal: Any = None,
+        critic: Any = None,
+        barrier_recovery: Any = None,
+        measure_app_response: bool = False,
         stream_fn: Optional[Callable[[list[dict[str, str]], str], tuple[Iterator[str], dict[str, int]]]] = None,
     ) -> None:
         self.endpoint = endpoint
@@ -425,6 +447,12 @@ class HyperdriveStreamExecutor:
         self.mode = mode if mode in EXECUTION_MODES else "background"
         self.only_app = str(only_app or "")
         self.clock_profiler = clock_profiler
+        self.undo_journal = undo_journal
+        self.critic = critic
+        self.barrier_recovery = barrier_recovery
+        self.measure_app_response = bool(measure_app_response)
+        self.active_run_id: str = ""
+        self.active_goal: str = ""
         self.grammar = InstantDesktopGrammar()
         self.dry_run_log: list[dict[str, Any]] = []
         self._stream_fn = stream_fn
@@ -591,6 +619,30 @@ class HyperdriveStreamExecutor:
 
         if op == "done":
             return {"ok": True, "result": str(action.get("result") or action.get("summary") or "done")}, "control"
+
+        # UIPI check before targeting any explicit elevated window HWND
+        if action.get("hwnd") and op not in ("ink_box", "ink_circle", "ink_arrow", "ink_note", "ink_clear", "guide_only", "focus"):
+            uipi = check_uipi_target(int(action["hwnd"]))
+            if uipi.get("blocked"):
+                return {"ok": False, "uipi_blocked": True, "error": "uipi_blocked", "detail": uipi}, "safety"
+
+        # Pre-action 3s cancellable countdown strictly for high-consequence external side-effects
+        eff_class = str(action.get("effect_class") or "").strip().lower()
+        if eff_class and self.mode != "dry_run":
+            decision = assess_pre_action_risk(
+                effect_class=eff_class,
+                target=str(action.get("target") or action.get("recipient") or ""),
+                ring0_goal=self.active_goal,
+                countdown_s=float(action.get("countdown_s", 3.0)),
+            )
+            if decision.requires_countdown:
+                cd = run_cancellable_countdown(
+                    decision,
+                    cancel_event=self.actuator.abort_event,
+                    on_tick=(lambda _s, txt: self.overlay.set_status(txt[:72], active=True)) if (self.overlay and self.overlay.is_running) else None,
+                )
+                if cd.get("cancelled"):
+                    return {"ok": False, "cancelled": True, "error": "risk_countdown_cancelled", "prompt": decision.prompt}, "safety"
 
         # dry_run mode: run safety checks + move overlay companion marker, inject ZERO UIA/SendInput events!
         if self.mode == "dry_run" and op not in ("ink_box", "ink_circle", "ink_arrow", "ink_note", "ink_clear", "guide_only"):
@@ -890,6 +942,11 @@ class HyperdriveStreamExecutor:
             )
 
         if op == "type":
+            if self.undo_journal is not None and self.active_run_id:
+                try:
+                    self.undo_journal.record_gui_edit(self.active_run_id, "foreground", edit_count=1)
+                except Exception:  # noqa: BLE001
+                    pass
             return self.actuator.type_text(str(action.get("text") or "")), "physical_input"
 
         if op == "press":
@@ -902,6 +959,12 @@ class HyperdriveStreamExecutor:
             return self.actuator.hotkey(keys), "physical_input"
 
         if op == "paste":
+            if self.undo_journal is not None and self.active_run_id:
+                try:
+                    self.undo_journal.record_clipboard(self.active_run_id, read_clipboard_text())
+                    self.undo_journal.record_gui_edit(self.active_run_id, "foreground", edit_count=1)
+                except Exception:  # noqa: BLE001
+                    pass
             return self.actuator.paste(str(action.get("text") or "")), "api_priority"
 
         return {"ok": False, "error": f"unhandled_verb:{op}"}, "control"
@@ -939,6 +1002,41 @@ class HyperdriveStreamExecutor:
             "latency_ms": round(gm.latency_ms + dt_ms, 3),
         }
 
+    def run_smart(
+        self,
+        goal: str,
+        *,
+        semantic_router: Any = None,
+        fsm_dir: Any = None,
+        max_turns: int = 5,
+    ) -> dict[str, Any]:
+        """Unified Hyperdrive entrypoint: Instant Grammar -> PreAct 0-LLM FSM -> Live SSE Stream."""
+        # 1. <1 ms stateful relative grammar
+        inst = self.run_instant_command(goal)
+        if inst is not None:
+            return {"ok": inst["ok"], "tier": "instant_grammar", "llm_calls": 0, **inst}
+
+        # 2. Layer 0 PreAct verified FSM replay (0 LLM calls, auto-falls back to stream on mismatch)
+        try:
+            from .preact_fsm import PreActReplayer, PreActStore  # noqa: PLC0415
+
+            store = PreActStore(fsm_dir=fsm_dir)
+            hit = semantic_router.match_preact_fsm(goal) if (semantic_router and hasattr(semantic_router, "match_preact_fsm")) else None
+            if hit is None:
+                m = store.match_goal(goal)
+                if m is not None:
+                    hit = {"fsm": m[0], "slots": m[1], "slug": m[0].slug, "llm_calls": 0}
+            if hit is not None:
+                replayer = PreActReplayer(executor=self, store=store, critic=self.critic)
+                rep = replayer.replay(hit["fsm"], hit["slots"], goal=goal, fallback_to_stream=True)
+                return {"tier": rep.get("mode", "preact_replay"), **rep}
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 3. Live NDJSON SSE streaming with `-cram` KV prefix cache + UndoJournal + 6 clocks
+        res = self.run_stream_goal(goal, max_turns=max_turns)
+        return {"tier": "stream_executor", "llm_calls": res.turns, **res.to_dict()}
+
     def run_stream_goal(
         self,
         goal: str,
@@ -951,6 +1049,9 @@ class HyperdriveStreamExecutor:
     ) -> StreamRunResult:
         """Execute a multi-turn streaming desktop goal with immediate NDJSON dispatch."""
         t_start = time.monotonic()
+        run_id = f"run_{int(t_start * 1000)}"
+        self.active_run_id = run_id
+        self.active_goal = str(goal or "")
         use_model = model or self.model
         res = StreamRunResult(
             ok=False,
@@ -1126,10 +1227,24 @@ class HyperdriveStreamExecutor:
 
                     dt_ms = (time.monotonic() - t_act) * 1000.0
                     ok = bool(act_res.get("ok"))
+                    # Real app_response_ms clock via DXGI/GDI dirty-rect settlement when vision_bus is active
+                    app_resp_ms = float(act_res.get("elapsed_ms", 0.0) or 0.0)
+                    if (
+                        ok
+                        and self.measure_app_response
+                        and self.vision_bus is not None
+                        and self.mode in ("background", "drive")
+                        and op not in ("done", "wait_change", "ink_box", "ink_circle", "ink_arrow", "ink_note", "ink_clear", "guide_only", "confirm")
+                    ):
+                        try:
+                            chg = self.vision_bus.wait_for_visual_change(timeout_ms=600)
+                            app_resp_ms = float(chg.get("elapsed_ms", app_resp_ms) or app_resp_ms)
+                        except Exception:  # noqa: BLE001
+                            pass
                     if self.clock_profiler is not None:
                         self.clock_profiler.record(
                             SixClockRecord(
-                                run_id=f"run_{int(t_start * 1000)}",
+                                run_id=run_id,
                                 step_index=len(res.executed),
                                 op=op,
                                 mode=self.mode,
@@ -1137,7 +1252,7 @@ class HyperdriveStreamExecutor:
                                 transport_ms=max(0.0, (t_act - parsed_ts) * 1000.0),
                                 inference_ms=0.0 if (turn == 1 and initial_actions is not None) else round(dt_ms * 0.1, 3),
                                 dispatch_ms=round(dt_ms, 3),
-                                app_response_ms=float(act_res.get("elapsed_ms", 0.0) or 0.0),
+                                app_response_ms=round(app_resp_ms, 3),
                                 feedback_ms=0.25,
                                 ok=ok,
                             )

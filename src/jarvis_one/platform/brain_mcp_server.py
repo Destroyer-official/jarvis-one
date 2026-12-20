@@ -486,6 +486,7 @@ def create_brain_mcp_app(
     memory: Any,
     *,
     brain_facade: Optional[BrainFacade] = None,
+    desktop_executor: Any = None,
     bearer_token: Optional[str] = None,
     allowed_origins: Optional[set[str]] = None,
     allowed_hosts: Optional[set[str]] = None,
@@ -496,7 +497,7 @@ def create_brain_mcp_app(
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    dispatcher = SingleOwnerBrainMCP(memory=memory, brain_facade=brain_facade)
+    dispatcher = SingleOwnerBrainMCP(memory=memory, brain_facade=brain_facade, desktop_executor=desktop_executor)
     token = (bearer_token if bearer_token is not None else get_or_create_mcp_token(create=True)).strip()
     hosts = frozenset(h.lower() for h in allowed_hosts) if allowed_hosts else _LOOPBACK_HOSTS
     origins = frozenset(o.rstrip("/").lower() for o in allowed_origins) if allowed_origins else _LOOPBACK_ORIGINS

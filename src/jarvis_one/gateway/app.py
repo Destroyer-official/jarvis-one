@@ -387,6 +387,30 @@ async def lifespan(app: FastAPI):
     _state["settings"] = settings
     _state["integration_status"] = status
     _state["started_at"] = time.time()
+
+    # Wire ONE shared Hyperdrive stack across Gateway REST, Brain MCP, and Orchestrator.
+    try:
+        from jarvis_one.desktop.six_clocks import SixClockProfiler
+        from jarvis_one.desktop.stream_executor import HyperdriveStreamExecutor
+
+        hd_cfg = settings.get("desktop_hyperdrive") if isinstance(settings.get("desktop_hyperdrive"), dict) else {}
+        clock_prof = SixClockProfiler()
+        hyperdrive_exec = HyperdriveStreamExecutor(
+            action_speed=str(hd_cfg.get("action_speed", "balanced")),
+            model_speed=str(hd_cfg.get("model_speed", "balanced")),
+            keep_focus=bool(hd_cfg.get("keep_focus", True)),
+            mode=str(hd_cfg.get("mode", "background")),
+            clock_profiler=clock_prof,
+            undo_journal=getattr(orchestrator, "undo_journal", None),
+            critic=getattr(orchestrator, "critic", None),
+            barrier_recovery=getattr(orchestrator, "barrier_recovery", None),
+        )
+        orchestrator.attach_hyperdrive(hyperdrive_exec)
+        _state["hyperdrive_executor"] = hyperdrive_exec
+        _state["undo_journal"] = getattr(orchestrator, "undo_journal", None)
+        _state["six_clocks"] = clock_prof
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Hyperdrive shared stack init skipped: %s", exc)
     _state.setdefault("requests_total", 0)
     _state.setdefault("requests_5xx", 0)
     _state.setdefault("latency_total_ms", 0.0)
@@ -420,7 +444,11 @@ async def lifespan(app: FastAPI):
                 ambient=getattr(orchestrator, "ambient", None),
                 tool_runner=plugin_registry.context.tool_runner,
             )
-            mcp_app = create_brain_mcp_app(memory, brain_facade=brain_facade)
+            mcp_app = create_brain_mcp_app(
+                memory,
+                brain_facade=brain_facade,
+                desktop_executor=_state.get("hyperdrive_executor"),
+            )
             uv_cfg = uvicorn.Config(mcp_app, host=mcp_host, port=mcp_port, log_level="warning")
             mcp_server_inst = uvicorn.Server(uv_cfg)
             mcp_task = asyncio.create_task(mcp_server_inst.serve())

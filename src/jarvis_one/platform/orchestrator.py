@@ -717,6 +717,72 @@ class WorklistOrchestrator:
             self.skill_loop.sync_into_router(self.semantic_router, min_uses=1)
         except Exception:  # noqa: BLE001
             pass
+        try:
+            self.semantic_router.sync_preact_fsms()
+        except Exception:  # noqa: BLE001
+            pass
+
+        # Unified Hyperdrive runtime handles (lazy/isolated in tests, shared in gateway lifespan)
+        from .barrier_recovery import BarrierRecoveryController
+        from .safe_web_compiler import SafeWebCompiler
+        from .undo_journal import UndoJournal
+
+        self.undo_journal = UndoJournal(
+            db_path=(self.checkpoint_dir / "undo_journal.sqlite") if isolated else None,
+            snapshot_dir=(self.checkpoint_dir / "undo_snapshots") if isolated else None,
+        )
+        self.safe_web_compiler = SafeWebCompiler()
+        self.barrier_recovery = BarrierRecoveryController(max_retries=2)
+        self.hyperdrive: Any = None
+
+    def attach_hyperdrive(self, executor: Any) -> None:
+        """Attach the shared gateway HyperdriveStreamExecutor so all surfaces share one instance."""
+        self.hyperdrive = executor
+        if getattr(executor, "undo_journal", None) is None:
+            executor.undo_journal = self.undo_journal
+        if getattr(executor, "critic", None) is None:
+            executor.critic = self.critic
+        if getattr(executor, "barrier_recovery", None) is None:
+            executor.barrier_recovery = self.barrier_recovery
+
+    def run_desktop_smart(self, goal: str, *, max_turns: int = 5) -> dict[str, Any]:
+        """Run a desktop goal through Instant Grammar -> PreAct 0-LLM FSM -> Live SSE Stream."""
+        if self.hyperdrive is None:
+            from jarvis_one.desktop.six_clocks import SixClockProfiler  # noqa: PLC0415
+            from jarvis_one.desktop.stream_executor import HyperdriveStreamExecutor  # noqa: PLC0415
+
+            self.hyperdrive = HyperdriveStreamExecutor(
+                clock_profiler=SixClockProfiler(),
+                undo_journal=self.undo_journal,
+                critic=self.critic,
+                barrier_recovery=self.barrier_recovery,
+            )
+        return self.hyperdrive.run_smart(goal, semantic_router=self.semantic_router, max_turns=max_turns)
+
+    def run_safe_web(
+        self,
+        ring0_instruction: str,
+        target_url: str,
+        *,
+        precompiled_code: Optional[str] = None,
+        mock_page_html: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Execute a Baya Compile-Then-Execute web workflow with AgentHeal barrier detection."""
+        from .barrier_recovery import detect_barrier  # noqa: PLC0415
+
+        res = self.safe_web_compiler.compile_and_execute(
+            ring0_instruction,
+            target_url,
+            precompiled_code=precompiled_code,
+            mock_page_html=mock_page_html,
+        )
+        barrier = detect_barrier(content=res.data, actual_url=target_url)
+        recovery = self.barrier_recovery.handle(target_url, barrier) if barrier.detected else None
+        out = res.to_dict()
+        out["barrier"] = barrier.to_dict()
+        if recovery is not None:
+            out["recovery"] = recovery.to_dict()
+        return out
 
     # ── run store & disk/SQLite checkpoints + audit ──────────────────────────
 
