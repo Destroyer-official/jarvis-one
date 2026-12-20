@@ -19,6 +19,7 @@ import threading
 import time
 from ctypes import wintypes
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Callable, Optional, Sequence
 
 IS_WINDOWS = os.name == "nt"
@@ -273,6 +274,13 @@ class KBDLLHOOKSTRUCT(ctypes.Structure):
 
 
 # ── Exceptions & helpers ──────────────────────────────────────────────────────
+class ControlState(str, Enum):
+    IDLE = "IDLE"
+    RUNNING = "RUNNING"
+    PAUSED_HUMAN_CONTROL = "PAUSED_HUMAN_CONTROL"
+    HARD_STOP = "HARD_STOP"
+
+
 class AbortError(RuntimeError):
     """Raised immediately when the human interrupt hook or abort event fires."""
 
@@ -280,6 +288,10 @@ class AbortError(RuntimeError):
         super().__init__(f"Actuation aborted: {reason}")
         self.reason = reason
         self.elapsed_ms = elapsed_ms
+
+
+class PausedError(AbortError):
+    """Raised when the human yields/pauses execution (resumable, not hard-stopped)."""
 
 
 _dpi_lock = threading.Lock()
@@ -442,13 +454,20 @@ class HumanInterruptHook:
         esc_double_tap_s: float = 1.0,
         abort_on_any_key: bool = True,
         on_abort: Optional[Callable[[AbortRecord], None]] = None,
+        bar_input_focused_fn: Optional[Callable[[], bool]] = None,
+        pause_on_yield: bool = True,
     ) -> None:
         self.move_threshold_px = float(move_threshold_px)
         self.esc_double_tap_s = float(esc_double_tap_s)
         self.abort_on_any_key = bool(abort_on_any_key)
         self.on_abort = on_abort
+        self.bar_input_focused_fn = bar_input_focused_fn
+        self.pause_on_yield = bool(pause_on_yield)
 
         self.abort_event = threading.Event()
+        self.pause_event = threading.Event()
+        self.hard_stop_event = threading.Event()
+        self.control_state: ControlState = ControlState.IDLE
         self._state_lock = threading.Lock()
         self._baseline_pt: Optional[tuple[int, int]] = None
         self._last_esc_ns: int = 0
@@ -463,6 +482,23 @@ class HumanInterruptHook:
         self._mouse_proc_ref: Any = None
         self._kbd_proc_ref: Any = None
 
+    def _is_bar_input_focused(self) -> bool:
+        fn = self.bar_input_focused_fn
+        if fn is None:
+            return False
+        try:
+            return bool(fn())
+        except Exception:  # noqa: BLE001
+            return False
+
+    @property
+    def is_paused(self) -> bool:
+        return self.control_state is ControlState.PAUSED_HUMAN_CONTROL
+
+    @property
+    def is_hard_stopped(self) -> bool:
+        return self.control_state is ControlState.HARD_STOP
+
     @property
     def is_running(self) -> bool:
         return self._running
@@ -476,33 +512,75 @@ class HumanInterruptHook:
         return self._last_abort
 
     def arm_baseline(self, pt: Optional[tuple[int, int]] = None) -> None:
-        """Reset abort state and anchor the physical mouse baseline to current cursor."""
+        """Reset pause/stop state and anchor the physical mouse baseline to current cursor."""
         self.abort_event.clear()
+        self.pause_event.clear()
+        self.hard_stop_event.clear()
         with self._state_lock:
+            self._last_abort = None
+            self._last_esc_ns = 0
+            self._baseline_pt = pt if pt is not None else get_cursor_pos()
+            self._active = True
+            self.control_state = ControlState.RUNNING
+
+    def resume(self, pt: Optional[tuple[int, int]] = None) -> bool:
+        """Resume from PAUSED_HUMAN_CONTROL. Returns False if HARD_STOP or not paused."""
+        with self._state_lock:
+            if self.hard_stop_event.is_set() or self.control_state is ControlState.HARD_STOP:
+                return False
+            self.pause_event.clear()
+            self.abort_event.clear()
             self._last_abort = None
             self._baseline_pt = pt if pt is not None else get_cursor_pos()
             self._active = True
+            self.control_state = ControlState.RUNNING
+            return True
+
+    def pause_human(self, reason: str = "human_yield", detail: str = "") -> None:
+        self._trip(reason, time.perf_counter_ns(), detail=detail, hard=False)
+
+    def hard_stop(self, reason: str = "stop_button", detail: str = "") -> None:
+        self._trip(reason, time.perf_counter_ns(), detail=detail, hard=True)
 
     def disarm(self) -> None:
         """Stop tripping aborts when the agent is idle (hooks remain installed if started)."""
         with self._state_lock:
             self._active = False
+            if self.control_state is ControlState.RUNNING:
+                self.control_state = ControlState.IDLE
 
     def reset(self) -> None:
         self.abort_event.clear()
+        self.pause_event.clear()
+        self.hard_stop_event.clear()
         with self._state_lock:
             self._last_abort = None
             self._baseline_pt = get_cursor_pos()
+            self.control_state = ControlState.IDLE
 
-    def _trip(self, reason: str, event_ns: int, detail: str = "") -> None:
+    def _trip(self, reason: str, event_ns: int, detail: str = "", *, hard: bool = False) -> None:
         abort_ns = time.perf_counter_ns()
         rec = AbortRecord(reason=reason, event_ns=event_ns, abort_ns=abort_ns, detail=detail)
         should_notify = False
         with self._state_lock:
-            if not self.abort_event.is_set():
-                self._last_abort = rec
-                self.abort_event.set()
-                should_notify = True
+            if hard:
+                if not self.hard_stop_event.is_set():
+                    self._last_abort = rec
+                    self.control_state = ControlState.HARD_STOP
+                    self.pause_event.clear()
+                    self.hard_stop_event.set()
+                    self.abort_event.set()
+                    should_notify = True
+            else:
+                if not self.abort_event.is_set():
+                    self._last_abort = rec
+                    self.control_state = ControlState.PAUSED_HUMAN_CONTROL if self.pause_on_yield else ControlState.HARD_STOP
+                    if self.pause_on_yield:
+                        self.pause_event.set()
+                    else:
+                        self.hard_stop_event.set()
+                    self.abort_event.set()
+                    should_notify = True
         if should_notify and self.on_abort is not None:
             try:
                 self.on_abort(rec)
@@ -510,7 +588,7 @@ class HumanInterruptHook:
                 pass
 
     def _handle_mouse_event(self, x: int, y: int, flags: int, event_ns: Optional[int] = None) -> bool:
-        """Process one low-level mouse move event. Returns True if abort fired."""
+        """Process one low-level mouse move event. Returns True if pause/abort fired."""
         if flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED):
             return False
         if not self._active:
@@ -522,32 +600,40 @@ class HumanInterruptHook:
             return False
         dist = math.hypot(float(x - bx), float(y - by))
         if dist > self.move_threshold_px:
-            self._trip("mouse_move", ns, f"moved {dist:.1f}px ({bx},{by})->({x},{y})")
+            # Physical mouse nudge -> PAUSED_HUMAN_CONTROL (resumable!)
+            self._trip("mouse_move", ns, f"moved {dist:.1f}px ({bx},{by})->({x},{y})", hard=False)
             return True
         return False
 
     def _handle_keyboard_event(self, vk: int, flags: int, msg: int, event_ns: Optional[int] = None) -> bool:
-        """Process one low-level keyboard event. Returns True if abort fired."""
+        """Process one low-level keyboard event. Returns True if pause/hard-stop fired."""
         if flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED):
             return False
         if msg not in (WM_KEYDOWN, WM_SYSKEYDOWN):
             return False
         ns = event_ns if event_ns is not None else time.perf_counter_ns()
         if vk == VK_F12:
-            self._trip("f12", ns, "F12 emergency stop")
+            self._trip("f12", ns, "F12 emergency hard stop", hard=True)
             return True
+        in_bar_input = self._is_bar_input_focused()
         if vk == VK_ESCAPE:
+            # Draft protection: ignore Escx2 hard-stop while cursor is inside the floating bar input!
+            if in_bar_input:
+                return False
             prev = self._last_esc_ns
             self._last_esc_ns = ns
             if prev and (ns - prev) <= int(self.esc_double_tap_s * 1_000_000_000):
-                self._trip("esc_double_tap", ns, "Esc double-tap within 1 s")
+                self._trip("esc_double_tap", ns, "Esc double-tap within 1 s", hard=True)
                 return True
             if self._active and self.abort_on_any_key:
-                self._trip("key_press", ns, "vk=0x1B (Esc)")
+                self._trip("key_press", ns, "vk=0x1B (Esc)", hard=False)
                 return True
             return False
+        # Typing inside the floating bar input is steering/drafting, never a human interrupt.
+        if in_bar_input:
+            return False
         if self._active and self.abort_on_any_key:
-            self._trip("key_press", ns, f"vk=0x{vk:02X}")
+            self._trip("key_press", ns, f"vk=0x{vk:02X}", hard=False)
             return True
         return False
 
@@ -702,6 +788,8 @@ class Win32Actuator:
             if self.interrupt_hook is not None and self.interrupt_hook.last_abort is not None:
                 reason = self.interrupt_hook.last_abort.reason
                 elapsed_ms = (time.perf_counter_ns() - self.interrupt_hook.last_abort.event_ns) / 1_000_000.0
+            if self.interrupt_hook is not None and self.interrupt_hook.is_paused:
+                raise PausedError(reason=reason, elapsed_ms=elapsed_ms)
             raise AbortError(reason=reason, elapsed_ms=elapsed_ms)
 
     def _send(self, inputs: Sequence[INPUT]) -> int:

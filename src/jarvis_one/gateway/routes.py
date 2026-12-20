@@ -2774,6 +2774,19 @@ async def biomimetic_status():
     return bio.stats()
 
 
+@router.get("/api/biomimetic/graph")
+async def biomimetic_graph(
+    max_nodes: int = Query(80, ge=1, le=250),
+    max_edges: int = Query(160, ge=0, le=600),
+):
+    """Return active 4-network biomimetic nodes, edges, and triples for offline Canvas2D visualization."""
+    from jarvis_one.platform.biomimetic_memory import BiomimeticMemory
+
+    orch = _state.get("orchestrator")
+    bio = getattr(orch, "biomimetic", None) or BiomimeticMemory()
+    return bio.export_graph(max_nodes=max_nodes, max_edges=max_edges)
+
+
 @router.post("/api/biomimetic/retain")
 async def biomimetic_retain(req: BiomimeticRetainRequest):
     """Retain a node with SurprisalGate filtering & MutableRAG reconsolidation."""
@@ -2934,3 +2947,105 @@ async def knowledge_ingest(req: KnowledgeIngestRequest):
     if req.local_path:
         return await asyncio.to_thread(ing.ingest_local_file, req.local_path)
     raise HTTPException(status_code=400, detail="Provide one of: url, feed_url, github_repo, local_path")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Hyperdrive Desktop Controls (Phase E: live steer, pause/resume/stop, speeds)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _get_hyperdrive_executor():
+    ex = _state.get("hyperdrive_executor")
+    if ex is None:
+        from jarvis_one.desktop.stream_executor import HyperdriveStreamExecutor  # noqa: PLC0415
+
+        ex = HyperdriveStreamExecutor()
+        _state["hyperdrive_executor"] = ex
+    return ex
+
+
+class DesktopSteerRequest(BaseModel):
+    instruction: str = Field(..., min_length=1, max_length=1000)
+
+
+class DesktopControlRequest(BaseModel):
+    action: str = Field(..., min_length=1, max_length=64)
+    action_speed: Optional[str] = None
+    model_speed: Optional[str] = None
+    keep_focus: Optional[bool] = None
+    style: Optional[str] = None
+
+
+@router.get("/api/desktop/status")
+async def desktop_status():
+    ex = _get_hyperdrive_executor()
+    hook = ex.interrupt_hook
+    return {
+        "ok": True,
+        "control_state": hook.control_state.value if hook is not None else "IDLE",
+        "action_speed": ex.action_speed,
+        "model_speed": ex.model_speed,
+        "model": ex.model,
+        "enable_thinking": ex.enable_thinking,
+        "glide_ms": ex.actuator.glide_default_ms,
+        "step_gap_ms": ex.step_gap_ms,
+        "keep_focus": ex.keep_focus,
+        "steer_queue_depth": ex.steer_queue.qsize(),
+        "overlay_mode": ex.overlay.mode if ex.overlay is not None else "none",
+    }
+
+
+@router.post("/api/desktop/steer")
+async def desktop_steer(req: DesktopSteerRequest):
+    ex = _get_hyperdrive_executor()
+    queued = ex.steer(req.instruction)
+    return {
+        "ok": queued,
+        "queued": queued,
+        "instruction": req.instruction,
+        "steer_queue_depth": ex.steer_queue.qsize(),
+    }
+
+
+@router.post("/api/desktop/control")
+async def desktop_control(req: DesktopControlRequest):
+    ex = _get_hyperdrive_executor()
+    act = req.action.strip().lower()
+    if act == "pause":
+        if ex.interrupt_hook is not None:
+            ex.interrupt_hook.pause_human(reason="ui_pause")
+        if ex.overlay is not None and ex.overlay.is_running:
+            ex.overlay.set_paused(True)
+        return {"ok": True, "control_state": ex.interrupt_hook.control_state.value if ex.interrupt_hook else "PAUSED_HUMAN_CONTROL"}
+    if act == "resume":
+        resumed = ex.interrupt_hook.resume() if ex.interrupt_hook is not None else True
+        if resumed and ex.overlay is not None and ex.overlay.is_running:
+            ex.overlay.set_paused(False)
+        return {"ok": bool(resumed), "resumed": bool(resumed), "control_state": ex.interrupt_hook.control_state.value if ex.interrupt_hook else "RUNNING"}
+    if act == "stop":
+        if ex.interrupt_hook is not None:
+            ex.interrupt_hook.hard_stop(reason="stop_button")
+        ex.actuator.release_all()
+        if ex.overlay is not None and ex.overlay.is_running:
+            ex.overlay.clear()
+        return {"ok": True, "control_state": "HARD_STOP"}
+    if act == "clear_annotations":
+        cleared = ex.overlay.clear_annotations() if ex.overlay is not None else 0
+        return {"ok": True, "cleared": cleared}
+    if act == "set_style" and req.style:
+        if ex.overlay is not None:
+            fg, bg = ex.overlay.apply_style_text(req.style)
+            return {"ok": True, "fg_color": list(fg), "bg_color": list(bg)}
+        return {"ok": True, "style": req.style}
+    if act == "set_speed":
+        out: dict[str, Any] = {"ok": True}
+        if req.action_speed is not None:
+            out["action_speed"] = req.action_speed
+            out["action_cfg"] = ex.set_action_speed(req.action_speed)
+        if req.model_speed is not None:
+            out["model_speed"] = req.model_speed
+            out["model_cfg"] = ex.set_model_speed(req.model_speed)
+        if req.keep_focus is not None:
+            ex.keep_focus = bool(req.keep_focus)
+            out["keep_focus"] = ex.keep_focus
+        return out
+    raise HTTPException(status_code=400, detail=f"Unsupported desktop control action: {act!r}")

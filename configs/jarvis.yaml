@@ -160,6 +160,19 @@ automation_desktop:
   audit_log: data/logs/automation_audit.jsonl
   screenshot_each_step: true
 
+desktop_hyperdrive:
+  # Decoupled Action Speed (deliberate | balanced | fast) & Model Speed (fast_burst | balanced | deep)
+  action_speed: balanced
+  model_speed: balanced
+  toggle_shortcut: ctrl+space
+  mic_shortcut: alt+d
+  keep_focus: true
+  mic_enabled: false
+  overlay:
+    default_mode: execution
+    fg_color: [0, 230, 180]
+    bg_color: [12, 20, 36]
+
 system_os:
   full_pc_access: true
   require_delete_approval: true

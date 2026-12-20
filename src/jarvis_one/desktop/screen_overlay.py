@@ -1,20 +1,26 @@
-"""Lightweight topmost click-through Win32 overlay for Hyperdrive desktop actions.
+"""Lightweight topmost Win32 overlay supporting Execution & Teach/Guide modes.
 
-Renders target highlight boxes, optional arrows, and a compact status pill:
-    [Active Step | Esc×2 or Move Mouse to Pause]
+Modes:
+  * **Click-Through Execution Mode** (`mode="execution"`): neon target boxes, arrows,
+    and compact status pill (`[Active Step | Esc×2 or Move Mouse to Pause]`, or
+    `[Paused — click Resume or Stop]`). Entire window stays `WS_EX_TRANSPARENT`.
+  * **Interactive Annotation / Teach Mode** (`mode="teach"`): draws circles, arrows,
+    and styled floating explanation cards without moving the mouse or clicking.
+    Each annotation carries a tiny `18×18 px` top-left `X` dismiss button; `WM_NCHITTEST`
+    hit-tests ONLY those `18×18 px` `X` corners while keeping the rest of the screen
+    fully click-through (`HTTRANSPARENT = -1`).
 
-Extended styles:
-  * WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-
-Double-buffered GDI painting redraws in <2 ms without stealing focus.
+Supports dynamic color themes (e.g. "green on dark background") via `parse_overlay_style`.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import re
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -37,16 +43,65 @@ LWA_ALPHA = 0x00000002
 WM_PAINT = 0x000F
 WM_DESTROY = 0x0002
 WM_ERASEBKGND = 0x0014
+WM_NCHITTEST = 0x0084
+WM_LBUTTONDOWN = 0x0201
+HTTRANSPARENT = -1
+HTCLIENT = 1
 WM_APP = 0x8000
 WM_OVERLAY_UPDATE = WM_APP + 1
 WM_OVERLAY_STOP = WM_APP + 2
 WM_OVERLAY_HIDE = WM_APP + 3
+WM_OVERLAY_SET_STYLE = WM_APP + 4
+
+GWL_EXSTYLE = -20
+DISMISS_SIZE_PX = 18
 
 COLOR_KEY_RGB = (255, 0, 255)  # Magenta chroma key (fully transparent)
+
+NAMED_COLORS: dict[str, tuple[int, int, int]] = {
+    "green": (52, 211, 153),
+    "lime": (132, 204, 22),
+    "cyan": (34, 211, 238),
+    "teal": (0, 230, 180),
+    "blue": (96, 165, 250),
+    "red": (248, 113, 113),
+    "amber": (251, 191, 36),
+    "yellow": (250, 204, 21),
+    "orange": (251, 146, 60),
+    "purple": (192, 132, 252),
+    "pink": (244, 114, 182),
+    "white": (248, 250, 252),
+    "light": (241, 245, 249),
+    "gray": (148, 163, 184),
+    "dark": (12, 20, 36),
+    "black": (8, 12, 20),
+    "navy": (15, 23, 42),
+}
 
 
 def _rgb(r: int, g: int, b: int) -> int:
     return (int(r) & 0xFF) | ((int(g) & 0xFF) << 8) | ((int(b) & 0xFF) << 16)
+
+
+def parse_overlay_style(spec: str) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    """Parse natural style text like 'green on dark background' into (fg_rgb, bg_rgb)."""
+    low = str(spec or "").lower()
+    fg = (0, 230, 180)
+    bg = (12, 20, 36)
+    m = re.search(r"([a-z]+)\s+(?:text\s+)?on\s+(?:a\s+)?([a-z]+)", low)
+    if m:
+        c_fg, c_bg = m.group(1), m.group(2)
+        if c_fg in NAMED_COLORS:
+            fg = NAMED_COLORS[c_fg]
+        if c_bg in NAMED_COLORS:
+            bg = NAMED_COLORS[c_bg]
+        return fg, bg
+    found = [NAMED_COLORS[w] for w in re.findall(r"[a-z]+", low) if w in NAMED_COLORS]
+    if found:
+        fg = found[0]
+        if len(found) >= 2:
+            bg = found[1]
+    return fg, bg
 
 
 @dataclass
@@ -57,21 +112,31 @@ class OverlayBox:
     h_norm: float
     label: str = ""
     color: tuple[int, int, int] = (0, 230, 180)
+    bg_color: tuple[int, int, int] = (12, 20, 36)
     arrow_from: Optional[tuple[float, float]] = None
     expires_at: float = 0.0
+    kind: str = "box"  # box | circle | arrow | note
+    note_text: str = ""
+    ann_id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    dismissible: bool = True
+    dismiss_rect_px: Optional[tuple[int, int, int, int]] = None  # screen-relative client coords
 
 
 @dataclass
 class OverlayState:
     status_text: str = "Ready"
     active: bool = False
+    mode: str = "execution"  # execution | teach
+    paused: bool = False
+    fg_color: tuple[int, int, int] = (0, 230, 180)
+    bg_color: tuple[int, int, int] = (12, 20, 36)
     boxes: list[OverlayBox] = field(default_factory=list)
 
 
 class ScreenOverlay:
-    """Click-through topmost Win32 GDI overlay window (no focus steal, <2 ms draw)."""
+    """Click-through Execution & Interactive Teach Win32 GDI overlay (no focus steal)."""
 
-    def __init__(self, *, alpha: int = 235) -> None:
+    def __init__(self, *, alpha: int = 238) -> None:
         self.alpha = max(60, min(255, int(alpha)))
         self._lock = threading.Lock()
         self._state = OverlayState()
@@ -83,11 +148,11 @@ class ScreenOverlay:
         self._error: Optional[str] = None
         self._wndproc_ref: Any = None
         self._bounds: tuple[int, int, int, int] = (0, 0, 1920, 1080)
-        # Persistent back-buffer GDI objects (reused across paints for <2 ms redraw)
         self._mem_dc: Any = None
         self._mem_bmp: Any = None
         self._old_bmp: Any = None
         self._dirty_rects: list[tuple[int, int, int, int]] = []
+        self._transparent_flag: bool = True
 
     @property
     def error(self) -> Optional[str]:
@@ -100,6 +165,63 @@ class ScreenOverlay:
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def mode(self) -> str:
+        with self._lock:
+            return self._state.mode
+
+    def list_annotations(self) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        with self._lock:
+            self._state.boxes = [b for b in self._state.boxes if b.expires_at > now]
+            return [
+                {
+                    "id": b.ann_id,
+                    "kind": b.kind,
+                    "label": b.label,
+                    "note_text": b.note_text,
+                    "color": list(b.color),
+                    "bg_color": list(b.bg_color),
+                    "dismissible": b.dismissible,
+                }
+                for b in self._state.boxes
+            ]
+
+    def set_mode(self, mode: str) -> None:
+        m = "teach" if str(mode or "").lower() in ("teach", "guide", "annotate") else "execution"
+        with self._lock:
+            self._state.mode = m
+        self._sync_click_through_flag()
+        self._trigger_repaint()
+
+    def set_theme(self, fg_color: tuple[int, int, int], bg_color: Optional[tuple[int, int, int]] = None) -> None:
+        with self._lock:
+            self._state.fg_color = tuple(int(c) & 0xFF for c in fg_color)  # type: ignore[assignment]
+            if bg_color is not None:
+                self._state.bg_color = tuple(int(c) & 0xFF for c in bg_color)  # type: ignore[assignment]
+        self._trigger_repaint()
+
+    def apply_style_text(self, style_text: str) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+        fg, bg = parse_overlay_style(style_text)
+        self.set_theme(fg, bg)
+        return fg, bg
+
+    def set_paused(self, paused: bool) -> None:
+        with self._lock:
+            self._state.paused = bool(paused)
+            if paused:
+                self._state.active = True
+        self._trigger_repaint()
+
+    def _sync_click_through_flag(self) -> None:
+        if IS_WINDOWS and self._hwnd:
+            try:
+                import win32api  # noqa: PLC0415
+
+                win32api.PostMessage(self._hwnd, WM_OVERLAY_SET_STYLE, 0, 0)
+            except Exception:  # noqa: BLE001
+                pass
 
     def start(self, *, timeout_s: float = 2.0) -> bool:
         if not IS_WINDOWS:
@@ -138,11 +260,23 @@ class ScreenOverlay:
             except Exception:  # noqa: BLE001
                 pass
 
-    def set_status(self, text: str, *, active: bool = True) -> None:
+    def set_status(self, text: str, *, active: bool = True, paused: Optional[bool] = None) -> None:
         with self._lock:
             self._state.status_text = str(text or "Active")[:80]
             self._state.active = bool(active)
+            if paused is not None:
+                self._state.paused = bool(paused)
         self._trigger_repaint()
+
+    def _append_annotation(self, box: OverlayBox) -> str:
+        now = time.monotonic()
+        with self._lock:
+            self._state.boxes = [b for b in self._state.boxes if b.expires_at > now][-11:]
+            self._state.boxes.append(box)
+            self._state.active = True
+        self._sync_click_through_flag()
+        self._trigger_repaint()
+        return box.ann_id
 
     def show_box(
         self,
@@ -152,27 +286,128 @@ class ScreenOverlay:
         h_norm: float,
         *,
         label: str = "",
-        color: tuple[int, int, int] = (0, 230, 180),
+        color: Optional[tuple[int, int, int]] = None,
+        bg_color: Optional[tuple[int, int, int]] = None,
         arrow_from: Optional[tuple[float, float]] = None,
         ttl_ms: int = 1200,
-    ) -> None:
-        exp = time.monotonic() + max(0.05, ttl_ms / 1000.0)
-        box = OverlayBox(
-            x_norm=float(x_norm),
-            y_norm=float(y_norm),
-            w_norm=float(w_norm),
-            h_norm=float(h_norm),
-            label=str(label or "")[:64],
-            color=color,
-            arrow_from=arrow_from,
-            expires_at=exp,
-        )
+        dismissible: bool = False,
+    ) -> str:
         with self._lock:
-            now = time.monotonic()
-            self._state.boxes = [b for b in self._state.boxes if b.expires_at > now][-7:]
-            self._state.boxes.append(box)
-            self._state.active = True
-        self._trigger_repaint()
+            fg = color or self._state.fg_color
+            bg = bg_color or self._state.bg_color
+        return self._append_annotation(
+            OverlayBox(
+                x_norm=float(x_norm),
+                y_norm=float(y_norm),
+                w_norm=float(w_norm),
+                h_norm=float(h_norm),
+                label=str(label or "")[:64],
+                color=fg,
+                bg_color=bg,
+                arrow_from=arrow_from,
+                expires_at=time.monotonic() + max(0.05, ttl_ms / 1000.0),
+                kind="box",
+                dismissible=dismissible,
+            )
+        )
+
+    def show_circle(
+        self,
+        x_norm: float,
+        y_norm: float,
+        r_norm: float = 0.035,
+        *,
+        label: str = "",
+        color: Optional[tuple[int, int, int]] = None,
+        bg_color: Optional[tuple[int, int, int]] = None,
+        arrow_from: Optional[tuple[float, float]] = None,
+        ttl_ms: int = 15000,
+        dismissible: bool = True,
+    ) -> str:
+        with self._lock:
+            fg = color or self._state.fg_color
+            bg = bg_color or self._state.bg_color
+            self._state.mode = "teach"
+        r = max(0.01, min(0.25, float(r_norm)))
+        return self._append_annotation(
+            OverlayBox(
+                x_norm=float(x_norm) - r,
+                y_norm=float(y_norm) - r,
+                w_norm=r * 2.0,
+                h_norm=r * 2.0,
+                label=str(label or "")[:64],
+                color=fg,
+                bg_color=bg,
+                arrow_from=arrow_from,
+                expires_at=time.monotonic() + max(0.2, ttl_ms / 1000.0),
+                kind="circle",
+                dismissible=dismissible,
+            )
+        )
+
+    def show_arrow(
+        self,
+        x1_norm: float,
+        y1_norm: float,
+        x2_norm: float,
+        y2_norm: float,
+        *,
+        label: str = "",
+        color: Optional[tuple[int, int, int]] = None,
+        bg_color: Optional[tuple[int, int, int]] = None,
+        ttl_ms: int = 15000,
+        dismissible: bool = True,
+    ) -> str:
+        with self._lock:
+            fg = color or self._state.fg_color
+            bg = bg_color or self._state.bg_color
+            self._state.mode = "teach"
+        return self._append_annotation(
+            OverlayBox(
+                x_norm=float(x2_norm) - 0.01,
+                y_norm=float(y2_norm) - 0.01,
+                w_norm=0.02,
+                h_norm=0.02,
+                label=str(label or "")[:64],
+                color=fg,
+                bg_color=bg,
+                arrow_from=(float(x1_norm), float(y1_norm)),
+                expires_at=time.monotonic() + max(0.2, ttl_ms / 1000.0),
+                kind="arrow",
+                dismissible=dismissible,
+            )
+        )
+
+    def show_note(
+        self,
+        x_norm: float,
+        y_norm: float,
+        text: str,
+        *,
+        fg_color: Optional[tuple[int, int, int]] = None,
+        bg_color: Optional[tuple[int, int, int]] = None,
+        ttl_ms: int = 20000,
+        dismissible: bool = True,
+    ) -> str:
+        with self._lock:
+            fg = fg_color or self._state.fg_color
+            bg = bg_color or self._state.bg_color
+            self._state.mode = "teach"
+        return self._append_annotation(
+            OverlayBox(
+                x_norm=float(x_norm),
+                y_norm=float(y_norm),
+                w_norm=0.22,
+                h_norm=0.06,
+                label="",
+                note_text=str(text or "")[:240],
+                color=fg,
+                bg_color=bg,
+                expires_at=time.monotonic() + max(0.2, ttl_ms / 1000.0),
+                kind="note",
+                dismissible=dismissible,
+            )
+        )
 
     def show_ink(
         self,
@@ -182,17 +417,53 @@ class ScreenOverlay:
         y2: float,
         *,
         label: str = "",
-        color: tuple[int, int, int] = (0, 230, 180),
+        color: Optional[tuple[int, int, int]] = None,
         ttl_ms: int = 1500,
-    ) -> None:
+    ) -> str:
         lx, rx = min(x1, x2), max(x1, x2)
         ty, by = min(y1, y2), max(y1, y2)
-        self.show_box(lx, ty, max(0.005, rx - lx), max(0.005, by - ty), label=label, color=color, ttl_ms=ttl_ms)
+        return self.show_box(lx, ty, max(0.005, rx - lx), max(0.005, by - ty), label=label, color=color, ttl_ms=ttl_ms)
+
+    def dismiss_annotation(self, ann_id: str) -> bool:
+        with self._lock:
+            before = len(self._state.boxes)
+            self._state.boxes = [b for b in self._state.boxes if b.ann_id != ann_id]
+            removed = len(self._state.boxes) < before
+            if not self._state.boxes and self._state.mode == "teach":
+                self._state.mode = "execution"
+        if removed:
+            self._sync_click_through_flag()
+            self._trigger_repaint()
+        return removed
+
+    def hit_test_dismiss(self, x_px: int, y_px: int) -> Optional[str]:
+        """Return annotation ID if (x_px, y_px) falls inside a tiny 18×18 px dismiss X corner."""
+        now = time.monotonic()
+        with self._lock:
+            for b in reversed(self._state.boxes):
+                if b.expires_at <= now or not b.dismissible or b.dismiss_rect_px is None:
+                    continue
+                x1, y1, x2, y2 = b.dismiss_rect_px
+                if x1 <= x_px <= x2 and y1 <= y_px <= y2:
+                    return b.ann_id
+        return None
+
+    def clear_annotations(self) -> int:
+        with self._lock:
+            cnt = len(self._state.boxes)
+            self._state.boxes.clear()
+            self._state.mode = "execution"
+        self._sync_click_through_flag()
+        self._trigger_repaint()
+        return cnt
 
     def clear(self) -> None:
         with self._lock:
             self._state.boxes.clear()
             self._state.active = False
+            self._state.paused = False
+            self._state.mode = "execution"
+        self._sync_click_through_flag()
         if IS_WINDOWS and self._hwnd:
             try:
                 import win32api  # noqa: PLC0415
@@ -204,9 +475,24 @@ class ScreenOverlay:
     def hide(self) -> None:
         self.clear()
 
+    def _draw_dismiss_x(self, win32gui: Any, win32con: Any, mem_dc: Any, x: int, y: int, fg_col: int, bg_col: int) -> tuple[int, int, int, int]:
+        rect = (x, y, x + DISMISS_SIZE_PX, y + DISMISS_SIZE_PX)
+        br = win32gui.CreateSolidBrush(bg_col)
+        pen = win32gui.CreatePen(win32con.PS_SOLID, 2, fg_col)
+        old_br = win32gui.SelectObject(mem_dc, br)
+        old_pen = win32gui.SelectObject(mem_dc, pen)
+        win32gui.Rectangle(mem_dc, *rect)
+        win32gui.MoveToEx(mem_dc, x + 5, y + 5)
+        win32gui.LineTo(mem_dc, x + DISMISS_SIZE_PX - 4, y + DISMISS_SIZE_PX - 4)
+        win32gui.MoveToEx(mem_dc, x + DISMISS_SIZE_PX - 5, y + 5)
+        win32gui.LineTo(mem_dc, x + 4, y + DISMISS_SIZE_PX - 4)
+        win32gui.SelectObject(mem_dc, old_br)
+        win32gui.SelectObject(mem_dc, old_pen)
+        win32gui.DeleteObject(br)
+        win32gui.DeleteObject(pen)
+        return rect
+
     def _paint_hwnd(self, hwnd: int) -> float:
-        """Double-buffered GDI paint of boxes, arrows, and compact top status pill."""
-        import ctypes  # noqa: PLC0415
         import win32con  # noqa: PLC0415
         import win32gui  # noqa: PLC0415
 
@@ -218,6 +504,10 @@ class ScreenOverlay:
             boxes = list(self._state.boxes)
             status_text = self._state.status_text
             active = self._state.active
+            paused = self._state.paused
+            mode = self._state.mode
+            theme_fg = self._state.fg_color
+            theme_bg = self._state.bg_color
 
         hdc, ps = win32gui.BeginPaint(hwnd)
         try:
@@ -231,7 +521,6 @@ class ScreenOverlay:
                 win32gui.DeleteObject(init_brush)
             mem_dc = self._mem_dc
 
-            # Erase only previously drawn rects (<0.2 ms vs full-screen 1080p fill)
             prev_rects = self._dirty_rects
             if prev_rects:
                 key_brush = win32gui.CreateSolidBrush(key_col)
@@ -241,65 +530,123 @@ class ScreenOverlay:
             new_rects: list[tuple[int, int, int, int]] = []
 
             win32gui.SetBkMode(mem_dc, win32con.TRANSPARENT)
-
-            # Draw target highlight boxes + optional arrows
             null_brush = win32gui.GetStockObject(win32con.NULL_BRUSH)
             old_brush = win32gui.SelectObject(mem_dc, null_brush)
+
             for box in boxes:
                 bx, by = norm_to_px(box.x_norm, box.y_norm, self._bounds)
                 ex, ey = norm_to_px(box.x_norm + box.w_norm, box.y_norm + box.h_norm, self._bounds)
                 x1, y1 = bx - left, by - top
                 x2, y2 = ex - left, ey - top
-                col = _rgb(*box.color)
-                pen = win32gui.CreatePen(win32con.PS_SOLID, 3, col)
-                old_pen = win32gui.SelectObject(mem_dc, pen)
-                win32gui.Rectangle(mem_dc, x1, y1, x2, y2)
+                fg_col = _rgb(*box.color)
+                bg_col = _rgb(*box.bg_color)
                 rx1, ry1, rx2, ry2 = x1 - 4, y1 - 4, x2 + 4, y2 + 4
+                box.dismiss_rect_px = None
 
-                if box.arrow_from is not None:
-                    ax, ay = norm_to_px(box.arrow_from[0], box.arrow_from[1], self._bounds)
-                    ax -= left
-                    ay -= top
-                    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-                    win32gui.MoveToEx(mem_dc, ax, ay)
-                    win32gui.LineTo(mem_dc, cx, cy)
-                    ang = math.atan2(cy - ay, cx - ax)
-                    for delta in (2.6, -2.6):
-                        hx = int(cx + 12 * math.cos(ang + delta))
-                        hy = int(cy + 12 * math.sin(ang + delta))
-                        win32gui.MoveToEx(mem_dc, cx, cy)
-                        win32gui.LineTo(mem_dc, hx, hy)
-                    rx1 = min(rx1, ax - 16)
-                    ry1 = min(ry1, ay - 16)
-                    rx2 = max(rx2, ax + 16)
-                    ry2 = max(ry2, ay + 16)
+                if box.kind == "note":
+                    card_w = max(180, min(420, max(len(box.note_text) * 8 + 32, 220)))
+                    lines_est = max(1, (len(box.note_text) // 42) + 1)
+                    card_h = max(38, lines_est * 20 + 18)
+                    nx1 = max(8, min(width - card_w - 8, x1))
+                    ny1 = max(48, min(height - card_h - 8, y1))
+                    nx2, ny2 = nx1 + card_w, ny1 + card_h
+                    br = win32gui.CreateSolidBrush(bg_col)
+                    pen = win32gui.CreatePen(win32con.PS_SOLID, 2, fg_col)
+                    old_br = win32gui.SelectObject(mem_dc, br)
+                    old_pen = win32gui.SelectObject(mem_dc, pen)
+                    win32gui.RoundRect(mem_dc, nx1, ny1, nx2, ny2, 12, 12)
+                    win32gui.SelectObject(mem_dc, old_br)
+                    win32gui.SelectObject(mem_dc, old_pen)
+                    win32gui.DeleteObject(br)
+                    win32gui.DeleteObject(pen)
+                    win32gui.SetTextColor(mem_dc, fg_col)
+                    win32gui.DrawText(
+                        mem_dc,
+                        box.note_text,
+                        -1,
+                        (nx1 + 26, ny1 + 8, nx2 - 10, ny2 - 8),
+                        win32con.DT_LEFT | win32con.DT_WORDBREAK,
+                    )
+                    if box.dismissible:
+                        box.dismiss_rect_px = self._draw_dismiss_x(win32gui, win32con, mem_dc, nx1 + 3, ny1 + 3, fg_col, bg_col)
+                    rx1, ry1, rx2, ry2 = nx1 - 4, ny1 - 4, nx2 + 4, ny2 + 4
+                else:
+                    pen = win32gui.CreatePen(win32con.PS_SOLID, 3, fg_col)
+                    old_pen = win32gui.SelectObject(mem_dc, pen)
+                    if box.kind == "circle":
+                        win32gui.Ellipse(mem_dc, x1, y1, x2, y2)
+                    elif box.kind == "box":
+                        win32gui.Rectangle(mem_dc, x1, y1, x2, y2)
 
-                win32gui.SelectObject(mem_dc, old_pen)
-                win32gui.DeleteObject(pen)
+                    if box.arrow_from is not None:
+                        ax, ay = norm_to_px(box.arrow_from[0], box.arrow_from[1], self._bounds)
+                        ax -= left
+                        ay -= top
+                        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                        win32gui.MoveToEx(mem_dc, ax, ay)
+                        win32gui.LineTo(mem_dc, cx, cy)
+                        ang = math.atan2(cy - ay, cx - ax)
+                        for delta in (2.6, -2.6):
+                            hx = int(cx + 12 * math.cos(ang + delta))
+                            hy = int(cy + 12 * math.sin(ang + delta))
+                            win32gui.MoveToEx(mem_dc, cx, cy)
+                            win32gui.LineTo(mem_dc, hx, hy)
+                        rx1 = min(rx1, ax - 16)
+                        ry1 = min(ry1, ay - 16)
+                        rx2 = max(rx2, ax + 16)
+                        ry2 = max(ry2, ay + 16)
 
-                if box.label:
-                    pill_brush = win32gui.CreateSolidBrush(_rgb(12, 20, 36))
-                    tw = max(48, len(box.label) * 8 + 16)
-                    ty_top = max(4, y1 - 24)
-                    win32gui.FillRect(mem_dc, (x1, ty_top, x1 + tw, ty_top + 22), pill_brush)
-                    win32gui.DeleteObject(pill_brush)
-                    win32gui.SetTextColor(mem_dc, col)
-                    win32gui.DrawText(mem_dc, box.label, -1, (x1 + 8, ty_top + 2, x1 + tw - 4, ty_top + 20), win32con.DT_LEFT | win32con.DT_VCENTER | win32con.DT_SINGLELINE)
-                    rx2 = max(rx2, x1 + tw + 4)
-                    ry1 = min(ry1, ty_top - 2)
+                    win32gui.SelectObject(mem_dc, old_pen)
+                    win32gui.DeleteObject(pen)
+
+                    if box.label:
+                        pill_brush = win32gui.CreateSolidBrush(bg_col)
+                        tw = max(56, len(box.label) * 8 + 30)
+                        ty_top = max(4, y1 - 26)
+                        win32gui.FillRect(mem_dc, (x1, ty_top, x1 + tw, ty_top + 22), pill_brush)
+                        win32gui.DeleteObject(pill_brush)
+                        win32gui.SetTextColor(mem_dc, fg_col)
+                        win32gui.DrawText(
+                            mem_dc,
+                            box.label,
+                            -1,
+                            (x1 + (22 if box.dismissible else 8), ty_top + 2, x1 + tw - 4, ty_top + 20),
+                            win32con.DT_LEFT | win32con.DT_VCENTER | win32con.DT_SINGLELINE,
+                        )
+                        rx2 = max(rx2, x1 + tw + 4)
+                        ry1 = min(ry1, ty_top - 4)
+                        if box.dismissible:
+                            box.dismiss_rect_px = self._draw_dismiss_x(win32gui, win32con, mem_dc, x1, ty_top + 2, fg_col, bg_col)
+                    elif box.dismissible:
+                        box.dismiss_rect_px = self._draw_dismiss_x(
+                            win32gui, win32con, mem_dc, max(2, x1 - DISMISS_SIZE_PX), max(2, y1 - DISMISS_SIZE_PX), fg_col, bg_col
+                        )
+                        rx1 = min(rx1, x1 - DISMISS_SIZE_PX - 2)
+                        ry1 = min(ry1, y1 - DISMISS_SIZE_PX - 2)
+
                 new_rects.append((max(0, rx1), max(0, ry1), min(width, rx2), min(height, ry2)))
 
             win32gui.SelectObject(mem_dc, old_brush)
 
-            # Draw compact top-center status pill
             if active:
-                pill_text = f"[{status_text} | Esc×2 or Move Mouse to Pause]"
+                if paused:
+                    pill_text = "[Paused — click Resume or Stop]"
+                    border_rgb = (251, 191, 36)
+                    txt_rgb = (251, 191, 36)
+                elif mode == "teach":
+                    pill_text = f"[Teach Guide: {status_text} | Click × to dismiss]"
+                    border_rgb = theme_fg
+                    txt_rgb = theme_fg
+                else:
+                    pill_text = f"[{status_text} | Esc×2 or Move Mouse to Pause]"
+                    border_rgb = theme_fg
+                    txt_rgb = theme_fg
                 pw = min(width - 40, max(280, len(pill_text) * 8 + 28))
                 ph = 30
                 px1 = (width - pw) // 2
                 py1 = 14
-                bg_brush = win32gui.CreateSolidBrush(_rgb(9, 16, 31))
-                border_pen = win32gui.CreatePen(win32con.PS_SOLID, 2, _rgb(0, 230, 180))
+                bg_brush = win32gui.CreateSolidBrush(_rgb(*theme_bg))
+                border_pen = win32gui.CreatePen(win32con.PS_SOLID, 2, _rgb(*border_rgb))
                 old_pen = win32gui.SelectObject(mem_dc, border_pen)
                 old_br = win32gui.SelectObject(mem_dc, bg_brush)
                 win32gui.RoundRect(mem_dc, px1, py1, px1 + pw, py1 + ph, 14, 14)
@@ -307,7 +654,7 @@ class ScreenOverlay:
                 win32gui.SelectObject(mem_dc, old_pen)
                 win32gui.DeleteObject(bg_brush)
                 win32gui.DeleteObject(border_pen)
-                win32gui.SetTextColor(mem_dc, _rgb(94, 234, 212))
+                win32gui.SetTextColor(mem_dc, _rgb(*txt_rgb))
                 win32gui.DrawText(
                     mem_dc,
                     pill_text,
@@ -317,7 +664,6 @@ class ScreenOverlay:
                 )
                 new_rects.append((max(0, px1 - 4), max(0, py1 - 4), min(width, px1 + pw + 4), min(height, py1 + ph + 4)))
 
-            # Blit only union of erased + newly drawn rects
             for r in prev_rects + new_rects:
                 rw, rh = r[2] - r[0], r[3] - r[1]
                 if rw > 0 and rh > 0:
@@ -328,8 +674,6 @@ class ScreenOverlay:
 
         dt_ms = (time.perf_counter() - t0) * 1000.0
         self._last_draw_ms = dt_ms
-        # Suppress unused warning on ctypes import if needed
-        _ = ctypes
         return dt_ms
 
     def _run_loop(self) -> None:
@@ -341,18 +685,49 @@ class ScreenOverlay:
         class_name = f"JarvisHyperdriveOverlay_{id(self)}"
         hinst = win32api.GetModuleHandle(None)
 
+        def _apply_ex_style(hwnd: int) -> None:
+            with self._lock:
+                has_dismissible = any(b.dismissible for b in self._state.boxes)
+                is_teach = self._state.mode == "teach"
+            want_transparent = not (is_teach and has_dismissible)
+            if want_transparent == self._transparent_flag:
+                return
+            ex = win32gui.GetWindowLong(hwnd, GWL_EXSTYLE)
+            if want_transparent:
+                ex |= WS_EX_TRANSPARENT
+            else:
+                ex &= ~WS_EX_TRANSPARENT
+            win32gui.SetWindowLong(hwnd, GWL_EXSTYLE, ex)
+            self._transparent_flag = want_transparent
+
         def _wndproc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
             if msg == WM_ERASEBKGND:
                 return 1
             if msg == WM_PAINT:
                 self._paint_hwnd(hwnd)
                 return 0
+            if msg == WM_OVERLAY_SET_STYLE:
+                _apply_ex_style(hwnd)
+                return 0
+            if msg == WM_NCHITTEST:
+                sx = ctypes.c_short(lparam & 0xFFFF).value - self._bounds[0]
+                sy = ctypes.c_short((lparam >> 16) & 0xFFFF).value - self._bounds[1]
+                return HTCLIENT if self.hit_test_dismiss(sx, sy) is not None else HTTRANSPARENT
+            if msg == WM_LBUTTONDOWN:
+                cx = ctypes.c_short(lparam & 0xFFFF).value
+                cy = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                hit = self.hit_test_dismiss(cx, cy)
+                if hit is not None:
+                    self.dismiss_annotation(hit)
+                return 0
             if msg == WM_OVERLAY_UPDATE:
+                _apply_ex_style(hwnd)
                 win32gui.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
                 win32gui.InvalidateRect(hwnd, None, False)
                 win32gui.UpdateWindow(hwnd)
                 return 0
             if msg == WM_OVERLAY_HIDE:
+                _apply_ex_style(hwnd)
                 win32gui.ShowWindow(hwnd, SW_HIDE)
                 return 0
             if msg == WM_OVERLAY_STOP:
@@ -363,6 +738,7 @@ class ScreenOverlay:
                 return 0
             return win32gui.DefWindowProc(hwnd, msg, wparam, lparam)
 
+        atom = None
         try:
             self._wndproc_ref = _wndproc
             wc = win32gui.WNDCLASS()
@@ -389,7 +765,6 @@ class ScreenOverlay:
                 None,
             )
             self._hwnd = int(hwnd)
-            # Apply magenta chroma key + alpha for crisp click-through overlay
             ctypes.windll.user32.SetLayeredWindowAttributes(
                 self._hwnd, _rgb(*COLOR_KEY_RGB), self.alpha, LWA_COLORKEY | LWA_ALPHA
             )
@@ -414,7 +789,8 @@ class ScreenOverlay:
                 self._old_bmp = None
             self._running = False
             self._hwnd = 0
-            try:
-                win32gui.UnregisterClass(atom, hinst)
-            except Exception:  # noqa: BLE001
-                pass
+            if atom is not None:
+                try:
+                    win32gui.UnregisterClass(atom, hinst)
+                except Exception:  # noqa: BLE001
+                    pass
