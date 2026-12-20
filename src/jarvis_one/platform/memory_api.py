@@ -2232,6 +2232,26 @@ class MemoryAPI:
                         source_agent=agent,
                         trust_ring=ring,
                     )
+                    if ring < TRUST_RING_EXTERNAL and self.graph is not None:
+                        try:
+                            from jarvis_one.memory.knowledge_graph import Entity, Relationship
+
+                            self.graph.add_entity(
+                                Entity(entity_type="concept", name=subject.strip(), source=agent, confidence=confidence)
+                            )
+                            self.graph.add_entity(
+                                Entity(entity_type="concept", name=obj.strip(), source=agent, confidence=confidence)
+                            )
+                            self.graph.add_relationship(
+                                Relationship(
+                                    source=subject.strip(),
+                                    target=obj.strip(),
+                                    relationship_type=predicate.strip().upper().replace(" ", "_"),
+                                )
+                            )
+                            result["graph_synced"] = True
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("knowledge_graph sync skipped: %s", exc)
             # Only Ring 0/1 structured owner slots update semantic.sqlite.
             if ring < TRUST_RING_EXTERNAL and eff_wing == "global_user" and (entity and slot) and not valid_until:
                 try:
@@ -2494,6 +2514,66 @@ class MemoryAPI:
             "triples": triples,
             "active_overrides": overrides,
             "suppressed_count": len(self._suppressed_contents()),
+        }
+
+    def sync_knowledge_graph(self, *, wing: str = "global_user") -> dict[str, Any]:
+        """Materialize active Ring-0/1 HGP triples and semantic facts into knowledge_graph.json."""
+        if self.graph is None:
+            return {"ok": False, "reason": "knowledge graph unavailable"}
+        from jarvis_one.memory.knowledge_graph import Entity, Relationship
+
+        entities_added = 0
+        rels_added = 0
+        with self._lock:
+            bio = getattr(self, "biomimetic", None)
+            if bio is not None:
+                for t in bio.query_triples(wings=[wing], max_trust_ring=1, limit=200):
+                    subj = str(t.get("subject") or "").strip()
+                    pred = str(t.get("predicate") or "").strip().upper().replace(" ", "_")
+                    obj = str(t.get("object") or "").strip()
+                    if not (subj and pred and obj):
+                        continue
+                    if self.graph.add_entity(
+                        Entity(entity_type="concept", name=subj, source=str(t.get("source_agent") or "biomimetic"), confidence=float(t.get("confidence") or 0.9))
+                    ):
+                        entities_added += 1
+                    if self.graph.add_entity(
+                        Entity(entity_type="concept", name=obj, source=str(t.get("source_agent") or "biomimetic"), confidence=float(t.get("confidence") or 0.9))
+                    ):
+                        entities_added += 1
+                    if self.graph.add_relationship(Relationship(source=subj, target=obj, relationship_type=pred)):
+                        rels_added += 1
+            if wing == "global_user":
+                try:
+                    for fact in list(self.semantic.get_facts() or []):
+                        key = str(fact.get("key") or "").strip()
+                        val = str(fact.get("value") or "").strip()
+                        cat = str(fact.get("category") or "general").strip()
+                        if not (key and val):
+                            continue
+                        if self.graph.add_entity(
+                            Entity(entity_type="person" if key in {"user_name", "name"} else "fact", name=val, properties={"category": cat, "key": key}, source="semantic")
+                        ):
+                            entities_added += 1
+                        if "user" in self.graph.entities:
+                            if self.graph.add_relationship(Relationship(source="user", target=val, relationship_type=key.upper().replace(" ", "_"))):
+                                rels_added += 1
+                        else:
+                            if self.graph.add_entity(Entity(entity_type="slot", name=key, properties={"category": cat}, source="semantic")):
+                                entities_added += 1
+                            if self.graph.add_relationship(Relationship(source=key, target=val, relationship_type="VALUE")):
+                                rels_added += 1
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("semantic -> knowledge_graph sync skipped: %s", exc)
+            if hasattr(self.graph, "_save"):
+                self.graph._save()
+        return {
+            "ok": True,
+            "path": str(self.persist_dir / "knowledge_graph.json"),
+            "entities_added": entities_added,
+            "relationships_added": rels_added,
+            "total_entities": len(getattr(self.graph, "entities", {})),
+            "total_relationships": len(getattr(self.graph, "relationships", [])),
         }
 
     def brain_status(self) -> dict[str, Any]:
