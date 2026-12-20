@@ -70,6 +70,38 @@ _MARGIN_RATIO_THRESHOLD = 2.0
 _MARGIN_DIFF_THRESHOLD = 0.10
 _AMBIGUITY_MARGIN = 0.05
 
+# Function words excluded from real lexical-overlap verification (never app names).
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "the", "my", "our", "your", "this", "that", "these", "those", "it", "its",
+        "is", "are", "was", "were", "be", "been", "am", "do", "does", "did", "can", "could",
+        "would", "should", "will", "please", "pls", "kindly", "just", "now", "also", "and", "or",
+        "in", "on", "of", "for", "from", "to", "with", "at", "by", "as", "if", "whether", "about",
+        "i", "you", "we", "me", "us", "sys", "system", "app", "application", "browser", "window",
+        "one", "only", "want", "need", "like", "help", "what", "which", "where", "how", "so",
+    }
+)
+
+
+def _shared_capability_tokens(goal_text: str, rec: CapabilityRecord) -> set[str]:
+    """Return real content tokens shared between the user goal and the capability ID/description.
+
+    Prevents char-trigram hash collisions (e.g. ``helo`` -> ``whatsapp.send``)
+    from triggering an action with zero genuine word overlap.
+    """
+    goal_toks = {t for t in _tokens(goal_text) if len(t) >= 3 and t not in _STOPWORDS}
+    if not goal_toks:
+        return set()
+    id_toks = {t for t in _tokens(rec.capability_id.replace(".", " ").replace("_", " ")) if len(t) >= 3}
+    desc_toks = {t for t in _tokens(rec.description) if len(t) >= 3 and t not in _STOPWORDS}
+    return goal_toks & (id_toks | desc_toks)
+
+
+def _id_token_hits(goal_text: str, rec: CapabilityRecord) -> int:
+    goal_toks = {t for t in _tokens(goal_text) if len(t) >= 3 and t not in _STOPWORDS}
+    id_toks = {t for t in _tokens(rec.capability_id.replace(".", " ").replace("_", " ")) if len(t) >= 3}
+    return len(goal_toks & id_toks)
+
 # Pure linguistic mood / polarity guards (never app-specific).
 _NEGATION_MOOD_RE = re.compile(
     r"\b(?:do\s+not|don'?t|never|prevent|avoid|stop\s+from|refrain\s+from|without)\b",
@@ -286,15 +318,103 @@ class SemanticIntentExtractor:
             ]
             extraction.latency_ms = (time.perf_counter() - t0) * 1000.0
             return extraction
+        # Re-rank near-ties (or zero-overlap hash winners) in hashed lexical fallback using real
+        # non-stopword capability ID hits, preferring an action whose prerequisite matches a tied observer.
+        if (
+            len(matches) > 1
+            and (
+                top_score < 0.35
+                or not _shared_capability_tokens(goal_text, rec)
+                or (top_score - second_score <= 0.08)
+            )
+        ):
+            ranked = []
+            top_cands = []
+            for idx, m in enumerate(matches[:6]):
+                cid = str(m.get("capability_id") or m.get("name") or "")
+                cand_rec = registry.get(cid)
+                sc = float(m.get("score") or 0.0)
+                if cand_rec is None or sc < _MARGIN_SCORE_FLOOR:
+                    continue
+                id_hits = _id_token_hits(goal_text, cand_rec)
+                shared = len(_shared_capability_tokens(goal_text, cand_rec))
+                if shared > 0:
+                    top_cands.append((cand_rec, id_hits, shared, sc, -idx, m))
+            # If one tied candidate is a mutating/control action that *requires* what another tied observer produces,
+            # prefer the action (e.g. "close running X" -> system.close_app over system.apps_running).
+            obs_produces: set[str] = set()
+            for cand_rec, id_hits, *_ in top_cands:
+                if cand_rec.spec.effect_class.value == "observe" and id_hits >= 1:
+                    obs_produces.update(cand_rec.spec.produces or ())
+            for cand_rec, id_hits, shared, sc, neg_idx, m in top_cands:
+                is_action_over_prereq = (
+                    1
+                    if (
+                        cand_rec.spec.effect_class.value != "observe"
+                        and id_hits >= 1
+                        and (set(cand_rec.spec.requires or ()) & obs_produces)
+                    )
+                    else 0
+                )
+                ranked.append((is_action_over_prereq, id_hits, shared, sc, neg_idx, m, cand_rec))
+            if ranked:
+                ranked.sort(reverse=True)
+                _, best_id_hits, best_shared, best_sc, _, best_m, best_rec = ranked[0]
+                if best_shared > 0 and (
+                    not rec
+                    or not _shared_capability_tokens(goal_text, rec)
+                    or best_id_hits > _id_token_hits(goal_text, rec)
+                    or ranked[0][0] == 1
+                ):
+                    top = best_m
+                    top_id = str(top.get("capability_id") or top.get("name") or "")
+                    top_score = best_sc
+                    rec = best_rec
+                    extraction.confidence = top_score
+                    # Compare margin only against genuine lexical contenders (not pure hash noise).
+                    second_score = max(
+                        (
+                            float(m.get("score") or 0.0)
+                            for m in matches
+                            if str(m.get("capability_id") or m.get("name") or "") != top_id
+                            and (registry.get(str(m.get("capability_id") or m.get("name") or "")) is not None)
+                            and bool(_shared_capability_tokens(goal_text, registry.get(str(m.get("capability_id") or m.get("name") or ""))))  # type: ignore[arg-type]
+                        ),
+                        default=0.0,
+                    )
+        shared_top = _shared_capability_tokens(goal_text, rec) if rec is not None else set()
+        id_top_hits = _id_token_hits(goal_text, rec) if rec is not None else 0
+        # Always measure margin against genuine lexical contenders (never pure hash collisions).
+        lexical_second = max(
+            (
+                float(m.get("score") or 0.0)
+                for m in matches
+                if str(m.get("capability_id") or m.get("name") or "") != top_id
+                and (registry.get(str(m.get("capability_id") or m.get("name") or "")) is not None)
+                and bool(_shared_capability_tokens(goal_text, registry.get(str(m.get("capability_id") or m.get("name") or ""))))  # type: ignore[arg-type]
+            ),
+            default=0.0,
+        )
+        second_score = lexical_second
+        # Guard against hash-fallback noise on short greetings (e.g. "helo" -> whatsapp.send).
+        if rec is None or not shared_top:
+            extraction.decision = IntentDecision.SOCIAL if len(_tokens(goal_text)) <= 4 else IntentDecision.INFORMATION
+            extraction.goals = [
+                GoalSpec(goal_id="g1", source_text=goal_text[:2000], mode=GoalMode.CONVERSATION, origin="legacy")
+            ]
+            extraction.latency_ms = (time.perf_counter() - t0) * 1000.0
+            return extraction
         strong_margin = (
             top_score >= _MARGIN_SCORE_FLOOR
+            and bool(shared_top)
             and (
                 (second_score <= 0.0)
                 or (top_score >= _MARGIN_RATIO_THRESHOLD * second_score)
                 or (top_score - second_score >= _MARGIN_DIFF_THRESHOLD)
+                or (id_top_hits >= 1)
             )
         )
-        if rec is None or (top_score < _ACTION_SCORE_THRESHOLD and not strong_margin):
+        if top_score < _ACTION_SCORE_THRESHOLD and not strong_margin:
             extraction.decision = IntentDecision.SOCIAL if len(_tokens(goal_text)) <= 4 else IntentDecision.INFORMATION
             extraction.goals = [
                 GoalSpec(goal_id="g1", source_text=goal_text[:2000], mode=GoalMode.CONVERSATION, origin="legacy")
@@ -309,6 +429,13 @@ class SemanticIntentExtractor:
         for m in contenders:
             other = registry.get(str(m.get("capability_id") or m.get("name") or ""))
             if other is None or other.spec.effect_class.value == top_effect:
+                continue
+            # Ignore pure hash-collision contenders with zero real content overlap.
+            if not _shared_capability_tokens(goal_text, other):
+                continue
+            # If the top capability matched an explicit token in its own ID while the contender didn't,
+            # the top capability is strictly more specific.
+            if id_top_hits > 0 and _id_token_hits(goal_text, other) == 0:
                 continue
             # An observer that literally produces a prerequisite required by the top
             # capability is a supporting step, not a competing effect.
@@ -329,7 +456,7 @@ class SemanticIntentExtractor:
             )
             extraction.decision = IntentDecision.INFORMATION
         elif (
-            goal.subject_class not in {"generic", "network_measurement", "measurement"}
+            goal.subject_class not in {"generic", "network_measurement", "measurement", "system_power"}
             and not (goal.subject and (goal.subject.display_name or "").strip())
             and not (
                 goal.mode is GoalMode.OBSERVE

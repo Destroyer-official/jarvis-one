@@ -1,4 +1,4 @@
-"""Dynamic autonomous execution engine (stages D02–D09).
+"""Dynamic autonomous execution engine (stages D02–D14).
 
 Public surface used by the orchestrator, gateway and scenario oracle:
 
@@ -13,6 +13,10 @@ Public surface used by the orchestrator, gateway and scenario oracle:
 * ``intent`` — semantic intent extraction (shadow / authoritative) and router.
 * ``planner`` — backward evidence planning, resource locks and bounded recovery.
 * ``conversation`` — scoped conversation workspace and SQLite store.
+* ``action_batch`` — bounded reversible UI action batches & grounding fallback (D11).
+* ``outbox`` — SQLite WAL transactional outbox & crash-safe reconciliation (D12).
+* ``gap_pipeline`` — 7-class gap diagnosis & atomic version-pointer promotion (D13).
+* ``eval_harness`` — blind generalization evaluation harness & release gate (D14).
 * ``runtime`` — per-orchestrator composition root and settings.
 """
 
@@ -108,6 +112,42 @@ from .runtime import (
     is_correction_turn,
     resolve_goal_references,
 )
+from .action_batch import (
+    COMMITMENT_ACTIONS,
+    MAX_BATCH_SIZE,
+    BatchExecutionResult,
+    BatchedUIAction,
+    GroundingLayer,
+    UIStateSnapshot,
+    execute_validated_batch,
+    resolve_grounding_layer,
+    validate_batch_structure,
+)
+from .eval_harness import (
+    CaseScore,
+    EvalCase,
+    EvalObservation,
+    PromotionDecision,
+    SuiteReport,
+    evaluate_promotion_gate,
+    run_eval_suite,
+    score_case,
+)
+from .gap_pipeline import (
+    CandidateTool,
+    CapabilityPromotionRegistry,
+    GapClass,
+    GapDiagnosis,
+    ValidationReport,
+    classify_capability_gap,
+)
+from .outbox import (
+    DurableOutbox,
+    OutboxRecord,
+    OutboxState,
+    hash_payload,
+    make_idempotency_key,
+)
 from .trace import (
     MILESTONE_STAGES,
     PublicEvent,
@@ -196,4 +236,32 @@ __all__ = [
     "replay_stored_events",
     "resolve_goal_references",
     "serialize_contract",
+    "COMMITMENT_ACTIONS",
+    "MAX_BATCH_SIZE",
+    "BatchExecutionResult",
+    "BatchedUIAction",
+    "GroundingLayer",
+    "UIStateSnapshot",
+    "execute_validated_batch",
+    "resolve_grounding_layer",
+    "validate_batch_structure",
+    "CaseScore",
+    "EvalCase",
+    "EvalObservation",
+    "PromotionDecision",
+    "SuiteReport",
+    "evaluate_promotion_gate",
+    "run_eval_suite",
+    "score_case",
+    "CandidateTool",
+    "CapabilityPromotionRegistry",
+    "GapClass",
+    "GapDiagnosis",
+    "ValidationReport",
+    "classify_capability_gap",
+    "DurableOutbox",
+    "OutboxRecord",
+    "OutboxState",
+    "hash_payload",
+    "make_idempotency_key",
 ]

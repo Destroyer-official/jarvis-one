@@ -896,11 +896,12 @@ def test_registry_ensure_plugin_is_idempotent() -> None:
     assert asyncio.run(reg.ensure_plugin("does_not_exist")) is False
 
 
-def test_desktop_to_whatsapp_file_delivery_and_onedrive_fallback(tmp_path: Path) -> None:
+def test_desktop_to_whatsapp_file_delivery_and_onedrive_fallback(tmp_path: Path, monkeypatch) -> None:
     from jarvis_one.platform import system_ops
     import httpx
 
     home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
     onedrive_desk = home / "OneDrive" / "Desktop"
     onedrive_desk.mkdir(parents=True)
     sample = onedrive_desk / "a.txt"

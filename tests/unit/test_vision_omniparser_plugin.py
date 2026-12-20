@@ -175,6 +175,7 @@ def test_decode_image_b64_roundtrip_and_data_url():
 
 
 def test_ground_without_weights_reports_unavailable(tmp_path):
+    pytest.importorskip("ultralytics")
     plugin = OmniParserPlugin()
     plugin.detector_path = tmp_path / "missing.pt"
     plugin.caption_dir = tmp_path / "missing_caps"

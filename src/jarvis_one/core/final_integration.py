@@ -333,6 +333,11 @@ class FinalSystemIntegration:
                 return "voice.enabled is false"
             if not voice.get("microphone_enabled"):
                 return "voice.microphone_enabled is false"
+        if attr_name == "desktop_control":
+            import importlib.util as _ilu
+
+            if _ilu.find_spec("pyautogui") is None:
+                return "optional dependency pyautogui is not installed"
         return None
 
     def integrate_all_components(self) -> IntegrationStatus:

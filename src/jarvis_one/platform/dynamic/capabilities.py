@@ -76,6 +76,21 @@ BUILTIN_CAPABILITY_DESCRIPTORS: dict[str, dict[str, Any]] = {
         subject_kinds=["software_package"],
         entity_argument="query",
     ),
+    "system.power": _spec(
+        version="1.0.0",
+        description=(
+            "Shut down, shutdown, restart, reboot, sleep, hibernate or lock the computer, PC, machine, or operating system power state. "
+            "Requires approval; irreversible power state transition."
+        ),
+        changes=["power_state"],
+        effect_class=EffectClass.IRREVERSIBLE_WRITE,
+        permission_scope=["system.power"],
+        verification_adapter="power_state",
+        retry_class=RetryClass.NONE,
+        cost_estimate=10.0,
+        subject_kinds=["system_power"],
+        entity_argument="action",
+    ),
     "system.packages_list": _spec(
         version="1.0.0",
         description=(
@@ -458,6 +473,21 @@ BUILTIN_CAPABILITY_DESCRIPTORS: dict[str, dict[str, Any]] = {
         verification_adapter="ui_action_result",
         retry_class=RetryClass.NONE,
         cost_estimate=1.0,
+    ),
+    "automation.ui_batch": _spec(
+        version="1.0.0",
+        description=(
+            "Execute up to 5 reversible UI Automation actions as a validated batch, "
+            "re-inspecting window handle, control presence and modal state before every step. "
+            "Halts at commitment boundaries."
+        ),
+        requires=[EvidenceType.RUNNING_WINDOW_LIST],
+        changes=["ui_state"],
+        effect_class=EffectClass.CONTROL,
+        permission_scope=["ui.control"],
+        verification_adapter="ui_action_result",
+        retry_class=RetryClass.NONE,
+        cost_estimate=1.4,
     ),
     "research.deep_run": _spec(
         version="1.0.0",

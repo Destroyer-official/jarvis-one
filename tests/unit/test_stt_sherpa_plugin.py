@@ -81,6 +81,7 @@ def test_tools_are_declared_and_plugin_discovered():
 
 
 def test_status_is_honest_without_loading_model():
+    pytest.importorskip("sherpa_onnx")
     plugin = SherpaSTTPlugin(model_dir=MODEL_DIR)
     status = asyncio.run(plugin._tool_status())
     assert status["sherpa_onnx_version"]  # installed in the venv
@@ -89,6 +90,7 @@ def test_status_is_honest_without_loading_model():
 
 
 def test_status_reports_missing_model_honestly(tmp_path):
+    pytest.importorskip("sherpa_onnx")
     plugin = SherpaSTTPlugin(model_dir=tmp_path / "does-not-exist")
     status = asyncio.run(plugin._tool_status())
     assert status["available"] is False
@@ -97,6 +99,7 @@ def test_status_reports_missing_model_honestly(tmp_path):
 
 
 def test_wav_decoding_downmixes_and_resamples():
+    pytest.importorskip("soundfile")
     rng = np.random.default_rng(0)
     stereo = rng.normal(size=(22050, 2)).astype(np.float32) * 0.1  # 1s @22050, stereo
     decoded = _decode_audio_b64(_wav_b64(stereo, 22050), "auto", 16000)

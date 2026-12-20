@@ -369,7 +369,8 @@ def test_file_write_gated_and_confined(tmp_path, monkeypatch):
     blocked_env = system_ops.write_text_file(str(tmp_path / ".env"), "SECRET=1", home=tmp_path)
     assert blocked_env["ok"] is False
 
-    blocked_escape = system_ops.write_text_file(r"C:\Windows\Temp\evil.txt", "x", home=tmp_path)
+    escape_path = str(Path(tmp_path.anchor) / "__jarvis_escape_test__" / "evil.txt")
+    blocked_escape = system_ops.write_text_file(escape_path, "x", home=tmp_path)
     assert blocked_escape["ok"] is False
 
     # Plugin wrapper path via monkeypatched write_text_file

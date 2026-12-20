@@ -79,7 +79,7 @@ def test_unseen_capability_registered_at_runtime_is_discovered_without_planner_c
     )
     bp = planner.plan([goal])
     assert [s.capability_id for s in bp.steps] == ["lab.calibrate_sensor"]
-    assert bp.steps[0].bound_args == {"probe_id": "P7"}
+    assert bp.steps[0].argument_bindings == {"probe_id": "P7"}
     assert bp.gaps == []
 
 
@@ -274,3 +274,44 @@ def test_run_contexts_are_independent():
     assert a.run_id != b.run_id
     assert a.principal_id != b.principal_id
     assert a.session_id != b.session_id
+
+
+def test_real_whatsapp_replay_regressions_fixed():
+    """Guards real regressions replayed from data/logs/whatsapp_history.jsonl."""
+    reg = default_registry()
+    ext = SemanticIntentExtractor()
+    planner = BackwardPlanner(reg)
+
+    # Typo greeting must never hash-collide into whatsapp.send.
+    helo = ext.extract("helo", registry=reg)
+    assert helo.decision is IntentDecision.SOCIAL
+    assert helo.goals[0].mode is GoalMode.CONVERSATION
+
+    # Closing a running browser must plan list_windows -> close_app (not listing alone).
+    close_chrome = ext.extract("can you close running chrome browser", registry=reg)
+    assert close_chrome.decision is IntentDecision.CHANGE
+    assert close_chrome.clarification_needed is False
+    assert [s.capability_id for s in planner.plan(close_chrome.goals).steps] == [
+        "automation.list_windows",
+        "system.close_app",
+    ]
+
+    # Typo/filler installation query must pick apps_installed, not apps_running.
+    brave_check = ext.extract("is brave in installed my sys", registry=reg)
+    assert brave_check.decision is IntentDecision.INFORMATION
+    assert brave_check.goals[0].mode is GoalMode.OBSERVE
+    assert [s.capability_id for s in planner.plan(brave_check.goals).steps] == ["system.apps_installed"]
+
+    # Uninstall request must plan apps_installed -> package_uninstall (never processes).
+    uninstall = ext.extract("uninstall brave", registry=reg)
+    assert uninstall.decision is IntentDecision.CHANGE
+    assert [s.capability_id for s in planner.plan(uninstall.goals).steps] == [
+        "system.apps_installed",
+        "system.package_uninstall",
+    ]
+
+    # Power command resolves cleanly to system.power without asking "which app?".
+    shutdown = ext.extract("shutdown my pc", registry=reg)
+    assert shutdown.decision is IntentDecision.CHANGE
+    assert shutdown.clarification_needed is False
+    assert shutdown.candidates[0]["name"] == "system.power"

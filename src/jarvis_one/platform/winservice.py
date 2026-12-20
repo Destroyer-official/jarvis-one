@@ -55,14 +55,16 @@ HANDLER_FUNCTION_EX = _WINFUNCTYPE(
 
 
 class SERVICE_STATUS(ctypes.Structure):
+    # Use fixed 32-bit unsigned ints so the Win32 ABI layout matches 7*4=28 bytes
+    # on both Windows and 64-bit Linux (where wintypes.DWORD may map to 8-byte c_ulong).
     _fields_ = [
-        ("dwServiceType", wintypes.DWORD),
-        ("dwCurrentState", wintypes.DWORD),
-        ("dwControlsAccepted", wintypes.DWORD),
-        ("dwWin32ExitCode", wintypes.DWORD),
-        ("dwServiceSpecificExitCode", wintypes.DWORD),
-        ("dwCheckPoint", wintypes.DWORD),
-        ("dwWaitHint", wintypes.DWORD),
+        ("dwServiceType", ctypes.c_uint32),
+        ("dwCurrentState", ctypes.c_uint32),
+        ("dwControlsAccepted", ctypes.c_uint32),
+        ("dwWin32ExitCode", ctypes.c_uint32),
+        ("dwServiceSpecificExitCode", ctypes.c_uint32),
+        ("dwCheckPoint", ctypes.c_uint32),
+        ("dwWaitHint", ctypes.c_uint32),
     ]
 
 

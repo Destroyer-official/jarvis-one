@@ -486,6 +486,10 @@ class ObservationRecorder:
         base_complete = Completeness.UNKNOWN if (failure or result_map.get("available") is False) else Completeness.COMPLETE
         for ev_type in evidence_types:
             if failure:
+                fail_value: Any = None
+                fail_complete = Completeness.UNKNOWN
+                if ev_type in {EvidenceType.SOFTWARE_REMOVAL_RECEIPT, EvidenceType.SOFTWARE_REMOVAL_VERIFIED}:
+                    fail_value, _, fail_complete = _extract_observation_value(ev_type, tool_name, args, result_map)
                 observations.append(
                     Observation(
                         run_id=run_id,
@@ -493,9 +497,9 @@ class ObservationRecorder:
                         producing_adapter=adapter,
                         target_id=target_id,
                         collected_at=ts,
-                        value=None,
+                        value=fail_value,
                         authority=_authority_for(tool_name),
-                        completeness=Completeness.UNKNOWN,
+                        completeness=fail_complete,
                         errors=[failure[:300]],
                         step_id=step_id,
                     )
@@ -637,6 +641,7 @@ def _eval_software_installation(goal: GoalSpec, ec: EvaluationContext) -> Predic
                     evidence_ids=(latest.id,),
                     detail=f"{pkg_name} was uninstalled and verified absent{suffix}",
                     observed_at=latest.collected_at,
+                    state_hint=OutcomeState.VERIFIED,
                 )
             if r_status == "already_absent":
                 return PredicateResult(
@@ -675,6 +680,7 @@ def _eval_software_installation(goal: GoalSpec, ec: EvaluationContext) -> Predic
                     missing_predicates=("software_absent",),
                     detail=f"{pkg_name} is still registered as installed after the removal attempt",
                     observed_at=latest.collected_at,
+                    state_hint=OutcomeState.FAILED,
                 )
             if r_status in {"cancelled", "blocked"}:
                 return PredicateResult(
@@ -1425,13 +1431,26 @@ class EvidenceEvaluator:
                 open_questions=list(result.open_questions) or ["awaiting approval or user input"],
                 next_permissible_action="await_for_input",
             )
-        if result.state_hint is OutcomeState.UNKNOWN:
+        if result.state_hint in {
+            OutcomeState.WAITING,
+            OutcomeState.CANCELLED,
+            OutcomeState.BLOCKED,
+            OutcomeState.UNKNOWN,
+            OutcomeState.FAILED,
+        }:
+            next_action = {
+                OutcomeState.WAITING: "await_for_input",
+                OutcomeState.CANCELLED: "cancelled",
+                OutcomeState.BLOCKED: "report_blocker",
+                OutcomeState.UNKNOWN: "reconcile_state",
+                OutcomeState.FAILED: "report_failure",
+            }[result.state_hint]
             return Outcome(
                 **base,
-                state=OutcomeState.UNKNOWN,
-                reason_code=result.reason_code or "evidence_unavailable",
+                state=result.state_hint,
+                reason_code=result.reason_code or result.state_hint.value,
                 missing_predicates=list(result.missing_predicates),
-                next_permissible_action="reconcile_state",
+                next_permissible_action=next_action,
             )
         if result.open_questions and result.reason_code in {"target_ambiguous", "missing_target"}:
             return Outcome(

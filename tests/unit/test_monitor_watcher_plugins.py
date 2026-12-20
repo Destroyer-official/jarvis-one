@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from jarvis_one.platform.events import EventBus
 from jarvis_one.platform.plugin import PluginContext
 from jarvis_one.plugins.system_monitor.plugin import (
@@ -103,6 +105,7 @@ def _watcher_ctx(tmp_path):
 
 
 def test_watcher_start_record_debounce_stop(tmp_path):
+    pytest.importorskip("watchdog")
     plugin = SystemWatcherPlugin()
     asyncio.run(plugin.setup(_watcher_ctx(tmp_path)))
     fake = FakeObserver()
@@ -140,6 +143,7 @@ def test_watcher_start_record_debounce_stop(tmp_path):
 
 
 def test_watcher_respects_disabled_event_kinds(tmp_path):
+    pytest.importorskip("watchdog")
     ctx = _watcher_ctx(tmp_path)
     ctx.settings["system_watcher"]["notify_on_event"] = False
     ctx.settings["system_watcher"]["events"] = {"created": False}

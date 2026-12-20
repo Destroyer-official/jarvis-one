@@ -124,8 +124,13 @@ def test_memory_item_dataclass():
 
 def test_migration_source_files_exist():
     """Existing data files that Phase 3 migration will read are present."""
+    import pytest
+
     root = Path(__file__).resolve().parents[2]
-    assert (root / "data" / "db" / "assistant.db").exists()
+    db = root / "data" / "db" / "assistant.db"
+    if not db.exists():
+        pytest.skip("local gitignored data/db/assistant.db not present in CI")
+    assert db.exists()
     assert (root / "data" / "conversations" / "conversations.txt").exists()
     assert (root / "data" / "conversations" / "my_personal_chats.json").exists()
     assert (root / "data" / "training" / "training_data.jsonl").exists()
@@ -176,8 +181,13 @@ def test_embedding_model_download_requires_explicit_opt_in(tmp_path, monkeypatch
 
 def test_assistant_db_schema():
     """assistant.db has the conversations table we expect to migrate."""
+    import pytest
+
     root = Path(__file__).resolve().parents[2]
-    conn = sqlite3.connect(str(root / "data" / "db" / "assistant.db"))
+    db = root / "data" / "db" / "assistant.db"
+    if not db.exists():
+        pytest.skip("local gitignored data/db/assistant.db not present in CI")
+    conn = sqlite3.connect(str(db))
     cur = conn.cursor()
     cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
     tables = {r[0] for r in cur.fetchall()}
