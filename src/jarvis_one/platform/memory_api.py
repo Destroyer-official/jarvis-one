@@ -215,6 +215,15 @@ class MemoryAPI:
         self.procedural_db = persist_dir / "procedural.sqlite"
         self._init_procedural_db()
 
+        # Biomimetic 4-network graph + HGP triples + Trust Rings + tombstones (single shared store)
+        try:
+            from .biomimetic_memory import BiomimeticMemory
+
+            self.biomimetic: Any = BiomimeticMemory(db_path=persist_dir / "biomimetic.sqlite")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Biomimetic memory unavailable: %s", exc)
+            self.biomimetic = None
+
         # Fact extraction (LLM-backed, degrades to keyword heuristics)
         self.decision_engine = MemoryDecisionEngine(
             persist_dir=str(persist_dir / "facts")
@@ -337,9 +346,15 @@ class MemoryAPI:
 
     # ── internal helpers ──────────────────────────────────────────────────
 
-    def _init_episodic_db(self) -> None:
-        conn = sqlite3.connect(str(self.episodic_db))
+    @staticmethod
+    def _connect_wal(path: Path) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(path), timeout=10.0)
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def _init_episodic_db(self) -> None:
+        conn = self._connect_wal(self.episodic_db)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS conversations (
@@ -370,8 +385,7 @@ class MemoryAPI:
         conn.close()
 
     def _init_procedural_db(self) -> None:
-        conn = sqlite3.connect(str(self.procedural_db))
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn = self._connect_wal(self.procedural_db)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS procedures (
@@ -490,7 +504,7 @@ class MemoryAPI:
             # 2. Episodic (SQLite) — PRIMARY tier: decides `stored`.
             conn: Optional[sqlite3.Connection] = None
             try:
-                conn = sqlite3.connect(str(self.episodic_db))
+                conn = self._connect_wal(self.episodic_db)
                 try:
                     conn.execute(
                         "INSERT INTO conversations "
@@ -647,7 +661,7 @@ class MemoryAPI:
             # Episodic (SQLite recent + keyword match)
             if tier in {"all", "episodic"}:
                 try:
-                    conn = sqlite3.connect(str(self.episodic_db))
+                    conn = self._connect_wal(self.episodic_db)
                     conn.row_factory = sqlite3.Row
                     if not cross_session:
                         rows = conn.execute(
@@ -734,6 +748,7 @@ class MemoryAPI:
                     logger.warning("Episodic recall failed: %s", exc)
 
             # Episodic vector (Chroma semantic)
+            suppressed = self._suppressed_contents()
             if tier in {"all", "episodic"} and self.episodic_vec is not None:
                 try:
                     hits = self.episodic_vec.search_episodes(  # type: ignore[attr-defined]
@@ -745,6 +760,11 @@ class MemoryAPI:
                         if mid in seen_ids:
                             continue
                         metadata = h.get("metadata", {}) or {}
+                        if metadata.get("quarantined") in (True, "true", "True", 1, "1"):
+                            continue
+                        h_text = str(h.get("text", "") or "")
+                        if suppressed and h_text.strip().lower() in suppressed:
+                            continue
                         hit_session = metadata.get("session_id")
                         # Never leak another session's turns into this one unless cross_session=True.
                         if (not cross_session) and hit_session and hit_session != session_id:
@@ -757,8 +777,8 @@ class MemoryAPI:
                             MemoryItem(
                                 id=str(mid),
                                 tier="episodic",
-                                content=h.get("text", ""),
-                                summary=h.get("text", "")[:120],
+                                content=h_text,
+                                summary=h_text[:120],
                                 timestamp=self._now(),
                                 session_id=str(hit_session or session_id),
                                 metadata=metadata,
@@ -801,17 +821,23 @@ class MemoryAPI:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("Semantic recall failed: %s", exc)
 
-            # Archival vectors
+            # Archival vectors (filtered by quarantined + MutableRAG/tombstone suppression to eliminate split-brain)
             if tier in {"all", "semantic"} and self.archival is not None:
                 try:
                     hits = self.archival.retrieve_similar(  # type: ignore[attr-defined]
-                        query=query, top_k=limit
+                        query=query, top_k=max(limit * 2, limit)
                     )
+                    added_archival = 0
                     for h in hits:
                         mid = h.id
                         if mid in seen_ids:
                             continue
                         metadata = h.metadata or {}
+                        if metadata.get("quarantined") in (True, "true", "True", 1, "1"):
+                            continue
+                        h_norm = str(h.content or "").strip().lower()
+                        if suppressed and (h_norm in suppressed or any(s in h_norm for s in suppressed if len(s) >= 12)):
+                            continue
                         hit_session = metadata.get("session_id")
                         if (not cross_session) and hit_session and hit_session != session_id:
                             continue
@@ -828,6 +854,9 @@ class MemoryAPI:
                                 relevance=h.relevance_score,
                             )
                         )
+                        added_archival += 1
+                        if added_archival >= limit:
+                            break
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Archival recall skipped: %s", exc)
 
@@ -1192,7 +1221,7 @@ class MemoryAPI:
         bounded = max(1, min(int(limit or 20), 200))
         with self._lock:
             try:
-                conn = sqlite3.connect(str(self.episodic_db))
+                conn = self._connect_wal(self.episodic_db)
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
                     """
@@ -1241,7 +1270,7 @@ class MemoryAPI:
         deleted_vec = 0
         with self._lock:
             try:
-                conn = sqlite3.connect(str(self.episodic_db))
+                conn = self._connect_wal(self.episodic_db)
                 if clear_all:
                     cur = conn.execute("DELETE FROM conversations")
                 elif session_prefix:
@@ -1480,7 +1509,7 @@ class MemoryAPI:
         with self._lock:
             # Episodic SQLite
             try:
-                conn = sqlite3.connect(str(self.episodic_db))
+                conn = self._connect_wal(self.episodic_db)
                 cur = conn.execute(
                     "DELETE FROM conversations WHERE memory_id = ? AND session_id = ?",
                     (memory_id, session_id),
@@ -1554,7 +1583,7 @@ class MemoryAPI:
             # Pull recent turns for this session
             conn = None
             try:
-                conn = sqlite3.connect(str(self.episodic_db))
+                conn = self._connect_wal(self.episodic_db)
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
                     """
@@ -1675,7 +1704,7 @@ class MemoryAPI:
             return False
         now_iso = self._now()
         with self._lock:
-            conn = sqlite3.connect(str(self.procedural_db))
+            conn = self._connect_wal(self.procedural_db)
             try:
                 conn.execute(
                     """
@@ -1716,7 +1745,7 @@ class MemoryAPI:
     ) -> list[dict[str, Any]]:
         """Retrieve relevant procedural playbooks (respecting session isolation when requested)."""
         with self._lock:
-            conn = sqlite3.connect(str(self.procedural_db))
+            conn = self._connect_wal(self.procedural_db)
             conn.row_factory = sqlite3.Row
             try:
                 if cross_session or not session_id:
@@ -1759,7 +1788,7 @@ class MemoryAPI:
         norm_rule = re.sub(r"\s+", " ", clean_rule.lower())
         now_iso = self._now()
         with self._lock:
-            conn = sqlite3.connect(str(self.procedural_db))
+            conn = self._connect_wal(self.procedural_db)
             try:
                 existing = conn.execute(
                     "SELECT id, rule FROM reflexions WHERE tool = ? AND session_id = ? ORDER BY id DESC LIMIT 40",
@@ -1803,7 +1832,7 @@ class MemoryAPI:
     ) -> list[dict[str, Any]]:
         """Retrieve relevant Reflexion failure rules matching `query`."""
         with self._lock:
-            conn = sqlite3.connect(str(self.procedural_db))
+            conn = self._connect_wal(self.procedural_db)
             conn.row_factory = sqlite3.Row
             try:
                 if cross_session or not session_id:
@@ -1828,7 +1857,7 @@ class MemoryAPI:
         seen: dict[str, int] = {}
         ordered_rules: list[str] = []
         with self._lock:
-            conn = sqlite3.connect(str(self.procedural_db))
+            conn = self._connect_wal(self.procedural_db)
             conn.row_factory = sqlite3.Row
             try:
                 rows = conn.execute(
@@ -1869,7 +1898,7 @@ class MemoryAPI:
         sessions: list[str] = []
         with self._lock:
             try:
-                conn = sqlite3.connect(str(self.episodic_db))
+                conn = self._connect_wal(self.episodic_db)
                 rows = conn.execute(
                     "SELECT session_id, MAX(id) AS last_id FROM conversations GROUP BY session_id ORDER BY last_id DESC LIMIT ?",
                     (max(1, int(limit_sessions or 10)),),
@@ -2038,3 +2067,406 @@ class MemoryAPI:
             "rerank": self._rerank_status(),
             "last_recall": last_recall,
         }
+
+    # ── L4-05 time-scoped foresight & L4-04 permission-filtered 2-hop graph ──
+
+    def _scoped_store(self):
+        store = getattr(self, "_time_scoped_store", None)
+        if store is None:
+            from .memory_extensions import TimeScopedFactStore
+
+            db_path = Path(self.episodic_db).parent / "time_scoped_facts.sqlite"
+            store = TimeScopedFactStore(db_path)
+            self._time_scoped_store = store
+        return store
+
+    def remember_scoped(
+        self,
+        *,
+        principal_id: str,
+        key: str,
+        value: str,
+        effective_from: Optional[float] = None,
+        valid_until: Optional[float] = None,
+        timezone_name: str = "UTC",
+        priority: int = 0,
+        source: str = "user",
+        now: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Store a time-bounded foresight fact or temporary override (L4-05)."""
+        return self._scoped_store().put(
+            principal_id=principal_id,
+            key=key,
+            value=value,
+            effective_from=effective_from,
+            valid_until=valid_until,
+            timezone_name=timezone_name,
+            priority=priority,
+            source=source,
+            now=now,
+        ).to_dict()
+
+    def effective_fact(
+        self,
+        *,
+        principal_id: str,
+        key: str,
+        at: Optional[float] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Resolve the active fact for ``(principal_id, key)`` at time ``at``."""
+        fact = self._scoped_store().effective_fact(principal_id=principal_id, key=key, at=at)
+        return fact.to_dict() if fact is not None else None
+
+    def revoke_scoped_fact(self, fact_id: str, *, principal_id: str) -> bool:
+        """Revoke a time-scoped fact immediately for the owning principal."""
+        return self._scoped_store().revoke(fact_id, principal_id=principal_id)
+
+    def traverse_graph(
+        self,
+        start_nodes: list[str],
+        edges: list[Any],
+        *,
+        is_node_permitted: Any,
+        edge_types: Optional[list[str]] = None,
+        direction: str = "out",
+        max_hops: int = 2,
+        max_fanout: int = 20,
+        min_confidence: float = 0.0,
+    ) -> list[dict[str, Any]]:
+        """Permission-filtered 1-hop / 2-hop typed graph traversal (L4-04)."""
+        from .memory_extensions import traverse_typed_graph
+
+        hits = traverse_typed_graph(
+            start_nodes,
+            edges,
+            is_node_permitted=is_node_permitted,
+            edge_types=edge_types,
+            direction=direction,
+            max_hops=max_hops,
+            max_fanout=max_fanout,
+            min_confidence=min_confidence,
+        )
+        return [h.to_dict() for h in hits]
+
+    # ── Phase 1 Unified Shared Brain (HGP + Trust Rings + Split-Brain Fix) ──
+
+    def _suppressed_contents(self, *, limit: int = 400) -> set[str]:
+        bio = getattr(self, "biomimetic", None)
+        if bio is None or not hasattr(bio, "suppressed_contents"):
+            return set()
+        try:
+            return set(bio.suppressed_contents(limit=limit) or set())
+        except Exception:  # noqa: BLE001
+            return set()
+
+    def brain_remember(
+        self,
+        content: str,
+        *,
+        entity: str = "",
+        slot: str = "",
+        category: str = "general",
+        network: str = "world",
+        wing: str = "global_user",
+        room: str = "",
+        agent_id: str = "jarvis",
+        trust_ring: int = 0,
+        valid_until: Optional[str] = None,
+        subject: str = "",
+        predicate: str = "",
+        obj: str = "",
+        confidence: float = 0.9,
+        importance: float = 0.75,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """Single-owner write path enforcing Trust Rings, wings, MutableRAG superseding, and HGP triples."""
+        from .biomimetic_memory import EXTERNAL_WING, TRUST_RING_EXTERNAL, _normalize_wing
+
+        ring = max(0, min(TRUST_RING_EXTERNAL, int(trust_ring)))
+        eff_wing = _normalize_wing(wing, ring)
+        agent = str(agent_id or "jarvis").strip()[:80]
+        bio = getattr(self, "biomimetic", None)
+        text = str(content or "").strip()
+        if not text and subject and predicate and obj:
+            text = f"{subject} {predicate} {obj}"
+        if not text:
+            return {"ok": False, "reason": "content (or subject/predicate/obj) is required"}
+
+        with self._lock:
+            result: dict[str, Any] = {
+                "ok": True,
+                "wing": eff_wing,
+                "room": str(room or ""),
+                "trust_ring": ring,
+                "source_agent": agent,
+            }
+            if bio is not None:
+                bio_res = bio.retain(
+                    text,
+                    network=network,
+                    entity=entity or (subject if subject else ""),
+                    slot=slot or (predicate if predicate else ""),
+                    confidence=confidence,
+                    importance=importance,
+                    session_id="__global__" if eff_wing != EXTERNAL_WING else "external",
+                    metadata={**(metadata or {}), "category": category},
+                    bypass_gate=True,
+                    wing=eff_wing,
+                    room=room,
+                    trust_ring=ring,
+                    source_agent=agent,
+                    valid_until=valid_until,
+                )
+                result["node"] = bio_res
+                if not bio_res.get("ok"):
+                    return bio_res
+                if subject and predicate and obj:
+                    result["triple"] = bio.add_triple(
+                        subject,
+                        predicate,
+                        obj,
+                        wing=eff_wing,
+                        room=room,
+                        confidence=confidence,
+                        valid_until=valid_until,
+                        source_agent=agent,
+                        trust_ring=ring,
+                    )
+            # Only Ring 0/1 structured owner slots update semantic.sqlite.
+            if ring < TRUST_RING_EXTERNAL and eff_wing == "global_user" and (entity and slot) and not valid_until:
+                try:
+                    self.semantic.add_fact(
+                        category=str(category or entity or "general"),
+                        key=str(slot),
+                        value=text,
+                    )
+                    result["semantic_updated"] = True
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("semantic sync skipped during brain_remember: %s", exc)
+            # Optional vector write tagged with wing/room/trust_ring/source_agent/quarantined.
+            if self.archival is not None and getattr(self.archival, "conversations", None) is not None:
+                try:
+                    meta_tag = {
+                        "wing": eff_wing,
+                        "room": str(room or ""),
+                        "trust_ring": ring,
+                        "source_agent": agent,
+                        "entity": str(entity or ""),
+                        "slot": str(slot or ""),
+                        "quarantined": False,
+                        "session_id": f"agent:{agent}",
+                    }
+                    if valid_until:
+                        meta_tag["valid_until"] = str(valid_until)
+                    if hasattr(self.archival, "store_memory"):
+                        self.archival.store_memory(
+                            content=text,
+                            category="conversations",
+                            metadata=meta_tag,
+                        )
+                    result["archival_indexed"] = True
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("archival write skipped during brain_remember: %s", exc)
+        return result
+
+    def brain_forget(
+        self,
+        query: str = "",
+        *,
+        memory_id: str = "",
+        entity: str = "",
+        slot: str = "",
+        wing: str = "global_user",
+        agent_id: str = "jarvis",
+        trust_ring: int = 0,
+    ) -> dict[str, Any]:
+        """Single-owner soft-delete + tombstone syncing biomimetic, semantic.sqlite, and archival_chroma."""
+        from .biomimetic_memory import TRUST_RING_EXTERNAL, _normalize_wing
+
+        ring = max(0, min(TRUST_RING_EXTERNAL, int(trust_ring)))
+        eff_wing = _normalize_wing(wing, ring)
+        with self._lock:
+            out: dict[str, Any] = {"ok": True, "wing": eff_wing, "trust_ring": ring}
+            if memory_id:
+                out["legacy_forgotten"] = self.forget("default", memory_id)
+            bio = getattr(self, "biomimetic", None)
+            if bio is not None:
+                out["biomimetic"] = bio.forget_matching(
+                    query,
+                    entity=entity,
+                    slot=slot,
+                    wing=eff_wing,
+                    trust_ring=ring,
+                    source_agent=agent_id,
+                )
+            if ring < TRUST_RING_EXTERNAL and eff_wing == "global_user" and entity and slot:
+                try:
+                    out["semantic_deleted"] = bool(self.semantic.delete_fact(entity, slot))
+                except Exception:  # noqa: BLE001
+                    out["semantic_deleted"] = False
+            # Also delete exact-text/matching docs in archival_chroma when safe (Ring 0/1 only).
+            if (
+                ring < TRUST_RING_EXTERNAL
+                and query.strip()
+                and self.archival is not None
+                and getattr(self.archival, "conversations", None) is not None
+            ):
+                try:
+                    q_low = query.strip().lower()
+                    found = self.archival.conversations.get(limit=500)  # type: ignore[attr-defined]
+                    del_ids = [
+                        doc_id
+                        for doc_id, doc_txt in zip(
+                            (found or {}).get("ids") or [],
+                            (found or {}).get("documents") or [],
+                        )
+                        if doc_txt and q_low in str(doc_txt).lower()
+                    ]
+                    if del_ids:
+                        self.archival.conversations.delete(ids=del_ids)  # type: ignore[attr-defined]
+                    out["archival_deleted"] = len(del_ids)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("archival delete skipped during brain_forget: %s", exc)
+        return out
+
+    def brain_recall(
+        self,
+        query: str,
+        *,
+        session_id: str = "default",
+        wings: Optional[list[str]] = None,
+        room: Optional[str] = None,
+        max_trust_ring: Optional[int] = None,
+        top_k: int = 8,
+        cross_session: bool = True,
+        rerank: bool = True,
+    ) -> dict[str, Any]:
+        """Merged recall across biomimetic 2-hop typed graph + HGP triples + archival_chroma + local reranker."""
+        limit = max(1, min(int(top_k or 8), 30))
+        bio = getattr(self, "biomimetic", None)
+        suppressed = self._suppressed_contents()
+        bio_hits: list[dict[str, Any]] = []
+        triples: list[dict[str, Any]] = []
+        if bio is not None:
+            try:
+                bio_hits = bio.recall(
+                    query,
+                    top_k=limit,
+                    session_id=session_id,
+                    cross_session=cross_session,
+                    wings=wings,
+                    room=room,
+                    max_trust_ring=max_trust_ring,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("biomimetic recall skipped in brain_recall: %s", exc)
+            try:
+                triples = bio.query_triples(wings=wings, max_trust_ring=max_trust_ring, limit=12)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("triples query skipped in brain_recall: %s", exc)
+
+        # Merge into MemoryItem candidates for optional local qwen3-reranker-0.6b-q8_0.gguf.
+        merged: list[MemoryItem] = []
+        seen_norm: set[str] = set()
+        for h in bio_hits:
+            txt = str(h.get("content") or "").strip()
+            norm = txt.lower()
+            if not txt or norm in suppressed or norm in seen_norm:
+                continue
+            seen_norm.add(norm)
+            merged.append(
+                MemoryItem(
+                    id=f"bio:{h.get('id')}",
+                    tier=f"bio:{h.get('network', 'world')}",
+                    content=txt,
+                    summary=txt[:160],
+                    timestamp=str(h.get("valid_from") or self._now()),
+                    session_id=str(h.get("session_id") or session_id),
+                    metadata={
+                        "wing": h.get("wing", "global_user"),
+                        "room": h.get("room", ""),
+                        "entity": h.get("entity", ""),
+                        "slot": h.get("slot", ""),
+                        "trust_ring": h.get("trust_ring", 0),
+                        "source_agent": h.get("source_agent", "jarvis"),
+                        "valid_until": h.get("valid_until"),
+                        "hop_depth": h.get("hop_depth", 0),
+                        "typed_graph_score": h.get("typed_graph_score", 0.0),
+                        "neighbors": h.get("neighbors", []),
+                    },
+                    relevance=float(h.get("score") or 0.0),
+                )
+            )
+
+        # Include archival/semantic candidates (already quarantined & suppressed filtered in _collect_candidates).
+        # Skip global_user semantic leaks when caller explicitly restricts wings away from global_user!
+        allow_global = wings is None or "global_user" in wings
+        if allow_global:
+            with self._lock:
+                mem_items = self._collect_candidates(session_id, query, "semantic", limit, cross_session=cross_session)
+            for item in mem_items:
+                norm = str(item.content or "").strip().lower()
+                if not norm or norm in suppressed or norm in seen_norm:
+                    continue
+                if max_trust_ring is not None and int(item.metadata.get("trust_ring", 0) or 0) > int(max_trust_ring):
+                    continue
+                if wings is not None and str(item.metadata.get("wing") or "global_user") not in wings:
+                    continue
+                seen_norm.add(norm)
+                merged.append(item)
+
+        merged.sort(key=lambda m: (m.relevance, m.timestamp), reverse=True)
+        rerank_info: dict[str, Any] = {"rerank_applied": False}
+        if rerank and self._rerank_enabled and merged:
+            merged, rerank_info = self._apply_rerank(query, merged, limit, attempt=True, pool_limit=max(limit * 2, limit))
+        else:
+            merged = merged[:limit]
+
+        return {
+            "ok": True,
+            "query": query,
+            "count": len(merged),
+            "memories": [
+                {
+                    "id": m.id,
+                    "tier": m.tier,
+                    "content": m.content,
+                    "score": round(float(m.rerank_score if m.rerank_score is not None else m.relevance), 4),
+                    "timestamp": m.timestamp,
+                    "metadata": m.metadata,
+                }
+                for m in merged
+            ],
+            "triples": triples,
+            "active_overrides": bio.active_overrides(wing=(wings[0] if wings and len(wings) == 1 else "global_user"), limit=6)
+            if (bio is not None and allow_global)
+            else [],
+            "rerank": rerank_info,
+        }
+
+    def brain_brief(self, *, wing: str = "global_user", limit: int = 8) -> dict[str, Any]:
+        """Compact Core Context + ACTIVE OVERRIDES + latest working brief."""
+        bio = getattr(self, "biomimetic", None)
+        overrides = bio.active_overrides(wing=wing, limit=limit) if bio is not None else []
+        triples = bio.query_triples(wings=[wing], max_trust_ring=1, limit=10) if bio is not None else []
+        facts: list[dict[str, Any]] = []
+        if wing == "global_user":
+            try:
+                facts = list(self.semantic.get_facts() or [])[:10]
+            except Exception:  # noqa: BLE001
+                facts = []
+        return {
+            "ok": True,
+            "wing": wing,
+            "facts": facts,
+            "triples": triples,
+            "active_overrides": overrides,
+            "suppressed_count": len(self._suppressed_contents()),
+        }
+
+    def brain_status(self) -> dict[str, Any]:
+        bio = getattr(self, "biomimetic", None)
+        base = self.health()
+        base["biomimetic"] = bio.stats() if bio is not None else {"available": False}
+        base["suppressed_count"] = len(self._suppressed_contents())
+        return base

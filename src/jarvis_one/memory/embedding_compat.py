@@ -172,7 +172,7 @@ def load_sentence_transformer(model_path: str | Any, **kwargs: Any):
     import os
     from pathlib import Path
 
-    mode = str(os.environ.get("JARVIS_EMBEDDER_MODE") or "torch").strip().lower()
+    mode = str(os.environ.get("JARVIS_EMBEDDER_MODE") or "auto").strip().lower()
     base_url = str(os.environ.get("JARVIS_LLAMA_SWAP_URL") or "http://127.0.0.1:8080/v1").strip()
     if mode in {"llama-swap", "auto"} and "PYTEST_CURRENT_TEST" not in os.environ:
         if mode == "llama-swap" or _llama_swap_embedder_ready(base_url):

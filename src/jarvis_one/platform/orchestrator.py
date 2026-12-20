@@ -720,8 +720,9 @@ class WorklistOrchestrator:
             return
         try:
             self._sqlite_path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(self._sqlite_path))
+            conn = sqlite3.connect(str(self._sqlite_path), timeout=10.0)
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS worklist_runs (
@@ -757,8 +758,9 @@ class WorklistOrchestrator:
         if self._sqlite_path is None:
             return
         try:
-            conn = sqlite3.connect(str(self._sqlite_path))
+            conn = sqlite3.connect(str(self._sqlite_path), timeout=10.0)
             conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
             conn.execute(
                 """
                 INSERT INTO execution_audit (run_id, step_id, tool, status, duration_ms, error, created_at)
@@ -783,7 +785,9 @@ class WorklistOrchestrator:
         if self._sqlite_path is None or not self._sqlite_path.is_file():
             return []
         try:
-            conn = sqlite3.connect(str(self._sqlite_path))
+            conn = sqlite3.connect(str(self._sqlite_path), timeout=10.0)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT run_id, step_id, tool, status, duration_ms, error, created_at FROM execution_audit ORDER BY id DESC LIMIT ?",
@@ -833,7 +837,9 @@ class WorklistOrchestrator:
             self._prune_checkpoints(path.parent)
             if self._sqlite_path is not None:
                 try:
-                    conn = sqlite3.connect(str(self._sqlite_path))
+                    conn = sqlite3.connect(str(self._sqlite_path), timeout=10.0)
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    conn.execute("PRAGMA busy_timeout=5000")
                     conn.execute(
                         """
                         INSERT INTO worklist_runs (run_id, session_id, goal, status, payload, updated_at)
@@ -885,7 +891,9 @@ class WorklistOrchestrator:
                 data = None
         if data is None and self._sqlite_path is not None and self._sqlite_path.is_file():
             try:
-                conn = sqlite3.connect(str(self._sqlite_path))
+                conn = sqlite3.connect(str(self._sqlite_path), timeout=10.0)
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=5000")
                 row = conn.execute("SELECT payload FROM worklist_runs WHERE run_id = ?", (run_id,)).fetchone()
                 conn.close()
                 if row and row[0]:
@@ -1933,13 +1941,32 @@ class WorklistOrchestrator:
             cleaned_lines.append(line)
         return " ".join(cleaned_lines)[:360]
 
+    def _is_external_contact_session(self, session_id: str) -> bool:
+        """Fail-closed check: external WhatsApp contact sessions never read private global_user facts."""
+        sid = str(session_id or "").strip().lower()
+        if not sid.startswith("whatsapp:"):
+            return False
+        wa_cfg = (self.settings or {}).get("whatsapp_bridge") if isinstance(self.settings, dict) else {}
+        if not isinstance(wa_cfg, dict):
+            wa_cfg = {}
+        allowlist = {
+            str(x).strip().lower()
+            for x in (wa_cfg.get("allow_private_recall_sessions") or wa_cfg.get("owner_sessions") or [])
+            if str(x).strip()
+        }
+        return sid not in allowlist
+
     def _recall_context(self, session_id: str, goal: str) -> str:
         lines: list[str] = []
         seen: set[str] = set()
         items: list[Any] = []
+        is_external = self._is_external_contact_session(session_id)
+        allowed_wings = [f"contact:{session_id}", "external_knowledge"] if is_external else None
         if self.memory is not None:
             try:
-                items = list(self.memory.recall(session_id, goal, top_k=4, cross_session=True) or [])
+                items = list(
+                    self.memory.recall(session_id, goal, top_k=4, cross_session=(not is_external)) or []
+                )
             except TypeError:
                 try:
                     items = list(self.memory.recall(session_id, goal, top_k=4) or [])
@@ -1957,6 +1984,10 @@ class WorklistOrchestrator:
                 suppressed = set()
 
         for item in items[:4]:
+            if is_external and str(getattr(item, "tier", "")) in {"semantic", "core"}:
+                meta = getattr(item, "metadata", None) or {}
+                if str(meta.get("wing") or "global_user") == "global_user":
+                    continue
             raw_text = getattr(item, "content", None) or getattr(item, "summary", None) or ""
             snippet = self._sanitize_memory_snippet(str(raw_text))
             if not snippet or snippet in seen:
@@ -1967,7 +1998,7 @@ class WorklistOrchestrator:
             lines.append(f"- {snippet}")
 
         q_words = _tokenize(goal)
-        sem = getattr(self.memory, "semantic", None) if self.memory is not None else None
+        sem = getattr(self.memory, "semantic", None) if (self.memory is not None and not is_external) else None
         if sem is not None and hasattr(sem, "get_facts"):
             try:
                 for fact in list(sem.get_facts() or []):
@@ -1990,7 +2021,11 @@ class WorklistOrchestrator:
             except Exception:  # noqa: BLE001
                 pass
 
-        kg = getattr(self.memory, "knowledge_graph", None) or getattr(self.memory, "graph", None)
+        kg = (
+            (getattr(self.memory, "knowledge_graph", None) or getattr(self.memory, "graph", None))
+            if not is_external
+            else None
+        )
         if kg is not None and hasattr(kg, "search_entities"):
             try:
                 for node in list(kg.search_entities(query=goal, limit=3) or []):
@@ -2006,7 +2041,7 @@ class WorklistOrchestrator:
                         lines.append(f"- {snippet}")
             except Exception:  # noqa: BLE001
                 pass
-        if hasattr(self.memory, "get_learned_hints"):
+        if (not is_external) and hasattr(self.memory, "get_learned_hints"):
             try:
                 for hint in list(self.memory.get_learned_hints(limit=3) or []):
                     snippet = self._sanitize_memory_snippet(f"[hint] {hint}")
@@ -2016,8 +2051,8 @@ class WorklistOrchestrator:
             except Exception:  # noqa: BLE001
                 pass
 
-        # Sleep-Time Compute <working_brief> (pre-computed offline, near-zero live cost)
-        sc = getattr(self, "sleep_compute", None)
+        # Sleep-Time Compute <working_brief> (owner/internal sessions only — never leak to external WA contacts)
+        sc = getattr(self, "sleep_compute", None) if not is_external else None
         if sc is not None:
             try:
                 latest = sc.get_latest()
@@ -2034,10 +2069,11 @@ class WorklistOrchestrator:
                 active_w = harness.active_config() if harness is not None else None
                 bio_hits = bio.recall(
                     goal,
-                    networks=["world", "opinion", "observation"],
+                    networks=["world", "opinion", "observation"] if not is_external else ["observation", "experience"],
                     top_k=3,
                     session_id=session_id,
-                    cross_session=True,
+                    cross_session=(not is_external),
+                    wings=allowed_wings,
                     weights=active_w,
                 )
                 self._last_recalled_bio_ids = [int(h["id"]) for h in bio_hits if float(h.get("score") or 0.0) >= 0.12]
@@ -2328,6 +2364,34 @@ class WorklistOrchestrator:
             title = f"Verify registration of {name} (read-only)"
             set_plan(thinking="", source="software-inventory", reply="")
             return "action", title, [WorklistStep(id=1, title=title, tool=tool, arguments={"query": name})], "deterministic", "inventory", None
+        # Deterministic Tier-0 fast-paths (time, mute, volume, disks, lock, screenshot)
+        # run BEFORE model availability, MCP discovery, _recall_context(), and _remember_run()
+        # so reflexes complete in < 100 ms E2E.
+        if backend is None:
+            by_name_fast = {item["name"]: item for item in self.catalog()}
+            fast_early = self._try_fast_plan(goal, by_name_fast)
+            if fast_early is not None:
+                summary_f, fast_steps_f = fast_early
+                allowed_f = [
+                    st for st in fast_steps_f
+                    if st.tool not in forbidden_tools
+                    and not any(st.tool.startswith(p) for p in forbidden_prefixes)
+                    and not (forbid_dangerous and st.safety == "dangerous")
+                ]
+                if allowed_f:
+                    set_plan(
+                        thinking=f"0 ms deterministic Tier-0 fast-path matched: {summary_f}",
+                        source="fast-path",
+                        task_hint="deterministic",
+                        menu=[
+                            {"name": st.tool, "pinned": st.tool in _PINNED_UNIVERSAL_TOOLS, "safety": st.safety}
+                            for st in allowed_f
+                        ],
+                        core_context_len=0,
+                        reply="",
+                    )
+                    return "action", summary_f, allowed_f, "deterministic", "fast-path", None
+
         if self.models is None:
             set_plan(thinking="", source="unavailable", reply="")
             return "chat", goal, [], None, None, "model router unavailable"
@@ -4142,7 +4206,15 @@ class WorklistOrchestrator:
                         sl.sync_into_router(sr, min_uses=1)
                 except Exception:  # noqa: BLE001
                     pass
-        if persist_memory:
+        is_tier0_reflex = (
+            run.backend_used == "deterministic"
+            and len(run.steps) == 1
+            and run.steps[0].tool in {
+                "system.time", "system.volume_set", "system.mute",
+                "system.power", "system.disks", "system.lock", "automation.screenshot",
+            }
+        )
+        if persist_memory and not is_tier0_reflex:
             self._remember_run(run)
         if run.status == "completed":
             bio = getattr(self, "biomimetic", None)
@@ -4530,7 +4602,15 @@ class WorklistOrchestrator:
         run.replied_at = datetime.now(timezone.utc).isoformat()
         if not run.final_answer:
             run.final_answer = "Work list cancelled by user."
-        if persist_memory:
+        is_tier0_reflex = (
+            run.backend_used == "deterministic"
+            and len(run.steps) == 1
+            and run.steps[0].tool in {
+                "system.time", "system.volume_set", "system.mute",
+                "system.power", "system.disks", "system.lock", "automation.screenshot",
+            }
+        )
+        if persist_memory and not is_tier0_reflex:
             self._remember_run(run)
         self._save_run(run)
         await self._emit("agent.done", run.to_dict())

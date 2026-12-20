@@ -385,6 +385,42 @@ async def lifespan(app: FastAPI):
     gateway_cfg = settings.get("gateway") or {}
     validate_bind_auth(str(gateway_cfg.get("host", "127.0.0.1")))
 
+    # Single-owner Streamable HTTP Shared Brain MCP server (127.0.0.1:8765/mcp)
+    mcp_task = None
+    mcp_server_inst = None
+    mcp_cfg = settings.get("mcp") if isinstance(settings.get("mcp"), dict) else {}
+    mcp_enabled = bool(mcp_cfg.get("enabled", True))
+    if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("JARVIS_ENABLE_EMBEDDED_MCP") != "1":
+        mcp_enabled = False
+    if mcp_enabled:
+        try:
+            import asyncio
+            import uvicorn
+            from jarvis_one.platform.brain_mcp import BrainFacade
+            from jarvis_one.platform.brain_mcp_server import (
+                DEFAULT_MCP_HOST,
+                DEFAULT_MCP_PORT,
+                create_brain_mcp_app,
+            )
+
+            mcp_host = DEFAULT_MCP_HOST  # Strictly loopback-only.
+            mcp_port = int(mcp_cfg.get("port", DEFAULT_MCP_PORT))
+            brain_facade = BrainFacade(
+                memory=memory,
+                sleep_compute=getattr(orchestrator, "sleep_compute", None),
+                ambient=getattr(orchestrator, "ambient", None),
+                tool_runner=plugin_registry.context.tool_runner,
+            )
+            mcp_app = create_brain_mcp_app(memory, brain_facade=brain_facade)
+            uv_cfg = uvicorn.Config(mcp_app, host=mcp_host, port=mcp_port, log_level="warning")
+            mcp_server_inst = uvicorn.Server(uv_cfg)
+            mcp_task = asyncio.create_task(mcp_server_inst.serve())
+            _state["brain_mcp_url"] = f"http://{mcp_host}:{mcp_port}/mcp"
+            _state["brain_facade"] = brain_facade
+            logger.info("Single-owner Brain MCP server starting on http://%s:%d/mcp", mcp_host, mcp_port)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not start embedded Brain MCP server: %s", exc)
+
     logger.info(
         "Gateway started: integrated=%s modules=%d/%d plugins_discovered=%d "
         "proactive_started=%s auth=%s trusted_hosts=%d",
@@ -400,6 +436,13 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    if mcp_server_inst is not None:
+        mcp_server_inst.should_exit = True
+    if mcp_task is not None:
+        try:
+            await mcp_task
+        except Exception:  # noqa: BLE001
+            pass
     try:
         await manager.broadcast("__system__", {"type": "shutdown"})
     except Exception:  # noqa: BLE001

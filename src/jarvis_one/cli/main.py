@@ -334,6 +334,12 @@ def _cmd_service(args: argparse.Namespace) -> int:
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
+    if args.transport == "stdio" and not getattr(args, "standalone", False):
+        from jarvis_one.platform.brain_mcp_server import run_stdio_forwarder
+
+        url = f"http://{args.host}:{args.port}/mcp"
+        return int(run_stdio_forwarder(url=url))
+
     from jarvis_one.platform.mcp_server import main as mcp_main
 
     mcp_args = ["--transport", args.transport]
@@ -410,10 +416,11 @@ def build_parser() -> argparse.ArgumentParser:
     service.add_argument("--json", action="store_true", help="machine-readable output for status/apply")
     service.set_defaults(func=_cmd_service)
 
-    mcp = subparsers.add_parser("mcp", help="serve all plugin tools over MCP (stdio by default)")
+    mcp = subparsers.add_parser("mcp", help="connect to the single-owner Brain MCP server (thin stdio forwarder by default)")
     mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio")
     mcp.add_argument("--host", default="127.0.0.1")
     mcp.add_argument("--port", type=int, default=8765)
+    mcp.add_argument("--standalone", action="store_true", help="run legacy standalone MCP server instead of forwarding to 127.0.0.1:8765/mcp")
     mcp.set_defaults(func=_cmd_mcp)
 
     commandbar = subparsers.add_parser("commandbar", help="Windows global hotkey Command Bar (Ctrl+Alt+J) & Kill Switch (Ctrl+Alt+K)")

@@ -43,9 +43,15 @@ class SecurityAuditLog:
         self._prune_archives()
         self._init_sqlite()
 
+    def _connect_sqlite(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.sqlite_path), timeout=10.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
     def _init_sqlite(self) -> None:
         try:
-            conn = sqlite3.connect(str(self.sqlite_path))
+            conn = self._connect_sqlite()
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS audit_events (
@@ -101,7 +107,7 @@ class SecurityAuditLog:
                 with self.path.open("a", encoding="utf-8") as handle:
                     handle.write(line + "\n")
                 try:
-                    conn = sqlite3.connect(str(self.sqlite_path))
+                    conn = self._connect_sqlite()
                     conn.execute(
                         """
                         INSERT INTO audit_events (timestamp, source, tool, decision, outcome, detail, duration_ms, record_json)
@@ -132,7 +138,7 @@ class SecurityAuditLog:
             return []
         cap = max(1, min(int(limit or 50), 500))
         try:
-            conn = sqlite3.connect(str(self.sqlite_path))
+            conn = self._connect_sqlite()
             if source:
                 rows = conn.execute(
                     "SELECT record_json FROM audit_events WHERE source = ? ORDER BY id DESC LIMIT ?",

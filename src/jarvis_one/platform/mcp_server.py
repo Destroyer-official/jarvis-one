@@ -1368,12 +1368,15 @@ def wrap_http_security(
     app: Any,
     *,
     allowed_origins: Optional[set[str]] = None,
+    allowed_hosts: Optional[set[str]] = None,
     bearer_token: Optional[str] = None,
 ) -> Any:
-    """MCP 2026-07-28 HTTP hardening: loopback Origin check (403), optional Bearer auth & method headers."""
+    """MCP 2026-07-28 HTTP hardening: loopback Host & Origin checks (403), constant-time Bearer auth & method headers."""
+    import hmac
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import JSONResponse
 
+    hosts = {h.lower() for h in (allowed_hosts or {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"})}
     origins = allowed_origins or {
         "http://127.0.0.1",
         "http://localhost",
@@ -1386,6 +1389,13 @@ def wrap_http_security(
 
     class _MCPSecurityMiddleware(BaseHTTPMiddleware):
         async def dispatch(self, request: Any, call_next: Any) -> Any:
+            raw_host = str(request.headers.get("host") or "").strip().lower()
+            host = raw_host[: raw_host.find("]") + 1] if raw_host.startswith("[") and "]" in raw_host else (raw_host.split(":", 1)[0] if raw_host.count(":") == 1 else raw_host)
+            if host and host not in hosts:
+                return JSONResponse(
+                    {"error": "host_forbidden", "detail": f"Non-localhost Host rejected: {raw_host}"},
+                    status_code=403,
+                )
             origin = str(request.headers.get("origin") or "").strip().rstrip("/")
             if origin and origin not in origins:
                 return JSONResponse(
@@ -1394,7 +1404,8 @@ def wrap_http_security(
                 )
             if token:
                 auth = str(request.headers.get("authorization") or "")
-                if auth != f"Bearer {token}":
+                expected = f"Bearer {token}"
+                if not hmac.compare_digest(auth.encode("utf-8"), expected.encode("utf-8")):
                     return JSONResponse({"error": "unauthorized", "detail": "Valid bearer token required"}, status_code=401)
             # Echo/tag MCP 2026-07-28 routing metadata when present
             response = await call_next(request)
