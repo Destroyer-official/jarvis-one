@@ -34,6 +34,7 @@ from jarvis_one.platform.app_resolver import ResolvedApp, get_app_resolver
 from jarvis_one.platform.warm_workers import check_delete_guard
 
 from .live_vision_bus import LiveVisionBus
+from .preflight import PreflightGate
 from .privacy_guard import PrivacyBlinder, get_foreground_window_info
 from .screen_overlay import ScreenOverlay, parse_overlay_style
 from .uia_delta import UIADeltaTracker, UIASnapshot, compute_uia_delta
@@ -423,6 +424,7 @@ class HyperdriveStreamExecutor:
         self.step_gap_ms = 60
         self.enable_thinking = False
         self._last_guided_target: Optional[dict[str, Any]] = None
+        self.preflight = PreflightGate()
         self.set_action_speed(action_speed)
         self.set_model_speed(model_speed)
 
@@ -587,20 +589,45 @@ class HyperdriveStreamExecutor:
             )
 
         if op == "ui_invoke":
+            # Fast (<15 ms) stale-screen preflight check before invoking
+            if action.get("hwnd") or action.get("expected_rect_px") or action.get("busy_frames"):
+                pf = self.preflight.check_desktop_target(
+                    hwnd=action.get("hwnd"),
+                    expected_rect_px=tuple(action["expected_rect_px"]) if action.get("expected_rect_px") else None,
+                    current_rect_px=tuple(action["current_rect_px"]) if action.get("current_rect_px") else None,
+                    busy_frames=int(action.get("busy_frames") or 0),
+                )
+                if not pf.ok:
+                    return {"ok": False, "stale": True, "error": f"preflight_stale:{pf.reason}", "preflight": pf.to_dict()}, "api_priority"
             res = self.uia.invoke(
                 name=str(action.get("name") or ""),
                 automation_id=str(action.get("id") or action.get("automation_id") or ""),
                 control_type=str(action.get("control_type") or ""),
+                hwnd=action.get("hwnd"),
+                app=str(action.get("app") or ""),
+                raise_window=bool(action.get("raise_window", False)),
                 allow_vscode=bool(action.get("allow_vscode", False)),
             )
             return res, "api_priority"
 
         if op == "ui_set_text":
+            if action.get("hwnd") or action.get("expected_rect_px") or action.get("busy_frames"):
+                pf = self.preflight.check_desktop_target(
+                    hwnd=action.get("hwnd"),
+                    expected_rect_px=tuple(action["expected_rect_px"]) if action.get("expected_rect_px") else None,
+                    current_rect_px=tuple(action["current_rect_px"]) if action.get("current_rect_px") else None,
+                    busy_frames=int(action.get("busy_frames") or 0),
+                )
+                if not pf.ok:
+                    return {"ok": False, "stale": True, "error": f"preflight_stale:{pf.reason}", "preflight": pf.to_dict()}, "api_priority"
             res = self.uia.set_value(
                 str(action.get("text") or ""),
                 name=str(action.get("name") or ""),
                 automation_id=str(action.get("id") or action.get("automation_id") or ""),
                 control_type=str(action.get("control_type") or ""),
+                hwnd=action.get("hwnd"),
+                app=str(action.get("app") or ""),
+                raise_window=bool(action.get("raise_window", False)),
                 allow_vscode=bool(action.get("allow_vscode", False)),
             )
             return res, "api_priority"
@@ -768,8 +795,17 @@ class HyperdriveStreamExecutor:
             if inv.get("ok"):
                 return inv, "api_priority"
 
-        # Physical SendInput verbs (protected by AbortEvent & guaranteed try/finally release)
+        # Physical SendInput verbs (protected by AbortEvent, PreflightGate & guaranteed try/finally release)
         if op == "click":
+            if action.get("hwnd") or action.get("expected_rect_px") or action.get("busy_frames"):
+                pf = self.preflight.check_desktop_target(
+                    hwnd=action.get("hwnd"),
+                    expected_rect_px=tuple(action["expected_rect_px"]) if action.get("expected_rect_px") else None,
+                    current_rect_px=tuple(action["current_rect_px"]) if action.get("current_rect_px") else None,
+                    busy_frames=int(action.get("busy_frames") or 0),
+                )
+                if not pf.ok:
+                    return {"ok": False, "stale": True, "error": f"preflight_stale:{pf.reason}", "preflight": pf.to_dict()}, "api_priority"
             x, y = float(action.get("x", 0.5)), float(action.get("y", 0.5))
             if self.overlay is not None and self.overlay.is_running:
                 self.overlay.show_box(max(0.0, x - 0.025), max(0.0, y - 0.025), 0.05, 0.05, label="click", ttl_ms=500)

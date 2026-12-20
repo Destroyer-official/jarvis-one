@@ -67,6 +67,8 @@ INTERACTIVE_TYPES: dict[int, str] = {
 
 UIA_INVOKE_PATTERN_ID = 10000
 UIA_VALUE_PATTERN_ID = 10002
+UIA_SCROLL_PATTERN_ID = 10004
+UIA_SELECTION_ITEM_PATTERN_ID = 10010
 UIA_TOGGLE_PATTERN_ID = 10015
 UIA_TREESCOPE_DESCENDANTS = 4
 
@@ -74,6 +76,8 @@ _CLSID_CUIAUTOMATION = "{FF48DBA4-60EF-4201-AA87-54103EEF594E}"
 _IID_IUIAUTOMATION = "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}"
 _IID_INVOKE_PATTERN = "{FB377FBE-8EA6-46D5-9C73-6499642D3059}"
 _IID_VALUE_PATTERN = "{A94CD8B1-0844-4CD6-9D2D-640537AB39E9}"
+_IID_SCROLL_PATTERN = "{88F4D42A-E881-459D-A77C-73BBBB7E02DC}"
+_IID_SELECTION_ITEM_PATTERN = "{A8EFA66A-0FDA-421A-9194-38021F3578EA}"
 _IID_TOGGLE_PATTERN = "{94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70}"
 
 _CLSCTX_INPROC_SERVER = 1
@@ -403,29 +407,65 @@ class UIADeltaTracker:
     def reset(self) -> None:
         self._last_snapshot = None
 
+    def _resolve_target_window(
+        self,
+        *,
+        hwnd: Optional[int] = None,
+        app: str = "",
+        title_override: Optional[str] = None,
+        process_override: Optional[str] = None,
+    ) -> tuple[int, str, str]:
+        if app or (hwnd is not None and int(hwnd)):
+            from .background_driver import find_app_window, get_process_name, get_window_pid  # noqa: PLC0415
+
+            info = find_app_window(app, hwnd=hwnd) if app else None
+            if info is not None:
+                return info.hwnd, (info.title if title_override is None else str(title_override)), (
+                    info.process_name if process_override is None else str(process_override).lower()
+                )
+            if hwnd is not None and int(hwnd):
+                h = int(hwnd)
+                title = str(title_override) if title_override is not None else ""
+                if title_override is None:
+                    try:
+                        import win32gui  # noqa: PLC0415
+
+                        title = str(win32gui.GetWindowText(h) or "")
+                    except Exception:  # noqa: BLE001
+                        pass
+                proc = str(process_override).lower() if process_override is not None else get_process_name(get_window_pid(h))
+                return h, title, proc
+            return 0, "", ""
+        fg_hwnd, fg_title, fg_proc = get_foreground_window_info()
+        return (
+            fg_hwnd,
+            fg_title if title_override is None else str(title_override),
+            fg_proc if process_override is None else str(process_override).lower(),
+        )
+
     def snapshot_foreground(
         self,
         *,
         hwnd: Optional[int] = None,
+        app: str = "",
+        raise_window: bool = False,
         allow_vscode: bool = False,
         title_override: Optional[str] = None,
         process_override: Optional[str] = None,
     ) -> UIASnapshot:
-        """Capture a bounded (<=80 controls, 3 s timeout) snapshot of the foreground window."""
+        """Capture a bounded (<=80 controls, 3 s timeout) snapshot of foreground OR background app window."""
         t0 = time.perf_counter()
         if not IS_WINDOWS:
             return UIASnapshot(hwnd=0, title="", process_name="", skipped_reason="non_windows", backend="none")
 
-        fg_hwnd, fg_title, fg_proc = get_foreground_window_info()
-        target_hwnd = int(hwnd) if hwnd is not None else fg_hwnd
-        title = fg_title if title_override is None else str(title_override)
-        proc = fg_proc if process_override is None else str(process_override).lower()
-
-        if hwnd is not None and title_override is None:
+        target_hwnd, title, proc = self._resolve_target_window(
+            hwnd=hwnd, app=app, title_override=title_override, process_override=process_override
+        )
+        if raise_window and target_hwnd:
             try:
                 import win32gui  # noqa: PLC0415
 
-                title = str(win32gui.GetWindowText(target_hwnd) or "")
+                win32gui.SetForegroundWindow(target_hwnd)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -668,14 +708,24 @@ class UIADeltaTracker:
         automation_id: str = "",
         control_type: str = "",
         hwnd: Optional[int] = None,
+        app: str = "",
+        raise_window: bool = False,
         allow_vscode: bool = False,
     ) -> dict[str, Any]:
-        """Silently invoke a UIA control via InvokePattern or TogglePattern (no cursor move)."""
+        """Silently invoke a UIA control via InvokePattern/TogglePattern/SelectionItemPattern (no cursor move)."""
         t0 = time.perf_counter()
         if not IS_WINDOWS:
             return {"ok": False, "error": "non_windows"}
-        fg_hwnd, fg_title, fg_proc = get_foreground_window_info()
-        target_hwnd = int(hwnd) if hwnd is not None else fg_hwnd
+        target_hwnd, fg_title, fg_proc = self._resolve_target_window(hwnd=hwnd, app=app)
+        if not target_hwnd:
+            return {"ok": False, "error": f"no_target_window(app={app!r}, hwnd={hwnd!r})"}
+        if raise_window:
+            try:
+                import win32gui  # noqa: PLC0415
+
+                win32gui.SetForegroundWindow(target_hwnd)
+            except Exception:  # noqa: BLE001
+                pass
         dec = self.privacy_blinder.check_window(fg_title, fg_proc)
         if dec.blocked:
             return {"ok": False, "blocked": True, "error": dec.reason}
@@ -698,6 +748,8 @@ class UIADeltaTracker:
                             "ok": True,
                             "pattern": "InvokePattern",
                             "cursor_moved": False,
+                            "raised": bool(raise_window),
+                            "hwnd": target_hwnd,
                             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                         }
                 finally:
@@ -712,15 +764,55 @@ class UIADeltaTracker:
                             "ok": True,
                             "pattern": "TogglePattern",
                             "cursor_moved": False,
+                            "raised": bool(raise_window),
+                            "hwnd": target_hwnd,
                             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                         }
                 finally:
                     _com_release(tog)
-            return {"ok": False, "error": "control_lacks_invoke_or_toggle_pattern"}
+            sel = _uia_get_pattern(elem, UIA_SELECTION_ITEM_PATTERN_ID, _IID_SELECTION_ITEM_PATTERN)
+            if sel.value:
+                try:
+                    vtbl = _com_vtbl(sel)
+                    hr = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtbl[3])(sel)
+                    if hr == 0:
+                        return {
+                            "ok": True,
+                            "pattern": "SelectionItemPattern",
+                            "cursor_moved": False,
+                            "raised": bool(raise_window),
+                            "hwnd": target_hwnd,
+                            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        }
+                finally:
+                    _com_release(sel)
+            return {"ok": False, "error": "control_lacks_invoke_toggle_or_selection_pattern"}
         finally:
             _com_release(elem)
             _com_release(root)
             _com_release(p_uia)
+
+    def _win32_bg_set_text(self, hwnd: int, text: str) -> bool:
+        """Silent Win32 WM_SETTEXT fallback for background Edit/RichEdit controls (0 focus steal)."""
+        try:
+            import win32con  # noqa: PLC0415
+            import win32gui  # noqa: PLC0415
+
+            targets: list[int] = []
+
+            def _enum_ch(ch: int, _extra: Any) -> bool:
+                cls = str(win32gui.GetClassName(ch) or "").lower()
+                if cls in ("edit", "richeditd2dpt", "richedit20w", "richedit50w"):
+                    targets.append(int(ch))
+                return True
+
+            win32gui.EnumChildWindows(int(hwnd), _enum_ch, None)
+            if not targets:
+                return False
+            win32gui.SendMessage(targets[0], win32con.WM_SETTEXT, 0, str(text or ""))
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def set_value(
         self,
@@ -730,48 +822,118 @@ class UIADeltaTracker:
         automation_id: str = "",
         control_type: str = "",
         hwnd: Optional[int] = None,
+        app: str = "",
+        raise_window: bool = False,
         allow_vscode: bool = False,
     ) -> dict[str, Any]:
-        """Silently set text on a UIA control via ValuePattern (no cursor move)."""
+        """Silently set text on a background/foreground UIA control via ValuePattern or WM_SETTEXT."""
         t0 = time.perf_counter()
         if not IS_WINDOWS:
             return {"ok": False, "error": "non_windows"}
-        fg_hwnd, fg_title, fg_proc = get_foreground_window_info()
-        target_hwnd = int(hwnd) if hwnd is not None else fg_hwnd
+        target_hwnd, fg_title, fg_proc = self._resolve_target_window(hwnd=hwnd, app=app)
+        if not target_hwnd:
+            return {"ok": False, "error": f"no_target_window(app={app!r}, hwnd={hwnd!r})"}
+        if raise_window:
+            try:
+                import win32gui  # noqa: PLC0415
+
+                win32gui.SetForegroundWindow(target_hwnd)
+            except Exception:  # noqa: BLE001
+                pass
         dec = self.privacy_blinder.check_window(fg_title, fg_proc)
         if dec.blocked:
             return {"ok": False, "blocked": True, "error": dec.reason}
         if self.privacy_blinder.is_walk_protected(fg_proc, explicitly_targeted=allow_vscode):
             return {"ok": False, "error": f"protected_process:{fg_proc}"}
 
-        p_uia, root, elem = self._find_matching_element(
-            target_hwnd, name=name, automation_id=automation_id, control_type=control_type
-        )
-        if not elem.value:
-            return {"ok": False, "error": f"no_uia_match(name={name!r}, id={automation_id!r})"}
-        try:
-            vpat = _uia_get_pattern(elem, UIA_VALUE_PATTERN_ID, _IID_VALUE_PATTERN)
-            if not vpat.value:
-                return {"ok": False, "error": "control_lacks_value_pattern"}
-            try:
-                bstr = ctypes.windll.oleaut32.SysAllocString(str(text or ""))
+        # Try UIA ValuePattern first when name/id/control_type specified
+        if name or automation_id or control_type:
+            p_uia, root, elem = self._find_matching_element(
+                target_hwnd, name=name, automation_id=automation_id, control_type=control_type
+            )
+            if elem.value:
                 try:
-                    vtbl = _com_vtbl(vpat)
-                    hr = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(vtbl[3])(vpat, bstr)
+                    vpat = _uia_get_pattern(elem, UIA_VALUE_PATTERN_ID, _IID_VALUE_PATTERN)
+                    if vpat.value:
+                        try:
+                            bstr = ctypes.windll.oleaut32.SysAllocString(str(text or ""))
+                            try:
+                                vtbl = _com_vtbl(vpat)
+                                hr = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(vtbl[3])(vpat, bstr)
+                            finally:
+                                if bstr:
+                                    ctypes.windll.oleaut32.SysFreeString(bstr)
+                            if hr == 0:
+                                return {
+                                    "ok": True,
+                                    "pattern": "ValuePattern",
+                                    "cursor_moved": False,
+                                    "raised": bool(raise_window),
+                                    "hwnd": target_hwnd,
+                                    "chars": len(str(text or "")),
+                                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                                }
+                        finally:
+                            _com_release(vpat)
                 finally:
-                    if bstr:
-                        ctypes.windll.oleaut32.SysFreeString(bstr)
-                if hr == 0:
-                    return {
-                        "ok": True,
-                        "pattern": "ValuePattern",
-                        "cursor_moved": False,
-                        "chars": len(str(text or "")),
-                        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                    }
-                return {"ok": False, "error": f"SetValue failed: 0x{hr & 0xFFFFFFFF:08X}"}
+                    _com_release(elem)
+                    _com_release(root)
+                    _com_release(p_uia)
+
+        # Silent Win32 WM_SETTEXT fallback for background Notepad/Edit/RichEdit controls
+        if self._win32_bg_set_text(target_hwnd, str(text or "")):
+            return {
+                "ok": True,
+                "pattern": "WM_SETTEXT",
+                "cursor_moved": False,
+                "raised": bool(raise_window),
+                "hwnd": target_hwnd,
+                "chars": len(str(text or "")),
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        return {"ok": False, "error": f"no_uia_value_or_edit_match(name={name!r}, id={automation_id!r})"}
+
+    def scroll_element(
+        self,
+        *,
+        vertical: int = 2,
+        horizontal: int = 0,
+        name: str = "",
+        automation_id: str = "",
+        hwnd: Optional[int] = None,
+        app: str = "",
+    ) -> dict[str, Any]:
+        """Silently scroll a background/foreground UIA control via ScrollPattern (no cursor move)."""
+        t0 = time.perf_counter()
+        if not IS_WINDOWS:
+            return {"ok": False, "error": "non_windows"}
+        target_hwnd, fg_title, fg_proc = self._resolve_target_window(hwnd=hwnd, app=app)
+        if not target_hwnd:
+            return {"ok": False, "error": "no_target_window"}
+        dec = self.privacy_blinder.check_window(fg_title, fg_proc)
+        if dec.blocked:
+            return {"ok": False, "blocked": True, "error": dec.reason}
+        p_uia, root, elem = self._find_matching_element(target_hwnd, name=name, automation_id=automation_id)
+        if not elem.value:
+            return {"ok": False, "error": "no_uia_match"}
+        try:
+            spat = _uia_get_pattern(elem, UIA_SCROLL_PATTERN_ID, _IID_SCROLL_PATTERN)
+            if not spat.value:
+                return {"ok": False, "error": "control_lacks_scroll_pattern"}
+            try:
+                # ScrollAmount: LargeDecrement=0, SmallDecrement=1, NoAmount=2, LargeIncrement=3, SmallIncrement=4
+                h_amt = 2 if horizontal == 0 else (4 if horizontal > 0 else 1)
+                v_amt = 2 if vertical == 0 else (4 if vertical > 0 else 1)
+                vtbl = _com_vtbl(spat)
+                hr = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_int, ctypes.c_int)(vtbl[3])(spat, h_amt, v_amt)
+                return {
+                    "ok": hr == 0,
+                    "pattern": "ScrollPattern",
+                    "cursor_moved": False,
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
             finally:
-                _com_release(vpat)
+                _com_release(spat)
         finally:
             _com_release(elem)
             _com_release(root)
