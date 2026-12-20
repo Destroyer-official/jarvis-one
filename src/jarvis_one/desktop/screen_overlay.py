@@ -122,6 +122,18 @@ class OverlayBox:
     dismiss_rect_px: Optional[tuple[int, int, int, int]] = None  # screen-relative client coords
 
 
+COMPANION_STATES: dict[str, tuple[tuple[int, int, int], str]] = {
+    "idle": ((148, 163, 184), "circle"),
+    "listening": ((56, 189, 248), "ring"),
+    "thinking": ((192, 132, 252), "diamond"),
+    "working": ((0, 230, 180), "arrow"),
+    "paused": ((251, 191, 36), "bars"),
+    "dry_run": ((251, 146, 60), "dashed"),
+    "guide": ((52, 211, 153), "star"),
+    "done": ((34, 197, 94), "check"),
+}
+
+
 @dataclass
 class OverlayState:
     status_text: str = "Ready"
@@ -131,6 +143,8 @@ class OverlayState:
     fg_color: tuple[int, int, int] = (0, 230, 180)
     bg_color: tuple[int, int, int] = (12, 20, 36)
     boxes: list[OverlayBox] = field(default_factory=list)
+    companion_state: str = "idle"
+    companion_pos: tuple[float, float] = (0.5, 0.06)
 
 
 class ScreenOverlay:
@@ -212,7 +226,33 @@ class ScreenOverlay:
             self._state.paused = bool(paused)
             if paused:
                 self._state.active = True
+                self._state.companion_state = "paused"
         self._trigger_repaint()
+
+    def set_companion(self, state: str, x_norm: Optional[float] = None, y_norm: Optional[float] = None) -> dict[str, Any]:
+        """Move and restyle the flying state-signaling companion marker (7 states)."""
+        key = str(state or "idle").strip().lower()
+        if key not in COMPANION_STATES:
+            key = "idle"
+        with self._lock:
+            self._state.companion_state = key
+            if x_norm is not None and y_norm is not None:
+                cx = max(0.02, min(0.98, float(x_norm)))
+                cy = max(0.02, min(0.98, float(y_norm)))
+                self._state.companion_pos = (cx, cy)
+            self._state.active = key != "idle"
+            pos = self._state.companion_pos
+        self._trigger_repaint()
+        color, shape = COMPANION_STATES[key]
+        return {"state": key, "shape": shape, "color": list(color), "pos": list(pos)}
+
+    @property
+    def companion_info(self) -> dict[str, Any]:
+        with self._lock:
+            st = self._state.companion_state
+            pos = self._state.companion_pos
+        color, shape = COMPANION_STATES.get(st, COMPANION_STATES["idle"])
+        return {"state": st, "shape": shape, "color": list(color), "pos": list(pos)}
 
     def _sync_click_through_flag(self) -> None:
         if IS_WINDOWS and self._hwnd:
@@ -663,6 +703,34 @@ class ScreenOverlay:
                     win32con.DT_CENTER | win32con.DT_VCENTER | win32con.DT_SINGLELINE,
                 )
                 new_rects.append((max(0, px1 - 4), max(0, py1 - 4), min(width, px1 + pw + 4), min(height, py1 + ph + 4)))
+
+            # Flying state-signaling companion marker (compact peripheral badge)
+            with self._lock:
+                c_state = self._state.companion_state
+                c_pos = self._state.companion_pos
+            if active and c_state in COMPANION_STATES:
+                c_rgb, c_shape = COMPANION_STATES[c_state]
+                c_col = _rgb(*c_rgb)
+                mx, my = norm_to_px(c_pos[0], c_pos[1], self._bounds)
+                mx -= left
+                my -= top
+                r = 10
+                cb = win32gui.CreateSolidBrush(_rgb(*theme_bg))
+                cp = win32gui.CreatePen(win32con.PS_SOLID, 2, c_col)
+                o_br = win32gui.SelectObject(mem_dc, cb)
+                o_pn = win32gui.SelectObject(mem_dc, cp)
+                if c_shape == "diamond":
+                    win32gui.Polygon(mem_dc, [(mx, my - r), (mx + r, my), (mx, my + r), (mx - r, my)])
+                elif c_shape == "bars":
+                    win32gui.Rectangle(mem_dc, mx - 6, my - 7, mx - 2, my + 7)
+                    win32gui.Rectangle(mem_dc, mx + 2, my - 7, mx + 6, my + 7)
+                else:
+                    win32gui.Ellipse(mem_dc, mx - r, my - r, mx + r, my + r)
+                win32gui.SelectObject(mem_dc, o_br)
+                win32gui.SelectObject(mem_dc, o_pn)
+                win32gui.DeleteObject(cb)
+                win32gui.DeleteObject(cp)
+                new_rects.append((max(0, mx - r - 4), max(0, my - r - 4), min(width, mx + r + 4), min(height, my + r + 4)))
 
             for r in prev_rects + new_rects:
                 rw, rh = r[2] - r[0], r[3] - r[1]

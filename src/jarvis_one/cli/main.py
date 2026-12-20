@@ -335,16 +335,18 @@ def _cmd_service(args: argparse.Namespace) -> int:
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
     if args.transport == "stdio" and not getattr(args, "standalone", False):
-        from jarvis_one.platform.brain_mcp_server import run_stdio_forwarder
+        from jarvis_one.platform.brain_mcp_server import DEFAULT_MCP_PORT, run_stdio_forwarder
 
-        url = f"http://{args.host}:{args.port}/mcp"
+        port = args.port if args.port is not None else DEFAULT_MCP_PORT
+        url = f"http://{args.host}:{port}/mcp"
         return int(run_stdio_forwarder(url=url))
 
     from jarvis_one.platform.mcp_server import main as mcp_main
 
     mcp_args = ["--transport", args.transport]
     if args.transport != "stdio":
-        mcp_args += ["--host", args.host, "--port", str(args.port)]
+        port = args.port if args.port is not None else 8766
+        mcp_args += ["--host", args.host, "--port", str(port)]
     return int(mcp_main(mcp_args))
 
 
@@ -419,13 +421,33 @@ def build_parser() -> argparse.ArgumentParser:
     mcp = subparsers.add_parser("mcp", help="connect to the single-owner Brain MCP server (thin stdio forwarder by default)")
     mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio")
     mcp.add_argument("--host", default="127.0.0.1")
-    mcp.add_argument("--port", type=int, default=8765)
+    mcp.add_argument("--port", type=int, default=None, help="defaults to 8765 for Brain MCP stdio forwarder, 8766 for standalone HTTP")
     mcp.add_argument("--standalone", action="store_true", help="run legacy standalone MCP server instead of forwarding to 127.0.0.1:8765/mcp")
     mcp.set_defaults(func=_cmd_mcp)
 
     commandbar = subparsers.add_parser("commandbar", help="Windows global hotkey Command Bar (Ctrl+Alt+J) & Kill Switch (Ctrl+Alt+K)")
     commandbar.add_argument("--url", default="http://127.0.0.1:8000")
     commandbar.set_defaults(func=_cmd_commandbar)
+
+    def _cmd_desktop(args: argparse.Namespace) -> int:
+        import json as _json  # noqa: PLC0415
+        from jarvis_one.desktop.six_clocks import SixClockProfiler, format_clocks_table, run_local_bench  # noqa: PLC0415
+
+        if args.desktop_action == "replay":
+            prof = SixClockProfiler()
+            rid, recs = prof.last_run_records()
+            print(format_clocks_table(recs, run_id=rid))
+            return 0
+        if args.desktop_action == "bench":
+            res = run_local_bench()
+            print(_json.dumps(res, indent=2))
+            return 0
+        print("Use: jarvis desktop replay | bench")
+        return 1
+
+    desktop_p = subparsers.add_parser("desktop", help="Hyperdrive desktop telemetry & local benchmarks")
+    desktop_p.add_argument("desktop_action", choices=["replay", "bench"])
+    desktop_p.set_defaults(func=_cmd_desktop)
 
     return parser
 

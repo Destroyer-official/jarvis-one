@@ -46,6 +46,7 @@ WM_HOTKEY = 0x0312
 DOCK_POSITIONS = ("top-left", "top-center", "top-right")
 ACTION_SPEEDS = ("deliberate", "balanced", "fast")
 MODEL_SPEEDS = ("fast_burst", "balanced", "deep")
+DESKTOP_MODES = ("dry_run", "background", "drive", "guide")
 
 
 def parse_toggle_shortcut(spec: str) -> tuple[int, int]:
@@ -211,6 +212,7 @@ class FloatingBarState:
     """Headless state controller for the floating bar (testable without Tk display)."""
 
     dock: str = "top-center"
+    mode: str = "background"  # dry_run | background | drive | guide
     keep_focus: bool = True
     action_speed: str = "balanced"
     model_speed: str = "balanced"
@@ -330,6 +332,7 @@ def run_hotkey_bar(
 
     status_var = tk.StringVar(value=f"Ready ({toggle_shortcut} toggle · Alt+D mic · Ctrl+Alt+K stop)")
     keep_focus_var = tk.BooleanVar(value=state.keep_focus)
+    mode_var = tk.StringVar(value=state.mode)
     action_speed_var = tk.StringVar(value=state.action_speed)
     model_speed_var = tk.StringVar(value=state.model_speed)
 
@@ -445,7 +448,17 @@ def run_hotkey_bar(
     )
     kf_chk.pack(side="right", padx=4)
 
-    # Compact speed menus (Action Speed & Model Speed decoupled!)
+    def _sync_mode(*_args: Any) -> None:
+        state.mode = mode_var.get()
+        threading.Thread(
+            target=lambda: dispatch_control("set_mode", extra={"mode": state.mode}, gateway_url=gateway_url),
+            daemon=True,
+        ).start()
+
+    # Compact 4-mode & decoupled speed menus
+    mode_menu = tk.OptionMenu(header, mode_var, *DESKTOP_MODES, command=_sync_mode)
+    mode_menu.configure(bg="#111a2e", fg="#fbbf24", highlightthickness=0, relief="flat", font=("Segoe UI", 8))
+    mode_menu.pack(side="right", padx=2)
     a_menu = tk.OptionMenu(header, action_speed_var, *ACTION_SPEEDS, command=_sync_speeds)
     a_menu.configure(bg="#111a2e", fg="#5eead4", highlightthickness=0, relief="flat", font=("Segoe UI", 8))
     a_menu.pack(side="right", padx=2)

@@ -123,9 +123,11 @@ class PrivacyBlinder:
         blocked_processes: Optional[Sequence[str]] = None,
         blocked_title_substrings: Optional[Sequence[str]] = None,
         protected_walk_processes: Optional[Sequence[str]] = None,
+        only_app: str = "",
     ) -> None:
         cfg = _load_privacy_config(scope_path)
         self.enabled = bool(cfg.get("enabled", True)) if enabled is None else bool(enabled)
+        self.only_app = str(only_app or "").strip().lower()
 
         procs = blocked_processes if blocked_processes is not None else cfg.get("blocked_processes", DEFAULT_BLOCKED_PROCESSES)
         titles = (
@@ -144,10 +146,20 @@ class PrivacyBlinder:
         self.protected_walk_processes: tuple[str, ...] = tuple(str(p).strip().lower() for p in walk_procs if str(p).strip())
 
     def check_window(self, title: str, process_name: str = "") -> PrivacyDecision:
-        """Check whether a window title/process must be redacted by the Privacy Blinder."""
+        """Check whether a window title/process must be redacted by the Privacy Blinder or only_app lock."""
         proc_low = os.path.basename(str(process_name or "")).strip().lower()
         title_str = str(title or "")
         title_low = title_str.lower()
+
+        if self.only_app:
+            if self.only_app not in proc_low and self.only_app not in title_low:
+                return PrivacyDecision(
+                    blocked=True,
+                    reason=f"Outside only_app scope lock: '{self.only_app}'",
+                    matched_rule=f"only_app:{self.only_app}",
+                    title=title_str,
+                    process_name=proc_low,
+                )
 
         if not self.enabled:
             return PrivacyDecision(blocked=False, title=title_str, process_name=proc_low)

@@ -2973,6 +2973,15 @@ class DesktopControlRequest(BaseModel):
     model_speed: Optional[str] = None
     keep_focus: Optional[bool] = None
     style: Optional[str] = None
+    mode: Optional[str] = None
+    only_app: Optional[str] = None
+
+
+@router.get("/api/desktop/clocks")
+async def desktop_clocks(limit: int = Query(100, ge=1, le=500)):
+    from jarvis_one.desktop.six_clocks import SixClockProfiler  # noqa: PLC0415
+
+    return await asyncio.to_thread(SixClockProfiler().summary, limit=limit)
 
 
 @router.get("/api/desktop/status")
@@ -2981,6 +2990,8 @@ async def desktop_status():
     hook = ex.interrupt_hook
     return {
         "ok": True,
+        "mode": ex.mode,
+        "only_app": ex.privacy_blinder.only_app,
         "control_state": hook.control_state.value if hook is not None else "IDLE",
         "action_speed": ex.action_speed,
         "model_speed": ex.model_speed,
@@ -3048,6 +3059,11 @@ async def desktop_control(req: DesktopControlRequest):
             ex.keep_focus = bool(req.keep_focus)
             out["keep_focus"] = ex.keep_focus
         return out
+    if act == "set_mode":
+        mode_val = ex.set_mode(req.mode or "background")
+        if req.only_app is not None:
+            ex.privacy_blinder.only_app = str(req.only_app or "").strip().lower()
+        return {"ok": True, "mode": mode_val, "only_app": ex.privacy_blinder.only_app}
     raise HTTPException(status_code=400, detail=f"Unsupported desktop control action: {act!r}")
 
 

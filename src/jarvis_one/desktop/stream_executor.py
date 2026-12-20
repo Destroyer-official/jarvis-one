@@ -33,11 +33,15 @@ import httpx
 from jarvis_one.platform.app_resolver import ResolvedApp, get_app_resolver
 from jarvis_one.platform.warm_workers import check_delete_guard
 
+from .instant_grammar import InstantDesktopGrammar
 from .live_vision_bus import LiveVisionBus
 from .preflight import PreflightGate
 from .privacy_guard import PrivacyBlinder, get_foreground_window_info
 from .screen_overlay import ScreenOverlay, parse_overlay_style
+from .six_clocks import SixClockProfiler, SixClockRecord
 from .uia_delta import UIADeltaTracker, UIASnapshot, compute_uia_delta
+
+EXECUTION_MODES = ("dry_run", "background", "drive", "guide")
 from .win32_actuation import (
     AbortError,
     ControlState,
@@ -402,11 +406,14 @@ class HyperdriveStreamExecutor:
         action_speed: str = "balanced",
         model_speed: str = "balanced",
         keep_focus: bool = True,
+        mode: str = "background",
+        only_app: str = "",
+        clock_profiler: Optional[SixClockProfiler] = None,
         stream_fn: Optional[Callable[[list[dict[str, str]], str], tuple[Iterator[str], dict[str, int]]]] = None,
     ) -> None:
         self.endpoint = endpoint
         self.model = model
-        self.privacy_blinder = privacy_blinder or PrivacyBlinder()
+        self.privacy_blinder = privacy_blinder or PrivacyBlinder(only_app=only_app)
         self.interrupt_hook = interrupt_hook
         self.actuator = actuator or Win32Actuator(interrupt_hook=interrupt_hook)
         self.uia = uia or UIADeltaTracker(privacy_blinder=self.privacy_blinder)
@@ -415,6 +422,11 @@ class HyperdriveStreamExecutor:
         self.confirm_fn = confirm_fn  # None => fail-closed on delete confirmations
         self.max_queue_age_ms = max(250.0, float(max_queue_age_ms))
         self.keep_focus = bool(keep_focus)
+        self.mode = mode if mode in EXECUTION_MODES else "background"
+        self.only_app = str(only_app or "")
+        self.clock_profiler = clock_profiler
+        self.grammar = InstantDesktopGrammar()
+        self.dry_run_log: list[dict[str, Any]] = []
         self._stream_fn = stream_fn
         self._app_resolver = get_app_resolver()
         # Live mid-task steering queue (never kills session on redirect!)
@@ -427,6 +439,15 @@ class HyperdriveStreamExecutor:
         self.preflight = PreflightGate()
         self.set_action_speed(action_speed)
         self.set_model_speed(model_speed)
+
+    def set_mode(self, mode: str) -> str:
+        m = str(mode or "background").strip().lower()
+        self.mode = m if m in EXECUTION_MODES else "background"
+        if self.overlay is not None:
+            comp_map = {"dry_run": "dry_run", "guide": "guide", "background": "working", "drive": "working"}
+            self.overlay.set_mode("teach" if self.mode == "guide" else "execution")
+            self.overlay.set_companion(comp_map.get(self.mode, "idle"))
+        return self.mode
 
     def set_action_speed(self, profile: str) -> dict[str, int]:
         """Set Action Speed independently of Model Speed: deliberate | balanced | fast."""
@@ -570,6 +591,21 @@ class HyperdriveStreamExecutor:
 
         if op == "done":
             return {"ok": True, "result": str(action.get("result") or action.get("summary") or "done")}, "control"
+
+        # dry_run mode: run safety checks + move overlay companion marker, inject ZERO UIA/SendInput events!
+        if self.mode == "dry_run" and op not in ("ink_box", "ink_circle", "ink_arrow", "ink_note", "ink_clear", "guide_only"):
+            tx = float(action.get("x", action.get("x1", 0.5)))
+            ty = float(action.get("y", action.get("y1", 0.5)))
+            if self.overlay is not None:
+                self.overlay.set_companion("dry_run", tx, ty)
+                self.overlay.show_box(max(0.0, tx - 0.025), max(0.0, ty - 0.025), 0.05, 0.05, label=f"DRY: {op}", ttl_ms=900)
+            entry = {"op": op, "action": dict(action), "would_inject": False, "ts": time.monotonic()}
+            self.dry_run_log.append(entry)
+            return {"ok": True, "dry_run": True, "would_fire": dict(action), "injected": 0}, "dry_run"
+
+        # guide mode: convert clicks/invokes into zero-click overlay highlights
+        if self.mode == "guide" and op in ("click", "ui_invoke", "ui_set_text"):
+            return self.execute_action({**action, "op": "guide_only"})
 
         if op == "launch":
             query = str(action.get("app") or action.get("target") or "").strip()
@@ -870,6 +906,39 @@ class HyperdriveStreamExecutor:
 
         return {"ok": False, "error": f"unhandled_verb:{op}"}, "control"
 
+    def run_instant_command(self, text: str) -> Optional[dict[str, Any]]:
+        """Route a `<1 ms` stateful grammar command through the active mode & safety gate."""
+        gm = self.grammar.match(text)
+        if not gm.matched or gm.action is None:
+            return None
+        t0 = time.perf_counter()
+        res, route = self.execute_action(gm.action)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        if res.get("ok") and not res.get("dry_run"):
+            self.grammar.record_verified(gm.action)
+        if self.clock_profiler is not None:
+            self.clock_profiler.record(
+                SixClockRecord(
+                    run_id=f"instant_{int(time.time() * 1000)}",
+                    step_index=0,
+                    op=str(gm.action.get("op") or ""),
+                    mode=self.mode,
+                    inference_ms=gm.latency_ms,
+                    dispatch_ms=dt_ms,
+                    ok=bool(res.get("ok")),
+                )
+            )
+        return {
+            "ok": bool(res.get("ok")),
+            "source": gm.source,
+            "relative": gm.relative,
+            "mode": self.mode,
+            "action": gm.action,
+            "route": route,
+            "result": res,
+            "latency_ms": round(gm.latency_ms + dt_ms, 3),
+        }
+
     def run_stream_goal(
         self,
         goal: str,
@@ -1057,6 +1126,24 @@ class HyperdriveStreamExecutor:
 
                     dt_ms = (time.monotonic() - t_act) * 1000.0
                     ok = bool(act_res.get("ok"))
+                    if self.clock_profiler is not None:
+                        self.clock_profiler.record(
+                            SixClockRecord(
+                                run_id=f"run_{int(t_start * 1000)}",
+                                step_index=len(res.executed),
+                                op=op,
+                                mode=self.mode,
+                                observation_ms=float(getattr(snap, "latency_ms", 0.0) or 0.0),
+                                transport_ms=max(0.0, (t_act - parsed_ts) * 1000.0),
+                                inference_ms=0.0 if (turn == 1 and initial_actions is not None) else round(dt_ms * 0.1, 3),
+                                dispatch_ms=round(dt_ms, 3),
+                                app_response_ms=float(act_res.get("elapsed_ms", 0.0) or 0.0),
+                                feedback_ms=0.25,
+                                ok=ok,
+                            )
+                        )
+                    if ok and op not in ("done", "confirm"):
+                        self.grammar.record_verified(action)
                     turn_actions += 1
                     if route == "api_priority":
                         res.api_priority_hits += 1

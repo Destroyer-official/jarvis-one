@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JARVIS ONE Console</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23040811'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%2338e8ff' stroke-width='2.5'/%3E%3Ccircle cx='32' cy='32' r='11' fill='none' stroke='%2338e8ff' stroke-width='2'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%2338e8ff'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/ui/styles.css?v=20261220xray8">
+  <link rel="stylesheet" href="/ui/styles.css?v=20261220biograph1">
 </head>
 <body>
   <div class="hud-bg" aria-hidden="true"></div>
@@ -432,6 +432,15 @@
                 <li class="muted">No worklist runs yet.</li>
               </ul>
             </div>
+            <div class="hud-card" id="desktop-six-clocks-card">
+              <div class="card-head">
+                <span class="card-title">Hyperdrive Six-Clock Profiler &amp; Modes</span>
+                <span class="muted">dry_run · background · drive · guide</span>
+              </div>
+              <div id="desktop-six-clocks" class="muted" style="font-size:12px;padding:6px 0;">
+                Query <code>GET /api/desktop/clocks</code> or run <code>jarvis desktop replay</code> for observation, transport, inference, dispatch, app_response &amp; feedback clocks.
+              </div>
+            </div>
             <div class="hud-card">
               <div class="card-head">
                 <h2>RUN TRACE &amp; STEP INSPECTOR</h2>
@@ -572,6 +581,20 @@
                 </div>
               </div>
               <pre id="bio-status-box" class="xray-stage" style="margin:0;font-family:var(--mono);font-size:10px;white-space:pre-wrap;max-height:92px;overflow-y:auto;">Loading 4-network biomimetic graph &amp; harness…</pre>
+              <div class="subhead" style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+                <span>NEURAL MEMORY GRAPH (OFFLINE CANVAS2D)</span>
+                <button id="bio-graph-refresh-btn" class="hud-btn ghost xs" type="button">Plot</button>
+              </div>
+              <div class="bio-graph-wrap">
+                <canvas id="bio-graph-canvas" width="520" height="220" aria-label="Biomimetic memory graph"></canvas>
+                <div class="bio-graph-legend">
+                  <span class="bio-dot world">world</span>
+                  <span class="bio-dot experience">experience</span>
+                  <span class="bio-dot observation">observation</span>
+                  <span class="bio-dot opinion">opinion</span>
+                </div>
+                <div id="bio-graph-detail" class="muted mono bio-graph-detail">Hover or click any node to inspect wing, trust ring &amp; content.</div>
+              </div>
             </div>
             <div class="hud-card">
               <div class="card-head">
@@ -653,6 +676,6 @@
     </footer>
   </div>
 
-  <script src="/ui/app.js?v=20261220xray9" defer></script>
+  <script src="/ui/app.js?v=20261220biograph1" defer></script>
 </body>
 </html>

@@ -227,16 +227,92 @@ BRAIN_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {},
         },
     },
+    {
+        "name": "desktop_observe",
+        "description": "Observe the active or scoped Windows app UIA snapshot (Ring-3 framed, Privacy Blinder enforced).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app": {"type": "string", "default": ""},
+                "only_app": {"type": "string", "default": ""},
+            },
+        },
+    },
+    {
+        "name": "desktop_run_task",
+        "description": "Run a desktop goal through Hyperdrive in the active mode (dry_run|background|drive|guide).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["goal"],
+            "properties": {
+                "goal": {"type": "string"},
+                "mode": {"type": "string", "enum": ["dry_run", "background", "drive", "guide"]},
+            },
+        },
+    },
+    {
+        "name": "desktop_act",
+        "description": "Dispatch one compact Hyperdrive verb or instant relative command through the safety gate.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "object"},
+                "command": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "desktop_point",
+        "description": "Highlight a UI control with the Teach/Guide overlay (zero clicks, zero cursor move).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "default": ""},
+                "text": {"type": "string", "default": ""},
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "style": {"type": "string", "default": ""},
+            },
+        },
+    },
+    {
+        "name": "desktop_set_mode",
+        "description": "Set Hyperdrive execution mode (dry_run|background|drive|guide) and optional only_app scope lock.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["mode"],
+            "properties": {
+                "mode": {"type": "string", "enum": ["dry_run", "background", "drive", "guide"]},
+                "only_app": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "desktop_stop",
+        "description": "Immediately trigger HARD_STOP and release all held keys/buttons.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+    },
 ]
 
 
 class SingleOwnerBrainMCP:
     """Thread-safe / async-locked single-owner dispatcher for the 7 compact brain MCP tools."""
 
-    def __init__(self, memory: Any, brain_facade: Optional[BrainFacade] = None) -> None:
+    def __init__(self, memory: Any, brain_facade: Optional[BrainFacade] = None, desktop_executor: Any = None) -> None:
         self.memory = memory
         self.brain = brain_facade or BrainFacade(memory=memory)
         self._write_lock = asyncio.Lock()
+        self._desktop = desktop_executor
+
+    def _get_desktop(self) -> Any:
+        if self._desktop is None:
+            from jarvis_one.desktop.stream_executor import HyperdriveStreamExecutor  # noqa: PLC0415
+
+            self._desktop = HyperdriveStreamExecutor(mode="background")
+        return self._desktop
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         args = dict(arguments or {})
@@ -332,6 +408,76 @@ class SingleOwnerBrainMCP:
                 "single_owner": True,
                 "memory": status,
             }
+
+        if name == "desktop_observe":
+            desk = self._get_desktop()
+            app = str(args.get("app") or "")
+            only_app = str(args.get("only_app") or "")
+            if only_app:
+                desk.privacy_blinder.only_app = only_app.strip().lower()
+            snap = await asyncio.to_thread(desk.uia.snapshot_foreground, app=app, raise_window=False)
+            return {
+                "ok": True,
+                "mode": desk.mode,
+                "only_app": desk.privacy_blinder.only_app,
+                "title": snap.title,
+                "process_name": snap.process_name,
+                "blocked": snap.blocked,
+                "control_count": len(snap.controls),
+                "screen_data": snap.to_prompt_text(wrap_ring3=True),
+            }
+
+        if name == "desktop_set_mode":
+            desk = self._get_desktop()
+            new_mode = desk.set_mode(str(args.get("mode") or "background"))
+            if "only_app" in args and args.get("only_app") is not None:
+                desk.privacy_blinder.only_app = str(args.get("only_app") or "").strip().lower()
+            return {"ok": True, "mode": new_mode, "only_app": desk.privacy_blinder.only_app}
+
+        if name == "desktop_stop":
+            desk = self._get_desktop()
+            if desk.interrupt_hook is not None:
+                desk.interrupt_hook.hard_stop(reason="mcp_stop")
+            desk.actuator.release_all()
+            if desk.overlay is not None and desk.overlay.is_running:
+                desk.overlay.clear()
+            return {"ok": True, "control_state": "HARD_STOP"}
+
+        if name == "desktop_point":
+            desk = self._get_desktop()
+            action = {
+                "op": "guide_only",
+                "name": str(args.get("name") or ""),
+                "text": str(args.get("text") or ""),
+                "style": str(args.get("style") or ""),
+            }
+            if args.get("x") is not None:
+                action["x"] = float(args["x"])
+            if args.get("y") is not None:
+                action["y"] = float(args["y"])
+            res, route = await asyncio.to_thread(desk.execute_action, action)
+            return {"ok": bool(res.get("ok")), "route": route, "result": res}
+
+        if name == "desktop_act":
+            desk = self._get_desktop()
+            cmd = str(args.get("command") or "").strip()
+            if cmd:
+                gm = await asyncio.to_thread(desk.run_instant_command, cmd)
+                if gm is not None:
+                    return gm
+                return {"ok": False, "error": f"unmatched_instant_command:{cmd}"}
+            action = args.get("action")
+            if not isinstance(action, dict):
+                return {"ok": False, "error": "provide 'action' dict or 'command' string"}
+            res, route = await asyncio.to_thread(desk.execute_action, action)
+            return {"ok": bool(res.get("ok")), "route": route, "mode": desk.mode, "result": res}
+
+        if name == "desktop_run_task":
+            desk = self._get_desktop()
+            if args.get("mode"):
+                desk.set_mode(str(args["mode"]))
+            run_res = await asyncio.to_thread(desk.run_stream_goal, str(args.get("goal") or ""), max_turns=3)
+            return run_res.to_dict()
 
         raise KeyError(f"Unknown MCP tool: {name}")
 
