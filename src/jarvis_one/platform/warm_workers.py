@@ -151,6 +151,8 @@ class WarmPythonWorker:
         if self._proc is not None:
             self.restarts += 1
             self.stop()
+        from .credential_broker import minimal_worker_env
+
         self._proc = subprocess.Popen(
             [self.python_exe, "-u", "-c", _PYTHON_WORKER_CODE],
             stdin=subprocess.PIPE,
@@ -160,6 +162,7 @@ class WarmPythonWorker:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            env=minimal_worker_env(os.environ),
         )
 
     def execute(
@@ -266,6 +269,8 @@ class WarmShellWorker:
             argv = [shell_exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"]
         else:
             argv = ["sh"]
+        from .credential_broker import minimal_worker_env
+
         self._proc = subprocess.Popen(
             argv,
             stdin=subprocess.PIPE,
@@ -275,6 +280,7 @@ class WarmShellWorker:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            env=minimal_worker_env(os.environ),
         )
 
     def execute(

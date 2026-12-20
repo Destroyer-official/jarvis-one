@@ -1,0 +1,36 @@
+# JARVIS ONE — Safe Ring-3 External Knowledge Source Watchlist
+# All ingested content is strictly tagged trust_ring=3, wing="external_knowledge",
+# sanitized for OWASP LLM01:2026 indirect prompt injection, and cited with source_url.
+
+search:
+  brave_api_secret_ref: BRAVE_API_KEY
+  fallback: duckduckgo
+
+arxiv:
+  enabled: true
+  max_results_per_query: 5
+  queries:
+    - "all:agentic memory graph retrieval"
+    - "all:small language model tool calling"
+
+rss_feeds:
+  enabled: true
+  urls:
+    - "https://huggingface.co/blog/feed.xml"
+
+github_releases:
+  enabled: true
+  secret_ref: GITHUB_TOKEN
+  repos:
+    - "ggml-org/llama.cpp"
+    - "mostlygeek/llama-swap"
+    - "microsoft/playwright-mcp"
+
+local_docs:
+  enabled: true
+  folders:
+    - "data/corpus/research_papers"
+  extensions:
+    - ".pdf"
+    - ".md"
+    - ".txt"

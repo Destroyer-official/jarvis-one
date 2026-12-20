@@ -2374,6 +2374,20 @@ class MemoryAPI:
             if not txt or norm in suppressed or norm in seen_norm:
                 continue
             seen_norm.add(norm)
+            h_meta = h.get("metadata") if isinstance(h.get("metadata"), dict) else {}
+            item_meta = {
+                **h_meta,
+                "wing": h.get("wing", "global_user"),
+                "room": h.get("room", ""),
+                "entity": h.get("entity", ""),
+                "slot": h.get("slot", ""),
+                "trust_ring": h.get("trust_ring", 0),
+                "source_agent": h.get("source_agent", "jarvis"),
+                "valid_until": h.get("valid_until"),
+                "hop_depth": h.get("hop_depth", 0),
+                "typed_graph_score": h.get("typed_graph_score", 0.0),
+                "neighbors": h.get("neighbors", []),
+            }
             merged.append(
                 MemoryItem(
                     id=f"bio:{h.get('id')}",
@@ -2382,18 +2396,7 @@ class MemoryAPI:
                     summary=txt[:160],
                     timestamp=str(h.get("valid_from") or self._now()),
                     session_id=str(h.get("session_id") or session_id),
-                    metadata={
-                        "wing": h.get("wing", "global_user"),
-                        "room": h.get("room", ""),
-                        "entity": h.get("entity", ""),
-                        "slot": h.get("slot", ""),
-                        "trust_ring": h.get("trust_ring", 0),
-                        "source_agent": h.get("source_agent", "jarvis"),
-                        "valid_until": h.get("valid_until"),
-                        "hop_depth": h.get("hop_depth", 0),
-                        "typed_graph_score": h.get("typed_graph_score", 0.0),
-                        "neighbors": h.get("neighbors", []),
-                    },
+                    metadata=item_meta,
                     relevance=float(h.get("score") or 0.0),
                 )
             )
