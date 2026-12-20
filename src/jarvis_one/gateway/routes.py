@@ -3049,3 +3049,18 @@ async def desktop_control(req: DesktopControlRequest):
             out["keep_focus"] = ex.keep_focus
         return out
     raise HTTPException(status_code=400, detail=f"Unsupported desktop control action: {act!r}")
+
+
+@router.post("/api/agent/undo/{run_id}")
+async def undo_agent_run(run_id: str):
+    """1-click transactional rollback via UndoJournal (files, clipboard, GUI Ctrl+Z hints)."""
+    from jarvis_one.platform.undo_journal import UndoJournal  # noqa: PLC0415
+
+    journal = _state.get("undo_journal")
+    if journal is None:
+        journal = UndoJournal()
+        _state["undo_journal"] = journal
+    target_run = journal.latest_run_id() if run_id == "latest" else run_id
+    if not target_run:
+        return {"ok": False, "error": "no_undoable_run_found"}
+    return await asyncio.to_thread(journal.undo_run, target_run)

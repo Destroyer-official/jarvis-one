@@ -320,6 +320,33 @@ def ensure_dpi_awareness() -> bool:
             return False
 
 
+def check_uipi_target(
+    hwnd: int,
+    *,
+    target_elevated: Optional[bool] = None,
+    self_elevated: Optional[bool] = None,
+) -> dict[str, Any]:
+    """Detect Windows UIPI elevation mismatch BEFORE silently dropping SendInput/UIA calls."""
+    if target_elevated is None or self_elevated is None:
+        if not IS_WINDOWS or not hwnd:
+            return {"blocked": False, "reason": ""}
+        from .background_driver import get_window_pid, is_current_process_elevated, is_process_elevated  # noqa: PLC0415
+
+        t_elev = is_process_elevated(get_window_pid(int(hwnd))) if target_elevated is None else bool(target_elevated)
+        s_elev = is_current_process_elevated() if self_elevated is None else bool(self_elevated)
+    else:
+        t_elev = bool(target_elevated)
+        s_elev = bool(self_elevated)
+    if t_elev and not s_elev:
+        return {
+            "blocked": True,
+            "reason": "uipi_blocked",
+            "hwnd": int(hwnd),
+            "message": "Target window is running elevated (Admin); Windows UIPI blocks non-elevated SendInput/UIA. Use the elevated helper or focus manually.",
+        }
+    return {"blocked": False, "reason": "", "hwnd": int(hwnd)}
+
+
 def get_virtual_screen_bounds() -> tuple[int, int, int, int]:
     """Return (left, top, width, height) of the full Windows virtual desktop."""
     if not IS_WINDOWS:

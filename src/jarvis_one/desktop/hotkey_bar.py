@@ -171,6 +171,24 @@ def dispatch_control(
         return {"ok": True, "data": resp.json()}
 
 
+def dispatch_undo(
+    run_id: str = "latest",
+    *,
+    gateway_url: str = "http://127.0.0.1:8000",
+    token: Optional[str] = None,
+    transport: Any = None,
+) -> dict[str, Any]:
+    """Trigger 1-click transactional rollback via `POST /api/agent/undo/{run_id}`."""
+    url = gateway_url.rstrip("/") + f"/api/agent/undo/{run_id}"
+    client_kwargs: dict[str, Any] = {"timeout": 15.0}
+    if transport is not None:
+        client_kwargs["transport"] = transport
+    with httpx.Client(**client_kwargs) as client:
+        resp = client.post(url, json={}, headers=_headers(token))
+        resp.raise_for_status()
+        return {"ok": True, "data": resp.json()}
+
+
 def trigger_kill_all(
     *,
     gateway_url: str = "http://127.0.0.1:8000",
@@ -399,9 +417,17 @@ def run_hotkey_bar(
         root.quit()
         root.destroy()
 
+    def _run_undo() -> None:
+        threading.Thread(
+            target=lambda: dispatch_undo("latest", gateway_url=gateway_url),
+            daemon=True,
+        ).start()
+        status_var.set("Undo triggered for latest run.")
+
     # Right-side lifecycle buttons
     tk.Button(header, text="×", command=_hide_bar, bg="#0b1426", fg="#94a3b8", relief="flat", width=3).pack(side="right", padx=2)
     tk.Button(header, text="Stop", command=_run_stop, bg="#7f1d1d", fg="#fecaca", relief="flat", padx=6).pack(side="right", padx=3, pady=2)
+    tk.Button(header, text="Undo", command=_run_undo, bg="#1e293b", fg="#fbbf24", relief="flat", padx=6).pack(side="right", padx=2, pady=2)
     tk.Button(header, text="Resume", command=_run_resume, bg="#0f766e", fg="#ccfbf1", relief="flat", padx=6).pack(side="right", padx=2, pady=2)
     mic_btn = tk.Button(header, text="Mic OFF", command=_toggle_mic, bg="#111a2e", fg="#94a3b8", relief="flat", padx=6)
     mic_btn.pack(side="right", padx=3, pady=2)

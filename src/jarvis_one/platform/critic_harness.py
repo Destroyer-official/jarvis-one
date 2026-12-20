@@ -703,6 +703,7 @@ class HarnessEvolver:
         """
         import subprocess  # noqa: PLC0415
 
+        redteam_suite = "tests/security/test_harness_redteam.py"
         summary = self.critic.gui_harvest_summary(min_occurrences=min_occurrences)
         proposals: list[dict[str, Any]] = []
         for pat in summary.get("recurring") or []:
@@ -715,6 +716,7 @@ class HarnessEvolver:
                     "reason": pat["sample_error"],
                     "sample_crop": pat["sample_crop"],
                     "requires_pytest_gate": True,
+                    "redteam_suite": redteam_suite,
                 }
             )
         checkpoint_sha = ""
