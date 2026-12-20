@@ -234,9 +234,9 @@ async def lifespan(app: FastAPI):
     # Enforce PER_MONITOR_AWARE_V2 DPI scaling on Windows at gateway startup.
     if os.name == "nt":
         try:
-            import ctypes
+            from jarvis_one.desktop.win32_actuation import ensure_dpi_awareness
 
-            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+            ensure_dpi_awareness()
         except Exception:  # noqa: BLE001
             pass
     # Bound stale screenshot growth on unattended 24/7 deployments (keep newest 200).
