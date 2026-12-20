@@ -27,3 +27,39 @@ allowed_hosts:
   - 127.0.0.1
   # - "*.lab.example.test"
   # - staging.example.com
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Hyperdrive Desktop Privacy Blinder & Ring-3 Screen Guard
+# Auto-blocks/redacts screen capture and UIA reads for sensitive windows.
+# ─────────────────────────────────────────────────────────────────────────────
+privacy_blinder:
+  enabled: true
+  blocked_processes:
+    - keepass.exe
+    - keepassxc.exe
+    - bitwarden.exe
+    - 1password.exe
+    - lastpass.exe
+    - dashlane.exe
+    - enpass.exe
+    - nordpass.exe
+    - protonpass.exe
+    - keymgr.dll
+  blocked_title_substrings:
+    - keepass
+    - bitwarden
+    - 1password
+    - lastpass
+    - dashlane
+    - incognito
+    - inprivate
+    - private browsing
+    - credential manager
+    - windows security
+    - .env
+    - id_rsa
+    - jarvis_credentials.json
+    - social_media_accounts.json
+    - secrets.yaml
+  protected_walk_processes:
+    - code.exe
