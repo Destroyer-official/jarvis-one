@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -104,8 +105,9 @@ def _watcher_ctx(tmp_path):
     )
 
 
-def test_watcher_start_record_debounce_stop(tmp_path):
+def test_watcher_start_record_debounce_stop(tmp_path, monkeypatch):
     pytest.importorskip("watchdog")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     plugin = SystemWatcherPlugin()
     asyncio.run(plugin.setup(_watcher_ctx(tmp_path)))
     fake = FakeObserver()
@@ -142,8 +144,9 @@ def test_watcher_start_record_debounce_stop(tmp_path):
     assert fake.stopped is True
 
 
-def test_watcher_respects_disabled_event_kinds(tmp_path):
+def test_watcher_respects_disabled_event_kinds(tmp_path, monkeypatch):
     pytest.importorskip("watchdog")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     ctx = _watcher_ctx(tmp_path)
     ctx.settings["system_watcher"]["notify_on_event"] = False
     ctx.settings["system_watcher"]["events"] = {"created": False}

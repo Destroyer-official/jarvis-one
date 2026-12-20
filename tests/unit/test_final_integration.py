@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
+import sys
+
 from jarvis_one.core.final_integration import FinalSystemIntegration, IntegrationStatus
 
 
@@ -29,7 +33,13 @@ def test_ambient_audio_is_allowed_only_with_voice_and_microphone():
 
 def test_other_legacy_modules_are_not_gated():
     integration = _integration({"enabled": False})
-    assert integration._module_skip_reason("desktop_control") is None
+    desktop_reason = integration._module_skip_reason("desktop_control")
+    if importlib.util.find_spec("pyautogui") is None:
+        assert desktop_reason == "optional dependency pyautogui is not installed"
+    elif sys.platform != "win32" and not os.environ.get("DISPLAY"):
+        assert desktop_reason == "headless environment without DISPLAY"
+    else:
+        assert desktop_reason is None
     assert integration._module_skip_reason("web_scraper") is None
 
 
