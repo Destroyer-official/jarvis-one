@@ -2008,18 +2008,36 @@ class WorklistOrchestrator:
         return " ".join(cleaned_lines)[:360]
 
     def _is_external_contact_session(self, session_id: str) -> bool:
-        """Fail-closed check: external WhatsApp contact sessions never read private global_user facts."""
+        """Fail-closed check: external WhatsApp contact sessions never read private global_user facts.
+
+        Allows the owner's own allowlisted 1:1 WhatsApp DM (matching `whatsapp.allow_from`
+        hashed session ID when `whatsapp.owner_full_control` is true) plus any explicitly
+        listed `allow_private_recall_sessions` / `owner_sessions`.
+        """
+        import hashlib
+
         sid = str(session_id or "").strip().lower()
         if not sid.startswith("whatsapp:"):
             return False
-        wa_cfg = (self.settings or {}).get("whatsapp_bridge") if isinstance(self.settings, dict) else {}
-        if not isinstance(wa_cfg, dict):
-            wa_cfg = {}
+        settings_d = self.settings if isinstance(self.settings, dict) else {}
+        wa_bridge_cfg = settings_d.get("whatsapp_bridge") if isinstance(settings_d.get("whatsapp_bridge"), dict) else {}
+        wa_cfg = settings_d.get("whatsapp") if isinstance(settings_d.get("whatsapp"), dict) else {}
         allowlist = {
             str(x).strip().lower()
-            for x in (wa_cfg.get("allow_private_recall_sessions") or wa_cfg.get("owner_sessions") or [])
+            for x in (
+                list(wa_bridge_cfg.get("allow_private_recall_sessions") or [])
+                + list(wa_bridge_cfg.get("owner_sessions") or [])
+                + list(wa_cfg.get("allow_private_recall_sessions") or [])
+                + list(wa_cfg.get("owner_sessions") or [])
+            )
             if str(x).strip()
         }
+        if wa_cfg.get("owner_full_control", False):
+            for phone in (wa_cfg.get("allow_from") or []):
+                digits = re.sub(r"\D", "", str(phone or ""))
+                if digits:
+                    h12 = hashlib.sha256(digits.encode("utf-8")).hexdigest()[:12]
+                    allowlist.add(f"whatsapp:{h12}")
         return sid not in allowlist
 
     def _recall_context(self, session_id: str, goal: str) -> str:

@@ -182,6 +182,42 @@ def test_external_whatsapp_session_isolation(tmp_path: Path):
     owner_ctx = orch._recall_context("hud:owner", "what is my name")
     assert "Shantanu" in owner_ctx
 
+    # Allowlisted owner WhatsApp DM gets full memory when owner_full_control=True,
+    # while unallowlisted WhatsApp contact remains strictly isolated!
+    import hashlib
+    owner_hash = hashlib.sha256(b"919064140129").hexdigest()[:12]
+    orch_wa = WorklistOrchestrator(
+        memory=mem,
+        settings={"whatsapp": {"owner_full_control": True, "allow_from": ["919064140129"]}},
+    )
+    assert "Shantanu" in orch_wa._recall_context(f"whatsapp:{owner_hash}", "what is my name")
+    assert "Shantanu" not in orch_wa._recall_context("whatsapp:deadbeef1234", "what is my name")
+
+
+def test_brain_forget_syncs_semantic_and_triples_across_category_mismatch(tmp_path: Path):
+    mem = _make_memory(tmp_path)
+    mem.brain_remember(
+        "temp_token_key: secret_val_777",
+        entity="smoke",
+        slot="temp_token_key",
+        category="general",
+        subject="smoke",
+        predicate="TEMP_TOKEN_KEY",
+        obj="secret_val_777",
+        agent_id="vscode",
+        wing="global_user",
+    )
+    rec1 = mem.brain_recall("temp_token_key", rerank=False)
+    assert any("secret_val_777" in m["content"] for m in rec1["memories"])
+
+    fg = mem.brain_forget("temp_token_key", entity="smoke", slot="temp_token_key", agent_id="vscode", wing="global_user")
+    assert fg["semantic_deleted"] is True
+    assert fg["semantic_deleted_count"] == 1
+    assert fg["biomimetic"]["forgotten_triple_ids"]
+    rec2 = mem.brain_recall("temp_token_key", rerank=False)
+    assert not any("secret_val_777" in m["content"] for m in rec2["memories"])
+    assert not any(f["key"] == "temp_token_key" for f in mem.semantic.get_facts())
+
 
 def test_http_mcp_security_cross_ai_sync_and_concurrent_writers(tmp_path: Path):
     mem = _make_memory(tmp_path)

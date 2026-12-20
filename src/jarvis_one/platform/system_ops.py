@@ -1902,12 +1902,14 @@ def search_files(
     rows: list[dict[str, Any]] = []
     visited = 0
     seen_paths: set[str] = set()
+    from collections import deque as _deque
+
     deadline = (time.monotonic() + float(max_seconds)) if max_seconds and max_seconds > 0 else None
-    stack: list[tuple[Path, int]] = [(t, 0) for t in reversed(targets)]
-    while stack and visited < max_dirs and len(rows) < limit * 4:
+    queue: _deque[tuple[Path, int]] = _deque((t, 0) for t in targets)
+    while queue and visited < max_dirs and len(rows) < limit * 4:
         if deadline is not None and time.monotonic() >= deadline:
             break
-        current, depth = stack.pop()
+        current, depth = queue.popleft()
         visited += 1
         try:
             entries = list(current.iterdir())
@@ -1925,7 +1927,7 @@ def search_files(
                 continue
             is_dir = entry.is_dir()
             if is_dir and entry.name not in _SKIP_DIRS:
-                stack.append((entry, depth + 1))
+                queue.append((entry, depth + 1))
             if needle:
                 name_low = entry.name.lower()
                 if not (_fnmatch.fnmatch(name_low, needle) if use_glob else (needle in name_low)):

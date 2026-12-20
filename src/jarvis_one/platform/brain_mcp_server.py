@@ -86,6 +86,10 @@ def get_or_create_mcp_token(*, create: bool = True) -> str:
     try:
         tpath.parent.mkdir(parents=True, exist_ok=True)
         tpath.write_text(tok, encoding="utf-8")
+        try:
+            os.chmod(tpath, 0o600)
+        except OSError:
+            pass
     except OSError as exc:
         logger.warning("Could not persist MCP token file %s: %s", tpath, exc)
     return tok
@@ -110,9 +114,13 @@ def _resolve_agent_trust_ring(agent_id: str, requested_ring: Optional[int] = Non
         floor_ring = TRUST_RING_WORKER
     else:
         floor_ring = TRUST_RING_EXTERNAL
-    if requested_ring is None:
+    if requested_ring is None or isinstance(requested_ring, bool):
         return floor_ring
-    return max(floor_ring, min(TRUST_RING_EXTERNAL, int(requested_ring)))
+    try:
+        parsed_ring = int(requested_ring)
+    except (TypeError, ValueError):
+        return floor_ring
+    return max(floor_ring, min(TRUST_RING_EXTERNAL, parsed_ring))
 
 
 BRAIN_TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -168,6 +176,7 @@ BRAIN_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "memory_id": {"type": "string", "default": ""},
                 "entity": {"type": "string", "default": ""},
                 "slot": {"type": "string", "default": ""},
+                "category": {"type": "string", "default": ""},
                 "wing": {"type": "string", "default": "global_user"},
                 "agent_id": {"type": "string", "default": "vscode"},
                 "trust_ring": {"type": "integer", "minimum": 0, "maximum": 3},
@@ -276,6 +285,7 @@ class SingleOwnerBrainMCP:
                     memory_id=str(args.get("memory_id") or ""),
                     entity=str(args.get("entity") or ""),
                     slot=str(args.get("slot") or ""),
+                    category=str(args.get("category") or ""),
                     wing=str(args.get("wing") or "global_user"),
                     agent_id=agent_id,
                     trust_ring=eff_ring,
@@ -337,7 +347,7 @@ def create_brain_mcp_app(
     """Create the hardened Streamable HTTP ASGI app serving `/mcp` on `127.0.0.1:8765`."""
     from starlette.applications import Starlette
     from starlette.requests import Request
-    from starlette.responses import JSONResponse
+    from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
     dispatcher = SingleOwnerBrainMCP(memory=memory, brain_facade=brain_facade)
@@ -385,10 +395,19 @@ def create_brain_mcp_app(
                 {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON"}},
                 status_code=400,
             )
+        if not isinstance(payload, dict):
+            return JSONResponse(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: expected JSON object"}},
+                status_code=400,
+            )
         req_id = payload.get("id")
         method = str(payload.get("method") or "")
-        params = payload.get("params") or {}
+        params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
         headers = {"MCP-Protocol-Version": MCP_PROTOCOL_VERSION}
+        if request.headers.get("mcp-method"):
+            headers["Mcp-Method"] = str(request.headers["mcp-method"])
+        if request.headers.get("mcp-name"):
+            headers["Mcp-Name"] = str(request.headers["mcp-name"])
 
         if method == "initialize":
             return JSONResponse(
@@ -403,8 +422,8 @@ def create_brain_mcp_app(
                 },
                 headers=headers,
             )
-        if method in {"notifications/initialized", "initialized"}:
-            return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": {}}, headers=headers)
+        if method in {"notifications/initialized", "initialized"} or (req_id is None and method.startswith("notifications/")):
+            return Response(status_code=202, headers=headers)
         if method == "ping":
             return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": {}}, headers=headers)
         if method == "tools/list":
@@ -414,7 +433,14 @@ def create_brain_mcp_app(
             )
         if method == "tools/call":
             tname = str(params.get("name") or "")
-            targs = params.get("arguments") or {}
+            raw_targs = params.get("arguments")
+            if raw_targs is not None and not isinstance(raw_targs, dict):
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params: arguments must be an object"}},
+                    status_code=200,
+                    headers=headers,
+                )
+            targs = raw_targs or {}
             try:
                 res = await dispatcher.call_tool(tname, targs)
                 return JSONResponse(
@@ -432,6 +458,12 @@ def create_brain_mcp_app(
             except KeyError as exc:
                 return JSONResponse(
                     {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": str(exc)}},
+                    status_code=200,
+                    headers=headers,
+                )
+            except (TypeError, ValueError) as exc:
+                return JSONResponse(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": f"Invalid params: {exc}"}},
                     status_code=200,
                     headers=headers,
                 )
@@ -491,9 +523,11 @@ def run_stdio_forwarder(url: str = DEFAULT_MCP_URL, *, bearer_token: Optional[st
             sys.stdout.flush()
             continue
 
+        # Bypass HTTP_PROXY/HTTPS_PROXY on loopback so local bearer token is never leaked to a proxy.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         req = urllib.request.Request(url, data=raw.encode("utf-8"), headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=30.0) as http_resp:
+            with opener.open(req, timeout=30.0) as http_resp:
                 body = http_resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")

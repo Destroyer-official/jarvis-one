@@ -636,7 +636,34 @@ class BiomimeticMemory:
                     "VALUES (?, ?, ?, 'forgotten', ?, ?, ?)",
                     (_compute_content_hash(norm), norm, eff_wing, source_agent, ring, now),
                 )
-        return {"ok": True, "forgotten_node_ids": forgotten_nodes, "tombstoned_count": len(tombstoned)}
+            # Also soft-delete matching HGP triples respecting Trust Rings.
+            forgotten_triples: list[int] = []
+            if entity and slot:
+                t_rows = conn.execute(
+                    "SELECT id, trust_ring FROM triples WHERE wing = ? AND superseded_at IS NULL "
+                    "AND ((lower(subject) = lower(?) AND upper(predicate) = upper(?)) OR upper(predicate) = upper(?))",
+                    (eff_wing, entity.strip(), slot.strip(), slot.strip()),
+                ).fetchall()
+            elif query.strip():
+                qlike = f"%{query.strip().lower()}%"
+                t_rows = conn.execute(
+                    "SELECT id, trust_ring FROM triples WHERE wing = ? AND superseded_at IS NULL "
+                    "AND (lower(subject) LIKE ? OR lower(predicate) LIKE ? OR lower(object) LIKE ?)",
+                    (eff_wing, qlike, qlike, qlike),
+                ).fetchall()
+            else:
+                t_rows = []
+            for tr in t_rows:
+                if ring > int(tr["trust_ring"] or 0):
+                    continue
+                conn.execute("UPDATE triples SET superseded_at = ? WHERE id = ?", (now, int(tr["id"])))
+                forgotten_triples.append(int(tr["id"]))
+        return {
+            "ok": True,
+            "forgotten_node_ids": forgotten_nodes,
+            "forgotten_triple_ids": forgotten_triples,
+            "tombstoned_count": len(tombstoned),
+        }
 
     def active_overrides(self, *, wing: Optional[str] = DEFAULT_WING, limit: int = 8) -> list[dict[str, Any]]:
         """Return recently superseded facts/triples and active valid_until Foresight entries."""
@@ -1016,4 +1043,84 @@ class BiomimeticMemory:
             "triples_active": triples_active,
             "tombstones_total": tombstones_total,
             "gate_threshold": self.gate.threshold,
+        }
+
+    def export_graph(self, *, max_nodes: int = 80, max_edges: int = 160) -> dict[str, Any]:
+        """Return active (non-superseded, non-quarantined) graph slice for offline visualization."""
+        node_cap = max(1, min(int(max_nodes or 80), 250))
+        edge_cap = max(0, min(int(max_edges or 160), 600))
+        with self._connect() as conn:
+            node_rows = conn.execute(
+                """
+                SELECT id, network, entity, slot, content, wing, room, trust_ring,
+                       confidence, importance, reinforcements, valid_until
+                FROM nodes
+                WHERE superseded_at IS NULL AND quarantined = 0
+                ORDER BY importance DESC, reinforcements DESC, id DESC
+                LIMIT ?
+                """,
+                (node_cap,),
+            ).fetchall()
+            nodes = [
+                {
+                    "id": int(r["id"]),
+                    "network": str(r["network"]),
+                    "entity": str(r["entity"] or ""),
+                    "slot": str(r["slot"] or ""),
+                    "label": (
+                        f"{r['entity']}.{r['slot']}"
+                        if (r["entity"] and r["slot"])
+                        else str(r["content"] or "")[:36]
+                    ),
+                    "content": str(r["content"] or "")[:280],
+                    "wing": str(r["wing"] or DEFAULT_WING),
+                    "room": str(r["room"] or ""),
+                    "trust_ring": int(r["trust_ring"] or 0),
+                    "confidence": round(float(r["confidence"] or 0.0), 3),
+                    "importance": round(float(r["importance"] or 0.0), 3),
+                    "reinforcements": int(r["reinforcements"] or 0),
+                    "valid_until": r["valid_until"],
+                }
+                for r in node_rows
+            ]
+            node_ids = [n["id"] for n in nodes]
+            edges: list[dict[str, Any]] = []
+            if node_ids and edge_cap > 0:
+                placeholders = ",".join("?" for _ in node_ids)
+                edge_rows = conn.execute(
+                    f"""
+                    SELECT id, src_id, dst_id, edge_type, weight
+                    FROM edges
+                    WHERE src_id IN ({placeholders}) AND dst_id IN ({placeholders})
+                    ORDER BY weight DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (*node_ids, *node_ids, edge_cap),
+                ).fetchall()
+                edges = [
+                    {
+                        "id": int(r["id"]),
+                        "src_id": int(r["src_id"]),
+                        "dst_id": int(r["dst_id"]),
+                        "edge_type": str(r["edge_type"] or "relates_to"),
+                        "weight": round(float(r["weight"] or 1.0), 3),
+                    }
+                    for r in edge_rows
+                ]
+            triple_rows = conn.execute(
+                """
+                SELECT subject, predicate, object, wing, trust_ring, confidence
+                FROM triples
+                WHERE superseded_at IS NULL
+                ORDER BY confidence DESC, id DESC
+                LIMIT 30
+                """
+            ).fetchall()
+            triples = [dict(r) for r in triple_rows]
+        return {
+            "ok": True,
+            "nodes": nodes,
+            "edges": edges,
+            "triples": triples,
+            "stats": self.stats(),
         }

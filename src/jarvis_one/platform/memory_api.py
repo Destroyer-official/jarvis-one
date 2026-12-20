@@ -2276,6 +2276,7 @@ class MemoryAPI:
         memory_id: str = "",
         entity: str = "",
         slot: str = "",
+        category: str = "",
         wing: str = "global_user",
         agent_id: str = "jarvis",
         trust_ring: int = 0,
@@ -2299,12 +2300,34 @@ class MemoryAPI:
                     trust_ring=ring,
                     source_agent=agent_id,
                 )
-            if ring < TRUST_RING_EXTERNAL and eff_wing == "global_user" and entity and slot:
+            if ring < TRUST_RING_EXTERNAL and eff_wing == "global_user":
+                sem_removed = 0
                 try:
-                    out["semantic_deleted"] = bool(self.semantic.delete_fact(entity, slot))
+                    target_key = (slot or "").strip()
+                    target_cats = [c.strip() for c in (category, entity, "general") if c and c.strip()]
+                    if target_key:
+                        for f in list(self.semantic.get_facts() or []):
+                            f_cat = str(f.get("category") or "")
+                            f_key = str(f.get("key") or "")
+                            if f_key.lower() == target_key.lower() and (
+                                not category or f_cat.lower() in {c.lower() for c in target_cats}
+                            ):
+                                if self.semantic.delete_fact(f_cat, f_key):
+                                    sem_removed += 1
+                    elif query.strip():
+                        q_low = query.strip().lower()
+                        for f in list(self.semantic.get_facts() or []):
+                            f_cat = str(f.get("category") or "")
+                            f_key = str(f.get("key") or "")
+                            f_val = str(f.get("value") or "")
+                            if q_low in f_key.lower() or q_low in f_val.lower():
+                                if self.semantic.delete_fact(f_cat, f_key):
+                                    sem_removed += 1
                 except Exception:  # noqa: BLE001
-                    out["semantic_deleted"] = False
-            # Also delete exact-text/matching docs in archival_chroma when safe (Ring 0/1 only).
+                    sem_removed = 0
+                out["semantic_deleted"] = sem_removed > 0
+                out["semantic_deleted_count"] = sem_removed
+            # Delete matching docs across ALL archival_chroma vectors (not just first 500) for Ring 0/1.
             if (
                 ring < TRUST_RING_EXTERNAL
                 and query.strip()
@@ -2312,16 +2335,22 @@ class MemoryAPI:
                 and getattr(self.archival, "conversations", None) is not None
             ):
                 try:
-                    q_low = query.strip().lower()
-                    found = self.archival.conversations.get(limit=500)  # type: ignore[attr-defined]
-                    del_ids = [
-                        doc_id
-                        for doc_id, doc_txt in zip(
-                            (found or {}).get("ids") or [],
-                            (found or {}).get("documents") or [],
-                        )
-                        if doc_txt and q_low in str(doc_txt).lower()
-                    ]
+                    q_str = query.strip()
+                    q_low = q_str.lower()
+                    del_ids: list[str] = []
+                    try:
+                        found = self.archival.conversations.get(where_document={"$contains": q_str})  # type: ignore[attr-defined]
+                        del_ids = list((found or {}).get("ids") or [])
+                    except Exception:  # noqa: BLE001
+                        found = self.archival.conversations.get(limit=5000)  # type: ignore[attr-defined]
+                        del_ids = [
+                            doc_id
+                            for doc_id, doc_txt in zip(
+                                (found or {}).get("ids") or [],
+                                (found or {}).get("documents") or [],
+                            )
+                            if doc_txt and q_low in str(doc_txt).lower()
+                        ]
                     if del_ids:
                         self.archival.conversations.delete(ids=del_ids)  # type: ignore[attr-defined]
                     out["archival_deleted"] = len(del_ids)
