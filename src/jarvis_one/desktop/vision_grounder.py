@@ -23,9 +23,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Sequence
 
-import cv2
 import httpx
 import numpy as np
+
+try:
+    import cv2  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional on headless CI without OpenCV
+    cv2 = None  # type: ignore[assignment]
 
 from .live_vision_bus import crop_for_vision
 from .uia_delta import UIAControl
@@ -301,10 +305,18 @@ def query_vlm_point_local(
     timeout_s: float = 30.0,
 ) -> tuple[float, float]:
     """Query local LFM3-VL-2B on llama-swap (:8080) for a normalized (x, y) target point."""
-    ok, buf = cv2.imencode(".jpg", img_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-    if not ok:
-        raise RuntimeError("JPEG encode failed")
-    b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+    if cv2 is not None:
+        ok, buf = cv2.imencode(".jpg", img_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        if not ok:
+            raise RuntimeError("JPEG encode failed")
+        b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+    else:
+        import io  # noqa: PLC0415
+        from PIL import Image  # noqa: PLC0415
+
+        bio = io.BytesIO()
+        Image.fromarray(img_bgr[:, :, ::-1]).save(bio, format="JPEG", quality=85)
+        b64 = base64.b64encode(bio.getvalue()).decode("ascii")
     payload = {
         "model": model,
         "temperature": 0.0,

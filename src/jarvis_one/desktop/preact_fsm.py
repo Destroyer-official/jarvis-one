@@ -20,8 +20,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-import cv2
 import numpy as np
+
+try:
+    import cv2  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional on headless CI without OpenCV
+    cv2 = None  # type: ignore[assignment]
 
 from jarvis_one.platform.paths import REPO_ROOT
 
@@ -75,6 +79,34 @@ def _parameterize_slots(obj: Any, concrete_slots: dict[str, str]) -> Any:
     return obj
 
 
+def _to_gray(img: np.ndarray) -> np.ndarray:
+    if img.ndim == 2:
+        return img
+    if cv2 is not None:
+        return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return (0.114 * img[:, :, 0] + 0.587 * img[:, :, 1] + 0.299 * img[:, :, 2]).astype(np.uint8)
+
+
+def _save_gray_png(path: Path, gray: np.ndarray) -> None:
+    if cv2 is not None:
+        cv2.imwrite(str(path), gray)
+    else:
+        from PIL import Image  # noqa: PLC0415
+
+        Image.fromarray(gray).save(str(path))
+
+
+def _load_gray_png(path: Path) -> Optional[np.ndarray]:
+    if cv2 is not None:
+        return cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    try:
+        from PIL import Image  # noqa: PLC0415
+
+        return np.asarray(Image.open(str(path)).convert("L"), dtype=np.uint8)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def match_visual_crop(
     frame_bgr: np.ndarray,
     crop_path: Path,
@@ -86,15 +118,15 @@ def match_visual_crop(
     t0 = time.perf_counter()
     if not crop_path.is_file():
         return {"matched": False, "score": 0.0, "error": "crop_missing", "latency_ms": 0.0}
-    tmpl = cv2.imread(str(crop_path), cv2.IMREAD_GRAYSCALE)
+    tmpl = _load_gray_png(crop_path)
     if tmpl is None or tmpl.size == 0:
         return {"matched": False, "score": 0.0, "error": "crop_unreadable", "latency_ms": 0.0}
 
     search = crop_for_vision(frame_bgr, region_norm, max_size=640, pad_norm=0.06) if region_norm else frame_bgr
-    gray = cv2.cvtColor(search, cv2.COLOR_BGR2GRAY) if search.ndim == 3 else search
+    gray = _to_gray(search)
 
     # Downscale search proportionally if template is smaller than 1080p full screen and no region supplied
-    if region_norm is None and max(gray.shape[:2]) > 960 and tmpl.shape[0] <= gray.shape[0] // 2 and tmpl.shape[1] <= gray.shape[1] // 2:
+    if cv2 is not None and region_norm is None and max(gray.shape[:2]) > 960 and tmpl.shape[0] <= gray.shape[0] // 2 and tmpl.shape[1] <= gray.shape[1] // 2:
         scale = 960.0 / float(max(gray.shape[:2]))
         gray = cv2.resize(gray, (max(1, int(gray.shape[1] * scale)), max(1, int(gray.shape[0] * scale))), interpolation=cv2.INTER_AREA)
         tmpl = cv2.resize(tmpl, (max(1, int(tmpl.shape[1] * scale)), max(1, int(tmpl.shape[0] * scale))), interpolation=cv2.INTER_AREA)
@@ -107,15 +139,31 @@ def match_visual_crop(
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
-    res = cv2.matchTemplate(gray, tmpl, cv2.TM_CCOEFF_NORMED)
-    _min_v, max_v, _min_l, max_l = cv2.minMaxLoc(res)
-    score = float(max_v)
+    if cv2 is not None:
+        res = cv2.matchTemplate(gray, tmpl, cv2.TM_CCOEFF_NORMED)
+        _min_v, max_v, _min_l, max_l = cv2.minMaxLoc(res)
+        score = float(max_v)
+        loc = [int(max_l[0]), int(max_l[1])]
+    else:
+        # Pure-NumPy fallback when OpenCV is absent (e.g. headless CI)
+        from numpy.lib.stride_tricks import sliding_window_view  # noqa: PLC0415
+
+        t_f = tmpl.astype(np.float32) - float(tmpl.mean())
+        t_norm = float(np.linalg.norm(t_f)) or 1.0
+        wins = sliding_window_view(gray.astype(np.float32), tmpl.shape)
+        w_zero = wins - wins.mean(axis=(-2, -1), keepdims=True)
+        w_norm = np.linalg.norm(w_zero, axis=(-2, -1))
+        ncc = np.where(w_norm > 1e-5, (w_zero * t_f).sum(axis=(-2, -1)) / (w_norm * t_norm), 0.0)
+        flat_idx = int(np.argmax(ncc))
+        iy, ix = divmod(flat_idx, ncc.shape[1])
+        score = float(ncc[iy, ix])
+        loc = [int(ix), int(iy)]
     dt_ms = (time.perf_counter() - t0) * 1000.0
     return {
         "matched": bool(score >= threshold),
         "score": round(score, 4),
         "threshold": float(threshold),
-        "loc": [int(max_l[0]), int(max_l[1])],
+        "loc": loc,
         "latency_ms": round(dt_ms, 2),
     }
 
@@ -251,8 +299,8 @@ def compile_run_to_fsm(
             crop_file = crops_dir / f"{sid}.png"
             # Save grayscale VisualSkill crop capped at <= 256 px
             crop_img = crop_for_vision(state_crops[i], pred.get("region_norm"), max_size=256, pad_norm=0.0)
-            gray_crop = cv2.cvtColor(crop_img, cv2.COLOR_BGR2GRAY) if crop_img.ndim == 3 else crop_img
-            cv2.imwrite(str(crop_file), gray_crop)
+            gray_crop = _to_gray(crop_img)
+            _save_gray_png(crop_file, gray_crop)
             pred["visual_crop"] = str(crop_file.relative_to(root)).replace("\\", "/")
             pred.setdefault("visual_threshold", 0.80)
 
@@ -419,7 +467,7 @@ class PreActReplayer:
                 fail_dir.mkdir(parents=True, exist_ok=True)
                 out_p = fail_dir / f"{fsm.slug}_{state.state_id}_{int(time.time() * 1000)}.png"
                 small = crop_for_vision(frame_bgr, state.predicate.get("region_norm"), max_size=320)
-                cv2.imwrite(str(out_p), small)
+                _save_gray_png(out_p, _to_gray(small))
                 crop_path = str(out_p)
             except Exception:  # noqa: BLE001
                 crop_path = ""

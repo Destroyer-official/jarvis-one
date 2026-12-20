@@ -19,8 +19,12 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-import cv2
 import numpy as np
+
+try:
+    import cv2  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional on headless CI without OpenCV
+    cv2 = None  # type: ignore[assignment]
 
 from .privacy_guard import PrivacyBlinder
 from .win32_actuation import ensure_dpi_awareness, get_virtual_screen_bounds
@@ -130,7 +134,12 @@ def crop_for_vision(
         scale = float(max_size) / float(longest)
         nw = max(1, int(round(cw * scale)))
         nh = max(1, int(round(ch * scale)))
-        crop = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_AREA)
+        if cv2 is not None:
+            crop = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_AREA)
+        else:
+            from PIL import Image  # noqa: PLC0415
+
+            crop = np.asarray(Image.fromarray(crop).resize((nw, nh)))
     return crop
 
 
