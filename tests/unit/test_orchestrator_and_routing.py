@@ -225,7 +225,7 @@ def test_orchestrator_repairs_failed_step() -> None:
     assert run.steps[0].result == {"ok": True, "doubled": 42}
 
 
-def test_whatsapp_do_worklist_with_approval_code(monkeypatch) -> None:
+def test_whatsapp_do_worklist_with_approval_code(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("JARVIS_GATEWAY_TOKEN", "test-gateway-token-1234567890")
     orch, _ = _make_orchestrator_harness()
 
@@ -242,6 +242,8 @@ def test_whatsapp_do_worklist_with_approval_code(monkeypatch) -> None:
                 "enabled": True,
                 "allow_from": ["447911123456"],
                 "require_approval": True,
+                "audit_log": str(tmp_path / "whatsapp_audit.jsonl"),
+                "history_log": str(tmp_path / "whatsapp_history.jsonl"),
             }
         },
         events=EventBus(),
@@ -277,7 +279,7 @@ def test_whatsapp_do_worklist_with_approval_code(monkeypatch) -> None:
     assert "test.notify" in confirmed["reply"]
 
 
-def test_whatsapp_auto_agent_natural_message_and_owner_full_control(monkeypatch) -> None:
+def test_whatsapp_auto_agent_natural_message_and_owner_full_control(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("JARVIS_GATEWAY_TOKEN", "test-gateway-token-1234567890")
     events = EventBus()
     calls: list[tuple[str, dict]] = []
@@ -346,6 +348,8 @@ def test_whatsapp_auto_agent_natural_message_and_owner_full_control(monkeypatch)
                 "require_approval": True,
                 "auto_agent": True,
                 "owner_full_control": True,
+                "audit_log": str(tmp_path / "whatsapp_audit.jsonl"),
+                "history_log": str(tmp_path / "whatsapp_history.jsonl"),
             }
         },
         events=events,
@@ -1418,3 +1422,54 @@ def test_listing_goal_no_followup_loop_and_rejects_fake_placeholder_image(tmp_pa
 
 
 
+
+
+def test_repair_rechecks_channel_and_step_approval(monkeypatch):
+    async def replace_tool(*args, **kwargs):
+        return "test.notify", {"message": "changed action", "approved": True}
+
+    for restricted in (False, True):
+        orch, calls = _make_orchestrator_harness()
+        monkeypatch.setattr(orch, "_try_repair_step", replace_tool)
+        run = asyncio.run(orch.run(
+            "double a number with repair", max_steps=1,
+            forbidden_tools=("test.notify",) if restricted else (),
+        ))
+        assert run.steps[0].safety == "caution"
+        assert run.steps[0].status == ("failed" if restricted else "awaiting_approval")
+        assert "approved" not in run.steps[0].arguments
+        assert all(tool != "test.notify" for tool, _ in calls)
+
+
+def test_cancel_interrupts_active_tool_and_blocks_duplicate_resume(tmp_path):
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    async def exercise():
+        started = asyncio.Event()
+        stopped = asyncio.Event()
+        calls = []
+
+        async def wait_for_work():
+            calls.append(1)
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                stopped.set()
+
+        registry = PluginRegistry(PluginContext(settings={}, events=EventBus()))
+        registry.register(FunctionPlugin("worker", tools=[ToolSpec("worker.wait", "Wait", wait_for_work)]))
+        await registry.setup_all()
+        orch = WorklistOrchestrator(registry=registry, checkpoint_dir=tmp_path)
+        run = WorklistRun("cancel-test", "local", "wait", steps=[WorklistStep(1, "wait", "worker.wait")])
+        orch._save_run(run)
+        pending = asyncio.create_task(orch.resume(run.run_id))
+        await asyncio.wait_for(started.wait(), 3)
+        await asyncio.wait_for(orch.resume(run.run_id), 1)
+        await orch.cancel(run.run_id)
+        assert (await asyncio.wait_for(pending, 2)).status == "cancelled"
+        assert stopped.is_set() and calls == [1]
+        assert (await orch.resume(run.run_id)).status == "cancelled"
+        assert not orch._active_runs
+
+    asyncio.run(exercise())

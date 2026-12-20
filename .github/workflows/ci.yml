@@ -28,3 +28,35 @@ jobs:
           PYTHONPATH: src:.
         run: |
           pytest -q tests/unit tests/integration/test_gateway_contract.py tests/integration/test_gateway_lifespan.py tests/integration/test_whatsapp_inbound.py
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check gateway and WhatsApp scripts
+        run: |
+          node --check src/jarvis_one/gateway/web/static/app.js
+          node --check integrations/whatsapp-bridge/bridge.mjs
+          node --test integrations/whatsapp-bridge/live-messages.test.mjs
+      - name: Build and lint dashboard
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run lint
+          npm run build
+      - name: Exercise dashboard in Chromium
+        env:
+          JARVIS_BROWSER_CHANNEL: chromium
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python scripts/check_dashboard.py

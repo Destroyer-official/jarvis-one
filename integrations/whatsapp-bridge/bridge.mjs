@@ -4,8 +4,10 @@
 // self-chat/groups opt-in only, forwarded flagged as data, dedup,
 // kill switch, reconnect circuit breaker, ids/lengths-only logging.
 import { createServer } from 'node:http';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { liveMessages, canProbeAfterTimeout } from './live-messages.mjs';
 import { fileURLToPath } from 'node:url';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import makeWASocket, {
@@ -22,8 +24,23 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 const flag1 = (name) => process.env[name] === '1';
 
-function logInfo(msg) { console.log(`[${new Date().toISOString()}] ${msg}`); }
-function logError(msg) { console.error(`[${new Date().toISOString()}] ERROR ${msg}`); }
+const BRIDGE_LOG_PATH = process.env.JARVIS_WHATSAPP_BRIDGE_LOG
+  ? resolve(process.env.JARVIS_WHATSAPP_BRIDGE_LOG)
+  : join(repoRoot, 'data', 'logs', 'whatsapp_bridge.log');
+try { mkdirSync(dirname(BRIDGE_LOG_PATH), { recursive: true }); } catch { /* best-effort */ }
+function _writeBridgeLog(line) {
+  try { appendFileSync(BRIDGE_LOG_PATH, line + '\n', 'utf8'); } catch { /* best-effort */ }
+}
+function logInfo(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}`;
+  console.log(line);
+  _writeBridgeLog(line);
+}
+function logError(msg) {
+  const line = `[${new Date().toISOString()}] ERROR ${msg}`;
+  console.error(line);
+  _writeBridgeLog(line);
+}
 const sha16 = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
 const senderTag = (msisdn) => (msisdn ? `senderLast4=${msisdn.slice(-4)} senderHash=${sha16(msisdn)}` : 'sender=unresolved');
 const msgTag = (chatId, messageId) => `msgHash=${sha16(`${chatId}|${messageId}`)}`;
@@ -109,8 +126,10 @@ let gatewayAuthFatal = false;
 let reconnectTimer = null;
 let backoffAttempt = 0;
 let failureTimes = [];
+let probing = false;
 
 const dedup = new Map(); // key -> first-seen epoch ms, insertion ordered (LRU-ish)
+const inflightDedup = new Set(); // prevent duplicate parallel POSTs while retries are in flight
 function dedupCheckAndRecord(key) {
   const now = Date.now();
   for (const [k, t] of dedup) {
@@ -142,11 +161,25 @@ function senderMsisdn(key, isGroup) {
 }
 
 function extractText(msg) {
-  const content = msg?.message;
+  let content = msg?.message;
+  for (let depth = 0; depth < 5 && content && typeof content === 'object'; depth++) {
+    const inner = content.ephemeralMessage?.message
+      || content.viewOnceMessage?.message
+      || content.viewOnceMessageV2?.message
+      || content.viewOnceMessageV2Extension?.message
+      || content.deviceSentMessage?.message
+      || content.editedMessage?.message
+      || content.documentWithCaptionMessage?.message;
+    if (inner && typeof inner === 'object') content = inner;
+    else break;
+  }
   if (!content || typeof content !== 'object') return { text: null, forwarded: false, quoted: false };
   let text = null;
   if (typeof content.extendedTextMessage?.text === 'string') text = content.extendedTextMessage.text;
   else if (typeof content.conversation === 'string') text = content.conversation;
+  else if (typeof content.imageMessage?.caption === 'string') text = content.imageMessage.caption;
+  else if (typeof content.videoMessage?.caption === 'string') text = content.videoMessage.caption;
+  else if (typeof content.documentMessage?.caption === 'string') text = content.documentMessage.caption;
   let ci = content.extendedTextMessage?.contextInfo || null;
   if (!ci) {
     for (const v of Object.values(content)) {
@@ -222,9 +255,15 @@ async function handleMessage(msg) {
   const participantJid = isGroup
     ? (key.participantPn || key.participantAlt || key.participant || chatId)
     : (key.remoteJidAlt || chatId);
-  if (messageId && dedupCheckAndRecord(`${chatId}|${participantJid}|${messageId}`)) {
+  if (!messageId) {
+    logInfo(`drop decision=missing_message_id ${tag}`); return;
+  }
+  const dedupKey = `${chatId}|${participantJid}|${messageId}`;
+  if (dedup.has(dedupKey) || inflightDedup.has(dedupKey)) {
     logInfo(`drop decision=duplicate ${tag} len=${text.length}`); return;
   }
+  inflightDedup.add(dedupKey);
+  try {
 
   const tsNum = Number(msg.messageTimestamp);
   const timestamp = Number.isFinite(tsNum) && tsNum > 0
@@ -235,28 +274,62 @@ async function handleMessage(msg) {
   };
   logInfo(`forward ${tag} ${senderTag(fromMsisdn)} len=${text.length} forwarded=${forwarded} quoted=${quoted} group=${isGroup}`);
 
-  let res;
-  try {
-    res = await fetch(GATEWAY_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${GATEWAY_TOKEN}`,
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS),
-      redirect: 'error',
-    });
-  } catch (err) {
-    logError(`gateway POST failed ${tag} len=${text.length}: ${err?.message || err}`);
+  const RETRY_DELAYS_MS = [0, 1500, 3500, 6500];
+  let res = null;
+  let lastErr = '';
+  for (let attempt = 0; attempt < RETRY_DELAYS_MS.length; attempt++) {
+    if (RETRY_DELAYS_MS[attempt] > 0) {
+      await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
+    }
+    try {
+      res = await fetch(GATEWAY_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${GATEWAY_TOKEN}`,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS),
+        redirect: 'error',
+      });
+    } catch (err) {
+      lastErr = err?.message || String(err);
+      logError(`gateway POST attempt=${attempt + 1}/${RETRY_DELAYS_MS.length} failed ${tag} len=${text.length}: ${lastErr}`);
+      res = null;
+      continue;
+    }
+    if (res.status === 401 || res.status === 403) {
+      gatewayAuthFatal = true;
+      logError(`gateway auth rejected (HTTP ${res.status}) ${tag}: fatal config error, refusing further POSTs until restart; fix JARVIS_GATEWAY_TOKEN`);
+      return;
+    }
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      lastErr = `HTTP ${res.status}`;
+      logError(`gateway transient ${lastErr} attempt=${attempt + 1}/${RETRY_DELAYS_MS.length} ${tag} len=${text.length}`);
+      res = null;
+      continue;
+    }
+    break;
+  }
+
+  if (!res) {
+    logError(`gateway unreachable after retries ${tag} len=${text.length}: ${lastErr}`);
+    if (sock && connected) {
+      try { await sendChunks(chatId, 'JARVIS gateway is restarting or temporarily unreachable — please resend in a moment.'); }
+      catch (err) { logError(`fallback reply send failed ${tag}: ${err?.message || err}`); }
+    }
     return;
   }
-  if (res.status === 401 || res.status === 403) {
-    gatewayAuthFatal = true;
-    logError(`gateway auth rejected (HTTP ${res.status}) ${tag}: fatal config error, refusing further POSTs until restart; fix JARVIS_GATEWAY_TOKEN`);
+  if (!res.ok) {
+    logError(`gateway HTTP ${res.status} ${tag} len=${text.length}`);
+    if (sock && connected) {
+      try { await sendChunks(chatId, `JARVIS gateway returned HTTP ${res.status}; please check the console logs.`); }
+      catch (err) { logError(`error reply send failed ${tag}: ${err?.message || err}`); }
+    }
     return;
   }
-  if (!res.ok) { logError(`gateway HTTP ${res.status} ${tag} len=${text.length}`); return; }
+  // Record dedup ONLY after the gateway accepts the message so transient failures can recover.
+  dedupCheckAndRecord(dedupKey);
 
   let data = {};
   try { data = await res.json(); } catch { data = {}; }
@@ -270,11 +343,13 @@ async function handleMessage(msg) {
     catch (err) { logError(`reply send failed ${tag}: ${err?.message || err}`); }
   }
   logInfo(`gateway_ok ${tag} ${senderTag(fromMsisdn)} len=${text.length} forwarded=${forwarded} replyLen=${replyLen} replyChunks=${chunks} actions=${actionsCount}`);
+  } finally {
+    inflightDedup.delete(dedupKey);
+  }
 }
 
 async function onMessagesUpsert(event) {
-  if (!event || !['notify', 'append'].includes(event.type)) return;
-  for (const msg of event.messages || []) {
+  for (const msg of liveMessages(event)) {
     try { await handleMessage(msg); }
     catch (err) {
       const k = msg?.key;
@@ -292,13 +367,29 @@ function jitteredBackoffMs(attempt) {
 function scheduleReconnect(reason, { fixedDelayMs = null, countFailure = true } = {}) {
   if (shuttingDown || DISABLED || loggedOut || circuitOpen || reconnectTimer) return;
   const now = Date.now();
+  if (probing) {
+    probing = false;
+    circuitOpen = true;
+    logError('Recovery probe failed. Reconnect paused until manual restart.');
+    return;
+  }
   if (countFailure) {
-    failureTimes = failureTimes.filter((t) => now - t < CIRCUIT_WINDOW_MS);
-    failureTimes.push(now);
+    failureTimes = failureTimes.filter((failure) => now - failure.time < CIRCUIT_WINDOW_MS);
+    failureTimes.push({ time: now, reason });
     if (failureTimes.length >= CIRCUIT_MAX_FAILURES) {
       circuitOpen = true;
-      logError('!!! CIRCUIT BREAKER OPEN: 10 failed reconnects within 10 minutes; stopping reconnect attempts !!!');
-      logError('!!! Fix the cause (network/WhatsApp/account), then restart the bridge manually. Repeated logouts risk number bans. !!!');
+      if (canProbeAfterTimeout(failureTimes, gatewayAuthFatal)) {
+        logError('Network timeout circuit open. One connection probe scheduled in 15 minutes.');
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (shuttingDown || DISABLED || loggedOut || gatewayAuthFatal || connected) return;
+          probing = true;
+          circuitOpen = false;
+          void startSocket();
+        }, 15 * 60 * 1000);
+      } else {
+        logError('Reconnect circuit open. Resolve the cause before manual restart.');
+      }
       try { sock?.ws?.close(); } catch { /* socket already down */ }
       return;
     }
@@ -321,6 +412,8 @@ async function onConnectionUpdate({ connection, qr, lastDisconnect }) {
   }
   if (connection === 'open') {
     connected = true;
+    probing = false;
+    circuitOpen = false;
     loggedOut = false;
     backoffAttempt = 0;
     failureTimes = [];
@@ -359,12 +452,16 @@ async function startSocket() {
     catch (err) { logError(`fetchLatestBaileysVersion failed, using library default: ${err?.message || err}`); }
     sock = makeWASocket({
       auth: state,
+      connectTimeoutMs: 45000,
       logger: pino({ level: 'silent' }),
       ...(version ? { version } : {}),
     });
     sock.ev.on('creds.update', saveCreds);
-    sock.ev.on('connection.update', onConnectionUpdate);
-    sock.ev.on('messages.upsert', onMessagesUpsert);
+    const current = sock;
+    sock.ev.on('connection.update', update => {
+      if (current === sock && !shuttingDown) return onConnectionUpdate(update);
+    });
+    sock.ev.on('messages.upsert', event => { if (current === sock && !shuttingDown) return onMessagesUpsert(event); });
     logInfo('WhatsApp socket starting (awaiting pairing/connection)');
   } catch (err) {
     logError(`socket start failed: ${err?.message || err}`);

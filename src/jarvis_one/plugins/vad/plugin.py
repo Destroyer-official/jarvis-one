@@ -42,14 +42,8 @@ class VADPlugin(VADProvider):
         self.threshold = cfg.get("vad_threshold", 0.5)
 
         try:
-            # Silero VAD via torch hub (trust_repo=True prevents interactive input() prompt hang)
-            self.model, self.utils = torch.hub.load(
-                repo_or_dir="snakers4/silero-vad",
-                model="silero_vad",
-                force_reload=False,
-                onnx=False,
-                trust_repo=True,
-            )
+            from jarvis_one.platform.silero import load_vad
+            self.model, self.utils = load_vad()
             logger.info("Silero VAD loaded")
         except Exception as exc:  # noqa: BLE001
             logger.warning("Silero VAD unavailable: %s", exc)

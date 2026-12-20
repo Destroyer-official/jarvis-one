@@ -398,14 +398,6 @@ class OpenAICompatChatBackend(ChatBackend):
             "cache_prompt": True,
         }
         if json_schema is not None:
-            payload["response_format"] = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "jarvis_response",
-                    "strict": True,
-                    "schema": json_schema,
-                },
-            }
             payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         url = self.base_url.rstrip("/") + "/chat/completions"
@@ -413,38 +405,86 @@ class OpenAICompatChatBackend(ChatBackend):
             self.base_url, float(self.timeout), transport=self._transport
         )
         try:
+            # Fast path for large-vocab models (e.g. Qwen3.5-4B 248K vocab):
+            # prompt-guided JSON avoids ~10x CPU GBNF grammar overhead per token.
+            # We strictly validate below and fall back to response_format=json_schema
+            # ONLY if the unconstrained output is invalid JSON or misses the schema.
             response = await client.post(url, json=payload, headers=self._headers())
-            if response.status_code in {502, 503}:
-                await asyncio.sleep(0.8)
+            for delay_s in (0.8, 2.0):
+                if response.status_code not in {502, 503, 504}:
+                    break
+                await asyncio.sleep(delay_s)
                 response = await client.post(url, json=payload, headers=self._headers())
-            if response.status_code >= 400 and json_schema is not None:
-                # Fallback if upstream model rejects json_schema strict mode
-                fallback_payload = dict(payload)
-                fallback_payload["response_format"] = {"type": "json_object"}
-                response = await client.post(url, json=fallback_payload, headers=self._headers())
             response.raise_for_status()
             data = response.json()
             raw_content = _extract_chat_text(data)
             content = _strip_think(raw_content)
+
+            if json_schema is not None:
+                parsed_valid: Any = None
+                candidate_valid = ""
+                if content:
+                    try:
+                        candidate = _extract_json_block(content)
+                        try:
+                            parsed_obj = _normalize_plan_dict(_json.loads(candidate), json_schema)
+                            candidate = _json.dumps(parsed_obj, ensure_ascii=False)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        parsed_valid = _validate_json_content(candidate, json_schema)
+                        candidate_valid = candidate
+                    except ChatBackendError:
+                        parsed_valid = None
+
+                if parsed_valid is None:
+                    # Guaranteed GBNF grammar fallback when fast path produced invalid JSON
+                    grammar_payload = dict(payload)
+                    grammar_payload["response_format"] = {
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "jarvis_response",
+                            "strict": True,
+                            "schema": json_schema,
+                        },
+                    }
+                    response = await client.post(url, json=grammar_payload, headers=self._headers())
+                    if response.status_code >= 400:
+                        fallback_payload = dict(payload)
+                        fallback_payload["response_format"] = {"type": "json_object"}
+                        response = await client.post(url, json=fallback_payload, headers=self._headers())
+                    response.raise_for_status()
+                    data = response.json()
+                    raw_content = _extract_chat_text(data)
+                    content = _strip_think(raw_content)
+                    if not content:
+                        raise ChatBackendError(f"{self.name} returned an empty response from {self.base_url}")
+                    candidate = _extract_json_block(content)
+                    try:
+                        parsed_obj = _normalize_plan_dict(_json.loads(candidate), json_schema)
+                        candidate = _json.dumps(parsed_obj, ensure_ascii=False)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    parsed_valid = _validate_json_content(candidate, json_schema)
+                    candidate_valid = candidate
+
+                return {
+                    "backend": self.name,
+                    "kind": self.kind,
+                    "model": self.model or self.name,
+                    "content": candidate_valid,
+                    "parsed": parsed_valid,
+                    "local": True,
+                }
+
             if not content:
                 raise ChatBackendError(f"{self.name} returned an empty response from {self.base_url}")
-            result: dict[str, Any] = {
+            return {
                 "backend": self.name,
                 "kind": self.kind,
                 "model": self.model or self.name,
                 "content": content,
                 "local": True,
             }
-            if json_schema is not None:
-                candidate = _extract_json_block(content)
-                try:
-                    parsed_obj = _normalize_plan_dict(_json.loads(candidate), json_schema)
-                    candidate = _json.dumps(parsed_obj, ensure_ascii=False)
-                except Exception:  # noqa: BLE001
-                    pass
-                result["parsed"] = _validate_json_content(candidate, json_schema)
-                result["content"] = candidate
-            return result
         except ChatBackendError:
             raise
         except Exception as exc:  # noqa: BLE001

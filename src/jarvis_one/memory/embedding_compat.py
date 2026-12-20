@@ -16,9 +16,10 @@ method; it does not replace an existing one.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
-import torch
+if TYPE_CHECKING:
+    import torch
 
 _COMPAT_ATTR = "_jarvis_extended_attention_mask"
 
@@ -31,6 +32,8 @@ def _get_extended_attention_mask(
     dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Standard masked-attention helper for encoder/decoder models."""
+    import torch
+
     if attention_mask.dim() == 3:
         extended_attention_mask = attention_mask[:, None, :, :]
     elif attention_mask.dim() == 2:
@@ -94,9 +97,87 @@ def _cache_lock():
 _EMBEDDER_CACHE: dict[str, Any] = {}
 
 
+class LlamaSwapEmbeddingClient:
+    """Drop-in SentenceTransformer-compatible client backed by llama-swap /v1/embeddings.
+
+    Verified cosine mean=0.999080 (min=0.998880) vs local PyTorch nomic-bert on 20
+    raw unprefixed archival_chroma samples; saves ~760 MB gateway RSS.
+    """
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8080/v1", model: str = "embedder", timeout: float = 30.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.timeout = float(timeout)
+        self._fallback: Any = None
+
+    def encode(self, sentences: Any, **kwargs: Any):
+        import json
+        import urllib.request
+        import numpy as np
+
+        is_single = isinstance(sentences, str)
+        batch = [sentences] if is_single else [str(s or "") for s in sentences]
+        if not batch:
+            return np.zeros((0, 768), dtype=np.float32)
+        import time
+        last_exc: Exception | None = None
+        for attempt, delay_s in enumerate((0.0, 0.8)):
+            if delay_s:
+                time.sleep(delay_s)
+            try:
+                req = urllib.request.Request(
+                    f"{self.base_url}/embeddings",
+                    data=json.dumps({"model": self.model, "input": batch}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                rows = sorted(data.get("data") or [], key=lambda r: int(r.get("index", 0)))
+                arr = np.asarray([r["embedding"] for r in rows], dtype=np.float32)
+                if kwargs.get("normalize_embeddings"):
+                    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+                    arr = arr / np.maximum(norms, 1e-12)
+                return arr[0] if is_single else arr
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt == 0:
+                    continue
+        if self._fallback is not None:
+            return self._fallback.encode(sentences, **kwargs)
+        assert last_exc is not None
+        raise last_exc
+
+    def get_sentence_embedding_dimension(self) -> int:
+        return 768
+
+
+def _llama_swap_embedder_ready(base_url: str = "http://127.0.0.1:8080/v1", model: str = "embedder") -> bool:
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(f"{base_url.rstrip('/')}/models", timeout=0.6) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8"))
+        ids = {str(m.get("id") or "") for m in (data.get("data") or []) if isinstance(m, dict)}
+        return model in ids
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def load_sentence_transformer(model_path: str | Any, **kwargs: Any):
-    """Load a local sentence-transformers model with the compatibility shim and process cache."""
+    """Load llama-swap GGUF embedder when opted in & live, else cached local SentenceTransformer."""
+    import os
     from pathlib import Path
+
+    mode = str(os.environ.get("JARVIS_EMBEDDER_MODE") or "torch").strip().lower()
+    base_url = str(os.environ.get("JARVIS_LLAMA_SWAP_URL") or "http://127.0.0.1:8080/v1").strip()
+    if mode in {"llama-swap", "auto"} and "PYTEST_CURRENT_TEST" not in os.environ:
+        if mode == "llama-swap" or _llama_swap_embedder_ready(base_url):
+            return LlamaSwapEmbeddingClient(base_url=base_url)
+
     from sentence_transformers import SentenceTransformer
 
     install_transformers_compat()

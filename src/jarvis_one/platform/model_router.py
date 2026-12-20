@@ -49,14 +49,14 @@ class ModelRouter:
     name = "kernel"
 
     _CATEGORY_BACKEND_PREFERENCE: dict[str, tuple[str, ...]] = {
-        "coding": ("gguf-coder", "gguf-brain", "gguf-local", "gguf-lfm"),
+        "coding": ("gguf-coder", "gguf-local", "gguf-brain", "gguf-lfm"),
         "deep_reasoning": ("gguf-thinker", "gguf-brain", "gguf-local", "gguf-lfm"),
         "reasoning": ("gguf-brain", "gguf-thinker", "gguf-local", "gguf-lfm"),
         "research": ("gguf-brain", "gguf-local", "gguf-thinker", "gguf-lfm"),
-        "tool_calling": ("gguf-lfm", "gguf-brain", "gguf-thinker", "gguf-coder", "gguf-local"),
+        "tool_calling": ("gguf-local", "gguf-brain", "gguf-lfm", "gguf-coder"),
         "creative": ("gguf-local", "gguf-brain", "gguf-lfm"),
-        "summary": ("gguf-lfm", "gguf-local", "gguf-brain", "gguf-fast"),
-        "simple": ("gguf-fast", "gguf-lfm", "gguf-local", "gguf-brain"),
+        "summary": ("gguf-local", "gguf-lfm", "gguf-brain", "gguf-fast"),
+        "simple": ("gguf-fast", "gguf-local", "gguf-lfm", "gguf-brain"),
     }
 
     def __init__(

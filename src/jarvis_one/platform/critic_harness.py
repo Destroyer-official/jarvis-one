@@ -177,6 +177,20 @@ class GroundedCritic:
         return {"events": [dict(r) for r in rows], "counts_by_class": counts}
 
 
+IMMUTABLE_SELF_EVOLVE_PATHS: tuple[str, ...] = (
+    "src/jarvis_one/platform/delete_guard.py",
+    "src/jarvis_one/platform/plugin_forge.py",
+    "tests/unit/test_orchestrator_and_routing.py",
+    "tests/integration/test_gateway_contract.py",
+    "configs/jarvis.yaml",
+)
+
+
+def is_immutable_path(path: str) -> bool:
+    norm = str(path or "").replace("\\", "/").lstrip("./").lower()
+    return any(norm == p.lower() or norm.endswith("/" + p.lower()) for p in IMMUTABLE_SELF_EVOLVE_PATHS)
+
+
 class HarnessEvolver:
     """Offline AutoResearch/HyperAgents tuner for retrieval fusion weights & context caps."""
 
@@ -205,6 +219,84 @@ class HarnessEvolver:
         except Exception:  # noqa: BLE001
             d["metrics"] = {}
         return d
+
+    def mine_gepa_cases(self, *, limit: int = 25) -> list[dict[str, Any]]:
+        """Auto-mine real failed critic_events into structured GEPA regression cases."""
+        events = self.critic.history(limit=max(1, min(int(limit or 25), 100))).get("events") or []
+        mined: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for ev in events:
+            tool = str(ev.get("tool") or "").strip()
+            fclass = str(ev.get("failure_class") or "runtime_error").strip()
+            key = (tool, fclass)
+            if not tool or key in seen:
+                continue
+            seen.add(key)
+            mined.append(
+                {
+                    "id": f"mined-{ev.get('id', len(mined))}",
+                    "source": "critic_events",
+                    "tool": tool,
+                    "failure_class": fclass,
+                    "error_excerpt": str(ev.get("error") or "")[:180],
+                    "expected_fix": str(ev.get("recommendation") or "")[:180],
+                    "recovered": bool(ev.get("recovered")),
+                }
+            )
+        return mined
+
+    def metacognitive_scorecard(self, runs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """2nd-order weekly scorecard: pass rate, retries, Critic classes, skill hits, E2E latency."""
+        run_rows = list(runs or [])
+        total_runs = len(run_rows)
+        passed = 0
+        first_try_passed = 0
+        total_repairs = 0
+        skill_hits = 0
+        latencies_ms: list[float] = []
+        for r in run_rows:
+            status = str(r.get("status") or "")
+            steps = list(r.get("steps") or [])
+            repaired = any(bool(s.get("repair_attempted")) for s in steps)
+            if repaired:
+                total_repairs += sum(1 for s in steps if s.get("repair_attempted"))
+            if status == "completed":
+                passed += 1
+                if not repaired:
+                    first_try_passed += 1
+            if any(str(s.get("tool") or "").startswith("skill:") for s in steps) or "skill" in str(r.get("goal_summary") or "").lower():
+                skill_hits += 1
+            try:
+                if r.get("sent_at") and r.get("replied_at"):
+                    t0 = datetime.fromisoformat(str(r["sent_at"]).replace("Z", "+00:00"))
+                    t1 = datetime.fromisoformat(str(r["replied_at"]).replace("Z", "+00:00"))
+                    dt = (t1 - t0).total_seconds() * 1000.0
+                    if dt >= 0:
+                        latencies_ms.append(round(dt, 1))
+            except Exception:  # noqa: BLE001
+                pass
+        latencies_ms.sort()
+        p50 = latencies_ms[len(latencies_ms) // 2] if latencies_ms else 0.0
+        p95 = latencies_ms[min(len(latencies_ms) - 1, int(len(latencies_ms) * 0.95))] if latencies_ms else 0.0
+        critic_hist = self.critic.history(limit=200)
+        return {
+            "total_runs": total_runs,
+            "completed_runs": passed,
+            "first_try_pass_rate": round(first_try_passed / total_runs, 4) if total_runs else 0.0,
+            "avg_retries_per_task": round(total_repairs / total_runs, 4) if total_runs else 0.0,
+            "learned_skill_hit_rate": round(skill_hits / total_runs, 4) if total_runs else 0.0,
+            "e2e_latency_p50_ms": p50,
+            "e2e_latency_p95_ms": p95,
+            "top_critic_classes": dict(
+                sorted(
+                    (critic_hist.get("counts_by_class") or {}).items(),
+                    key=lambda kv: kv[1],
+                    reverse=True,
+                )[:5]
+            ),
+            "mined_gepa_cases": len(self.mine_gepa_cases(limit=25)),
+            "immutable_paths_locked": len(IMMUTABLE_SELF_EVOLVE_PATHS),
+        }
 
     def _score_candidate(
         self,

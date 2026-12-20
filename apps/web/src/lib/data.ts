@@ -19,4 +19,4 @@ export type AGIPaper = {
 
 import realData from './data.json';
 
-export const MOCK_PAPERS: AGIPaper[] = realData as AGIPaper[];
+export const CATALOG: AGIPaper[] = realData as AGIPaper[];

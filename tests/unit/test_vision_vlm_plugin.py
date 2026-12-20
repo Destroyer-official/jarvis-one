@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib.util
+import os
 import io
 from pathlib import Path
 
@@ -557,3 +558,22 @@ def test_real_qwen3_vl_describe_and_ocr_on_generated_image():
     assert ocr["available"] is True, ocr.get("error")
     assert "hello" in ocr["text"].lower()
     assert "42" in ocr["text"]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.getenv("JARVIS_LIVE_VISION") != "1", reason="requires local vision_vlm")
+def test_live_swap_status_and_ocr():
+    async def exercise():
+        plugin = VLMVisionPlugin()
+        settings = {"model_backends": {"llama_swap": {"enabled": True}}}
+        await plugin.setup(PluginContext(settings=settings, events=EventBus()))
+        try:
+            status = await plugin._tool_status()
+            assert status["available"] and status["backend"] == "llama-swap", status
+            result = await plugin._tool_ocr(make_test_image_b64(), max_tokens=128, temperature=0)
+            assert result["available"] and result["backend"] == "llama-swap", result
+            assert "HELLO VLM 42" in result["text"].upper()
+        finally:
+            await plugin.teardown()
+
+    asyncio.run(exercise())

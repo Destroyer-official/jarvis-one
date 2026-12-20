@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>JARVIS ONE Console</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23040811'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%2338e8ff' stroke-width='2.5'/%3E%3Ccircle cx='32' cy='32' r='11' fill='none' stroke='%2338e8ff' stroke-width='2'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%2338e8ff'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/ui/styles.css">
+  <link rel="stylesheet" href="/ui/styles.css?v=20261220xray8">
 </head>
 <body>
   <div class="hud-bg" aria-hidden="true"></div>
@@ -47,8 +47,10 @@
         <span class="muted">Enter your <code>JARVIS_GATEWAY_TOKEN</code> to unlock live telemetry, WhatsApp trace, and controls.</span>
       </div>
       <form id="auth-form" class="inline-form">
-        <input id="token-input" type="password" placeholder="Paste bearer token…" autocomplete="off" required>
+        <input id="token-input" aria-label="Gateway token" type="password" placeholder="Paste bearer token…" autocomplete="off" required>
         <button type="submit" class="hud-btn primary">UNLOCK</button>
+        <button id="forget-token" type="button" class="hud-btn ghost">Forget token</button>
+        <span id="auth-error" role="alert"></span>
       </form>
     </div>
 
@@ -651,6 +653,6 @@
     </footer>
   </div>
 
-  <script src="/ui/app.js" defer></script>
+  <script src="/ui/app.js?v=20261220xray9" defer></script>
 </body>
 </html>

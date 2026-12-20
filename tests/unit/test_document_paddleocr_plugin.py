@@ -9,6 +9,7 @@ are present; it is marked integration/slow and skipped otherwise.
 from __future__ import annotations
 
 import asyncio
+import os
 import base64
 import io
 import json
@@ -273,8 +274,9 @@ _REAL_PYTHON = ARTIFACTS_DIR / "venv" / "Scripts" / "python.exe"
 @pytest.mark.integration
 @pytest.mark.slow
 @pytest.mark.skipif(
-    not (_REAL_ENV.is_dir() and _REAL_VL.is_file() and _REAL_PYTHON.is_file()),
-    reason="isolated paddle-env or downloaded PaddleOCR-VL weights absent",
+    os.environ.get("JARVIS_RUN_LIVE_OCR") != "1"
+    or not (_REAL_ENV.is_dir() and _REAL_VL.is_file() and _REAL_PYTHON.is_file()),
+    reason="live PaddleOCR-VL CPU test (minutes, timeout_s=1800); set JARVIS_RUN_LIVE_OCR=1 to run",
 )
 def test_real_paddleocr_vl_parse_on_generated_document():
     """REAL end-to-end parse via the isolated subprocess (CPU, minutes)."""

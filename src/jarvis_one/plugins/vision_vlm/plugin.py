@@ -387,7 +387,7 @@ class VLMVisionPlugin(JarvisPlugin):
         self.max_image_side = 1024
         self.api_base: Optional[str] = None
         self.api_model: str = "vision_vlm"
-        self.api_timeout: float = 120.0
+        self.api_timeout: float = 165.0
         self._api_transport: Any = None
         self._api_last_check: float = 0.0
         self._api_available: bool = False
@@ -847,7 +847,7 @@ class VLMVisionPlugin(JarvisPlugin):
             if resp.status_code == 200:
                 data = resp.json()
                 ids = [str(item.get("id") or "") for item in (data.get("data") or []) if isinstance(item, dict)]
-                self._api_available = (not ids) or (self.api_model in ids)
+                self._api_available = self.api_model in ids
             else:
                 self._api_available = False
         except Exception:  # noqa: BLE001
@@ -1112,7 +1112,13 @@ class VLMVisionPlugin(JarvisPlugin):
         ]
 
     async def _tool_status(self) -> dict[str, Any]:
-        return self.model_status()
+        local = self.model_status()
+        if await self._probe_api():
+            return {
+                "available": True, "reason": None, "backend": "llama-swap",
+                "model": self.api_model, "local": local,
+            }
+        return local
 
     async def _tool_describe(
         self,

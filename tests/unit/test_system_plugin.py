@@ -482,3 +482,60 @@ def test_full_pc_access_allows_external_dirs_and_preserves_delete_only_gate(tmp_
     assert trash_denied["allowed"] is False and trash_denied["decision"] == "approval_required"
 
 
+
+@pytest.mark.parametrize("argv", [
+    [sys.executable, "-c", "print(6 * 7)"],
+    pytest.param(["cmd.exe", "/d", "/c", "echo 42"], marks=pytest.mark.skipif(os.name != "nt", reason="Windows")),
+    pytest.param(["powershell.exe", "-NoProfile", "-Command", "6 * 7"], marks=pytest.mark.skipif(os.name != "nt", reason="Windows")),
+])
+def test_real_approved_shell(tmp_path, argv):
+    result = asyncio.run(_plugin(tmp_path)._tool_shell(argv=argv, approved=True))
+    assert result["ok"] and result["stdout"].strip() == "42"
+
+
+def test_real_timeout_and_recovery(tmp_path):
+    plugin = _plugin(tmp_path)
+
+    def run(source):
+        return asyncio.run(plugin._tool_shell(argv=[sys.executable, "-c", source], approved=True, timeout=2))
+
+    assert run("import time; time.sleep(60)")["timed_out"]
+    result = run("import sys; print(len(sys.stdin.read())); print('x'*1000000)")
+    assert result["stdout"].startswith("0\n")
+    assert result["stdout_truncated"]
+    assert len(result["stdout"]) == system_ops.MAX_OUTPUT_CHARS
+
+
+def test_cancellation_terminates_shell_tree(tmp_path):
+    import psutil
+
+    plugin = _plugin(tmp_path)
+
+    async def exercise():
+        marker = tmp_path / "child.pid"
+        source = (
+            "import pathlib,subprocess,sys,time; "
+            "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(45)']); "
+            "pathlib.Path(sys.argv[1]).write_text(str(child.pid)); time.sleep(45)"
+        )
+        task = asyncio.create_task(plugin._tool_shell(
+            argv=[sys.executable, "-c", source, str(marker)], approved=True, timeout=20,
+        ))
+        try:
+            for _ in range(100):
+                if marker.exists() and marker.stat().st_size:
+                    break
+                await asyncio.sleep(0.05)
+            child = psutil.Process(int(marker.read_text()))
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        for _ in range(100):
+            if not child.is_running() or child.status() == psutil.STATUS_ZOMBIE:
+                return
+            await asyncio.sleep(0.05)
+        child.kill()
+        pytest.fail("cancelled shell left a child process alive")
+
+    asyncio.run(exercise())

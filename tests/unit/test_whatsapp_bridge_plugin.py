@@ -1028,3 +1028,36 @@ def test_whatsapp_delete_only_mode_runs_freely_and_confirms_delete_with_yn(tmp_p
     assert confirm_res["decision"] == "approval_consumed"
     assert ("system.file_trash", {"path": "Desktop/a.txt", "approved": True}) in calls
 
+
+
+def test_reachable_sidecar_without_account_is_not_online(tmp_path):
+    import httpx
+
+    for body in ({"connected": False}, {"connected": True, "disabled": True},
+                 {"connected": True, "gateway_auth_failed": True}, {"connected": True, "circuit_open": True}):
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+        plugin = make_plugin(tmp_path, transport=transport)
+        status = asyncio.run(plugin._tool_status())
+        assert status["reachable"] and not status["available"]
+
+
+def test_xray_pending_visible_before_reply_and_cleared(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path)
+    published = []
+
+    async def record(topic, payload):
+        if topic == "whatsapp.received":
+            assert plugin.pending_activity() == [payload]
+        if topic == "whatsapp.inbound":
+            assert not plugin.pending_activity()
+            assert plugin.recent_activity()[0]["sent_at"] == payload["sent_at"]
+        published.append(topic)
+
+    async def dispatch(**kwargs):
+        assert plugin.pending_activity()[0]["message"] == "test trace"
+        return {"decision": "chat", "outcome": "ok", "reply": "done"}
+
+    monkeypatch.setattr(plugin, "_publish", record)
+    monkeypatch.setattr(plugin, "_dispatch_inbound", dispatch)
+    inbound(plugin, text="test trace")
+    assert published == ["whatsapp.received", "whatsapp.inbound"]

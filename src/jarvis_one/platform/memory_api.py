@@ -508,7 +508,8 @@ class MemoryAPI:
                 logger.warning("Episodic SQLite write failed: %s", exc)
 
             # 2b. Episodic vector (Chroma temporal, best-effort mirror)
-            if self.episodic_vec is not None:
+            index_vectors = not (meta.get("source") == "orchestrator" and meta.get("skip_vector_index") is True)
+            if index_vectors and self.episodic_vec is not None:
                 try:
                     self.episodic_vec.store_episode(  # type: ignore[attr-defined]
                         episode_id=memory_id,
@@ -564,7 +565,7 @@ class MemoryAPI:
                     errors["semantic"] = "; ".join(fact_errors)
 
             # 4. Archival (Chroma semantic, best-effort mirror with SurprisalGate)
-            if self.archival is not None:
+            if index_vectors and self.archival is not None:
                 gate = getattr(self, "_surprisal_gate", None)
                 if gate is None:
                     from .biomimetic_memory import SurprisalGate

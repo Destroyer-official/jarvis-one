@@ -222,50 +222,30 @@ def test_whatsapp_watchdog_emits_degraded_and_recovered_events():
     assert [e[0] for e in events] == ["whatsapp.bridge_degraded", "whatsapp.bridge_recovered"]
 
 
-def test_whatsapp_brave_and_status_regression_fixes(tmp_path: Path):
+def test_real_brain_core_context_pinned_tools_and_app_resolver(tmp_path: Path):
     import sys
+    from jarvis_one.platform.app_resolver import AppResolver, ResolvedApp, normalize_app_query
     from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep, _result_has_failure
 
     # 1) MCP JSON error inside text with is_error=False must be treated as failure
     mcp_err = {"is_error": False, "text": '{"ok": false, "error": "net::ERR_NAME_NOT_RESOLVED"}'}
     assert "ERR_NAME_NOT_RESOLVED" in (_result_has_failure(mcp_err) or "")
 
-    # 2) system.open alias normalization (url -> target)
-    orch = WorklistOrchestrator(checkpoint_dir=tmp_path / "ck")
-    run = WorklistRun(run_id="r1", session_id="wa-1", goal="open brave browser", intent="action")
-    step = WorklistStep(id=1, title="open", tool="system.open", arguments={"url": "https://example.com"})
-    orch._prepare_step_args(run, step)
-    assert step.arguments["target"] == "https://example.com"
+    # 2) AppResolver noise stripping + fuzzy ranking
+    q_norm, _ = normalize_app_query("fire up my brave web browser")
+    assert q_norm == "brave"
+    res = AppResolver()
+    res._entries = [
+        ResolvedApp(name="Brave", target=r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", kind="exe", source="registry"),
+        ResolvedApp(name="Calculator", target=r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", kind="uwp", source="uwp"),
+    ]
+    res._indexed_at = 1e18
+    r_brave = res.resolve("fire up my brave web browser")
+    assert r_brave is not None and r_brave.name == "Brave"
+    r_calc = res.resolve("launch windows calculator")
+    assert r_calc is not None and r_calc.name == "Calculator" and r_calc.kind == "uwp"
 
-    # 3) Fast-path for opening Brave Browser on Windows (never Playwright)
-    if sys.platform == "win32":
-        fp = orch._try_fast_plan(
-            "open brave browser",
-            {"system.open": {"name": "system.open"}, "system.shell": {"name": "system.shell"}},
-        )
-        assert fp is not None
-        assert fp[1][0].tool in {"system.open", "system.shell"}
-        assert "brave" in str(fp[1][0].arguments).lower()
-
-    # 4) "what going in" returns real latest session run summary (not hallucinated refusal)
-    prior = WorklistRun(
-        run_id="prev1",
-        session_id="wa-1",
-        goal="open brave browser",
-        intent="action",
-        status="failed",
-        errors=["Step 1 (system.open): target must not be empty"],
-    )
-    orch._save_run(prior)
-    cur = WorklistRun(run_id="cur1", session_id="wa-1", goal="what going in", intent="chat")
-    orch.models = object()
-    ans = asyncio.run(orch._synthesize(cur, backend=None))
-    assert "prev1" in ans and "open brave browser" in ans and "failed" in ans
-
-
-def test_personal_name_recall_never_hallucinates_or_runs_wrong_tools(tmp_path: Path):
-    from jarvis_one.platform.orchestrator import WorklistRun
-
+    # 3) Pinned 7 universal core tools never hidden by keyword pruning (<=10 total)
     class _FakeSem:
         @staticmethod
         def get_facts():
@@ -278,19 +258,63 @@ def test_personal_name_recall_never_hallucinates_or_runs_wrong_tools(tmp_path: P
         def recall(session_id, query, top_k=4, cross_session=False):
             return []
 
+        @staticmethod
+        def recent_turns(session_id, limit=6):
+            return [{"user_input": "open x", "assistant_response": "Failed.\nSteps:\n1. [failed] junk"}]
+
     orch = WorklistOrchestrator(memory=_FakeMem(), checkpoint_dir=tmp_path / "ck")
-    orch.models = object()
-
-    # Underscore key `user_name` must match query `what is my name`
-    ctx = orch._recall_context("wa-1", "what is my name")
-    assert "Shantanu" in ctx
-
-    # Both exact messages from live WhatsApp trace must classify as chat shortcut & answer directly
-    for msg in ("what is my name", "not your i ask my name"):
-        intent, _, steps, _, _, _ = asyncio.run(
-            orch._plan(goal=msg, session_id="wa-1", backend=None, max_steps=6)
+    orch.catalog = lambda: [  # type: ignore[method-assign]
+        {"name": n, "description": n, "category": "general", "safety": "safe", "parameters": {}}
+        for n in (
+            "memory.recall", "system.open", "system.shell", "exec_python",
+            "automation.ui_tree", "automation.ui_action", "research.deep_run",
+            "system.disks", "system.processes", "system.info", "system.time", "system.logs",
         )
-        assert intent == "chat" and steps == [] and orch._last_plan_source == "chat-shortcut"
-        run = WorklistRun(run_id="r1", session_id="wa-1", goal=msg, intent="chat")
-        ans = asyncio.run(orch._synthesize(run, backend=None))
-        assert ans == "Your name is Shantanu."
+    ]
+    menu = orch.select_tool_menu("completely weird phrasing blah")
+    names = {t["name"] for t in menu}
+    assert len(menu) <= 10
+    for req in ("memory.recall", "system.open", "system.shell", "exec_python", "automation.ui_tree", "automation.ui_action", "research.deep_run"):
+        assert req in names
+
+    # 4) Cache-safe Core Context normalizes underscore keys, respects external WA privacy & strips Steps dumps
+    ctx = orch._core_context_block("web-1")
+    assert "User Name: Shantanu" in ctx
+    hist = orch._recent_history_messages("web-1", limit=4)
+    assert all("Steps:" not in m["content"] for m in hist)
+    orch_ext = WorklistOrchestrator(memory=_FakeMem(), settings={"whatsapp": {"owner_full_control": False}}, checkpoint_dir=tmp_path / "ck2")
+    assert orch_ext._core_context_block("whatsapp:external") == ""
+
+    # 5) Byte-identical static Token-0 system prompt across different requests
+    s1, p1 = orch._build_planner_prompt("who am i?", menu, ctx, 6)
+    s2, p2 = orch._build_planner_prompt("launch calculator", menu, ctx, 6)
+    assert s1 == s2
+    assert "Direct-Answer Rule" in s1
+    assert "User Name: Shantanu" in p1
+
+    # 6) Last Run Summary captures recent failure for dynamic tail injection
+    prior = WorklistRun(
+        run_id="prev1",
+        session_id="wa-1",
+        goal="open x",
+        intent="action",
+        status="failed",
+        errors=["Step 1 (system.open): target must not be empty"],
+    )
+    orch._save_run(prior)
+    tail = orch._last_run_summary_block("wa-1", exclude_run_id="cur1")
+    assert "open x" in tail and "failed" in tail and "target must not be empty" in tail
+
+    # 7) system.open alias normalization (url -> target)
+    step = WorklistStep(id=1, title="open", tool="system.open", arguments={"url": "https://example.com"})
+    orch._prepare_step_args(prior, step)
+    assert step.arguments["target"] == "https://example.com"
+
+    # 8) Verify live Windows AppResolver finds real Brave + Calculator
+    if sys.platform == "win32":
+        from jarvis_one.platform.app_resolver import get_app_resolver
+
+        live_brave = get_app_resolver().resolve("fire up my brave web browser")
+        live_calc = get_app_resolver().resolve("launch windows calculator")
+        assert live_brave is not None and "brave" in live_brave.name.lower()
+        assert live_calc is not None and "calc" in live_calc.name.lower()

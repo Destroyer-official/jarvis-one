@@ -33,7 +33,7 @@ from typing import Any, Optional, Sequence
 from .paths import DATA_DIR
 
 NETWORKS = frozenset({"world", "experience", "observation", "opinion"})
-EDGE_TYPES = frozenset({"entity", "temporal", "semantic", "causal", "fixes", "causes", "contradicts", "supports"})
+EDGE_TYPES = frozenset({"entity", "temporal", "semantic", "causal", "fixes", "causes", "depends_on", "contradicts", "supports"})
 
 _TOKEN_RE = re.compile(r"[a-z0-9_.:/-]+")
 _FILLER_RE = re.compile(
@@ -348,12 +348,70 @@ class BiomimeticMemory:
             scored.sort(key=lambda item: item[0], reverse=True)
             top = [d for _, d in scored[: max(1, k)]]
             for item in top:
+                nid = int(item["id"])
                 erows = conn.execute(
                     "SELECT src_id, dst_id, edge_type, weight, note FROM edges WHERE src_id = ? OR dst_id = ? LIMIT 8",
-                    (int(item["id"]), int(item["id"])),
+                    (nid, nid),
                 ).fetchall()
                 item["edges"] = [dict(e) for e in erows]
+
+                # Real 1-hop & 2-hop typed graph traversal (causes/fixes/depends_on/contradicts/semantic/temporal)
+                hop1_ids: set[int] = set()
+                for e in erows:
+                    other = int(e["dst_id"]) if int(e["src_id"]) == nid else int(e["src_id"])
+                    if other != nid:
+                        hop1_ids.add(other)
+                hop2_ids: set[int] = set()
+                if hop1_ids:
+                    ph = ",".join("?" for _ in hop1_ids)
+                    h1_list = list(hop1_ids)
+                    h2_edges = conn.execute(
+                        f"SELECT src_id, dst_id, edge_type FROM edges WHERE src_id IN ({ph}) OR dst_id IN ({ph}) LIMIT 16",
+                        (*h1_list, *h1_list),
+                    ).fetchall()
+                    for e2 in h2_edges:
+                        for cand in (int(e2["src_id"]), int(e2["dst_id"])):
+                            if cand != nid and cand not in hop1_ids:
+                                hop2_ids.add(cand)
+                neighbors: list[dict[str, Any]] = []
+                all_nids = [(i, 1) for i in list(hop1_ids)[:6]] + [(i, 2) for i in list(hop2_ids)[:6]]
+                if all_nids:
+                    nph = ",".join("?" for _ in all_nids)
+                    nmap = {
+                        int(nr["id"]): dict(nr)
+                        for nr in conn.execute(
+                            f"SELECT id, network, entity, slot, content, superseded_at FROM nodes WHERE id IN ({nph})",
+                            [nid_pair[0] for nid_pair in all_nids],
+                        ).fetchall()
+                    }
+                    for n_id, hop in all_nids:
+                        nr = nmap.get(n_id)
+                        if nr is None:
+                            continue
+                        if not include_superseded and nr.get("superseded_at") is not None:
+                            continue
+                        neighbors.append(
+                            {
+                                "id": n_id,
+                                "hop": hop,
+                                "network": nr["network"],
+                                "entity": nr["entity"],
+                                "slot": nr["slot"],
+                                "content": str(nr["content"] or "")[:200],
+                            }
+                        )
+                item["neighbors"] = neighbors
+                item["hop_depth"] = max((n["hop"] for n in neighbors), default=0)
         return top
+
+    def suppressed_contents(self, *, limit: int = 200) -> set[str]:
+        """Return normalized text of MutableRAG-superseded nodes so vector stores drop contradictions."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT content FROM nodes WHERE superseded_at IS NOT NULL ORDER BY id DESC LIMIT ?",
+                (max(1, min(int(limit or 200), 1000)),),
+            ).fetchall()
+        return {str(r["content"] or "").strip().lower() for r in rows if str(r["content"] or "").strip()}
 
     def apply_decay(self, *, half_life_days: float = 30.0, prune_below: float = 0.08) -> dict[str, Any]:
         """Apply gentle exponential importance decay to unused non-world nodes."""

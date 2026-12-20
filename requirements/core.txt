@@ -22,7 +22,7 @@ langchain-chroma
 redis>=5.0.0
 neo4j>=5.0.0
 docker>=7.0.0
-pynvml
+nvidia-ml-py>=12
 sqlitedict>=2.0.0
 
 # ── OS / desktop tools ──────────────────────────────────────────────────────

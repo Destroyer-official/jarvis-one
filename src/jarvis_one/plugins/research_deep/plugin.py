@@ -100,7 +100,15 @@ class ResearchDeepPlugin(JarvisPlugin):
     def _default_pipeline_factory(self, router: Any) -> Any:
         from jarvis_one.skills.web_research_pipeline import WebResearchPipeline  # noqa: PLC0415
 
-        return WebResearchPipeline(router)
+        pipeline = WebResearchPipeline(router)
+
+        def fetch_document(url: str) -> str:
+            # Runs in the pipeline worker after the parent tool approval.
+            result = asyncio.run(self._tool_fetch_url(url=url, max_chars=5000, approved=True))
+            return str(result.get("text") or "") if result.get("ok") else ""
+
+        pipeline.fetch_document = fetch_document
+        return pipeline
 
     @property
     def router(self) -> Any:
@@ -234,7 +242,10 @@ class ResearchDeepPlugin(JarvisPlugin):
         requested_depth = int(depth or self.max_depth)
         depth_used = max(1, min(requested_depth, self.max_depth))
 
-        pipeline = self.pipeline_factory(router)
+        try:
+            pipeline = self.pipeline_factory(router)
+        except Exception as exc:
+            return {"available": False, "decision": "unavailable", "reason": str(exc)}
         if pipeline is None:
             return {
                 "available": False,
@@ -248,7 +259,12 @@ class ResearchDeepPlugin(JarvisPlugin):
                 asyncio.to_thread(pipeline.run_deep_research, topic, depth_used),
                 timeout=self.timeout,
             )
-        except asyncio.TimeoutError:
+        except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            cancelled = getattr(pipeline, "cancelled", None)
+            if cancelled is not None:
+                cancelled.set()
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             return {
                 "available": False,
                 "decision": "timeout",
@@ -264,6 +280,8 @@ class ResearchDeepPlugin(JarvisPlugin):
             }
 
         report = str(report or "")
+        if not report.strip():
+            return {"available": False, "decision": "empty_report", "reason": "No report generated"}
         duration = int((time.perf_counter() - started) * 1000)
         await self._publish(
             "research.deep_completed",
@@ -274,7 +292,8 @@ class ResearchDeepPlugin(JarvisPlugin):
             "decision": "completed",
             "topic": topic,
             "depth": depth_used,
-            "backend": status.get("available", [None])[0],
+            "backend": (status.get("available") or [None])[0],
+            "sources": list(getattr(pipeline, "sources", [])),
             "chars": len(report),
             "duration_ms": duration,
             "report": report,
@@ -337,18 +356,34 @@ class ResearchDeepPlugin(JarvisPlugin):
                 "decision": "approval_required",
                 "reason": "research.fetch_url performs outbound network requests and requires approved=true",
             }
-        valid_url, err = self._validate_public_http_url(url)
+        try:
+            valid_url, err = await asyncio.wait_for(
+                asyncio.to_thread(self._validate_public_http_url, url), timeout=5
+            )
+        except (ValueError, OSError, asyncio.TimeoutError) as exc:
+            return {"available": False, "decision": "invalid_url", "reason": str(exc) or "DNS timed out"}
         if valid_url is None:
             return {"available": False, "decision": "blocked_ssrf", "reason": err}
         cap = max(200, min(int(max_chars or 8000), 32000))
         req_timeout = min(float(self.timeout), 30.0)
-        try:
+
+        async def download():
             async with httpx.AsyncClient(timeout=req_timeout, follow_redirects=False) as client:
-                resp = await client.get(valid_url, headers={"User-Agent": "JARVIS-ONE/1.0"})
+                async with client.stream("GET", valid_url, headers={"User-Agent": "JARVIS-ONE/1.0"}) as response:
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=65536):
+                        if len(body) + len(chunk) > 2 * 1024 * 1024:
+                            raise ValueError("Document exceeds 2 MiB download limit")
+                        body.extend(chunk)
+                    return response, body.decode(response.encoding or "utf-8", errors="replace")
+
+        try:
+            resp, raw_text = await asyncio.wait_for(download(), timeout=req_timeout)
+        except asyncio.TimeoutError:
+            return {"available": False, "decision": "timeout", "reason": "Document download timed out"}
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "decision": "error", "reason": f"{type(exc).__name__}: {exc}", "url": valid_url}
         content_type = str(resp.headers.get("content-type") or "")
-        raw_text = resp.text or ""
         if "html" in content_type.lower() or "<html" in raw_text[:400].lower():
             title, extracted = self._extract_html_text(raw_text)
         else:
@@ -356,7 +391,7 @@ class ResearchDeepPlugin(JarvisPlugin):
         truncated = len(extracted) > cap
         return {
             "available": True,
-            "ok": 200 <= resp.status_code < 400,
+            "ok": 200 <= resp.status_code < 300,
             "url": valid_url,
             "status_code": resp.status_code,
             "content_type": content_type,

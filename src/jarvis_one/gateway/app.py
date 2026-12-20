@@ -213,6 +213,7 @@ _PROACTIVE_EVENT_TOPICS = (
     "whatsapp.inbound",
     "whatsapp.sent_file",
     "agent.received",
+    "agent.progress",
     "agent.thinking",
     "agent.plan",
     "agent.step_start",
@@ -328,9 +329,22 @@ async def lifespan(app: FastAPI):
     proactive_alerts: deque[dict[str, Any]] = deque(maxlen=30)
     _state["proactive_alerts"] = proactive_alerts
 
+    # Keep public planning milestones available across a console reload.
+    planning = _state["live_planning"] = {}
     # Forward proactive EventBus notifications to connected `__events__` WebSocket listeners
     for topic in _PROACTIVE_EVENT_TOPICS:
         async def _forward_event(ev, _t=topic):
+            data = ev.payload if isinstance(ev.payload, dict) else {}
+            rid = data.get("run_id")
+            if rid and _t == "agent.received" and str(data.get("session_id", "")).startswith("whatsapp:"):
+                if len(planning) >= 64:
+                    planning.pop(next(iter(planning)))
+                planning[rid] = {**data, "status": "routing", "trace": [], "steps": []}
+            elif rid in planning and _t == "agent.progress":
+                planning[rid]["status"] = data["stage"]
+                planning[rid]["trace"].append(data)
+            elif _t in {"agent.plan", "agent.done"}:
+                planning.pop(rid, None)
             if _t in {"system.alert", "watcher.event", "schedule.failed", "agent.awaiting_approval"}:
                 proactive_alerts.appendleft(
                     {

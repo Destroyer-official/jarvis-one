@@ -1,54 +1,57 @@
-import { useRef, useMemo } from 'react';
-import { Canvas, useFrame } from '@react-three/fiber';
-import { Points, PointMaterial } from '@react-three/drei';
-import * as THREE from 'three';
+import { useEffect, useRef } from 'react';
 
-function ParticleNetwork() {
-  const ref = useRef<THREE.Points>(null!);
-
-  // Generate mathematical nodes representing logic theorems
-  const positions = useMemo(() => {
-    const count = 3000;
-    const positions = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-        // use a spherical distribution
-        const r = 10 * Math.cbrt(Math.random());
-        const theta = Math.random() * 2 * Math.PI;
-        const phi = Math.acos(2 * Math.random() - 1);
-        positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-        positions[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
-        positions[i * 3 + 2] = r * Math.cos(phi);
-    }
-    return positions;
-  }, []);
-
-  useFrame((state) => {
-    ref.current.rotation.y = state.clock.elapsedTime * 0.05;
-    ref.current.rotation.z = state.clock.elapsedTime * 0.02;
-  });
-
-  return (
-    <Points ref={ref} positions={positions} stride={3} frustumCulled={false}>
-      <PointMaterial
-        transparent
-        color="#3B82F6"
-        size={0.05}
-        sizeAttenuation={true}
-        depthWrite={false}
-        opacity={0.6}
-      />
-    </Points>
-  );
-}
-
+// Orthographic star field. Project the rotating sphere without a WebGL context.
 export function ThreeCanvas() {
-  return (
-    <div className="fixed inset-0 z-[-1] bg-background">
-      <Canvas camera={{ position: [0, 0, 15], fov: 60 }}>
-        <fog attach="fog" args={['#05050A', 10, 25]} />
-        <ParticleNetwork />
-      </Canvas>
-      <div className="absolute inset-0 bg-gradient-to-b from-transparent via-background/50 to-background z-10 pointer-events-none" />
-    </div>
-  );
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const surface = canvas.current;
+    const ctx = surface?.getContext('2d');
+    if (!surface || !ctx) return;
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const points = Array.from({ length: 900 }, (_, i) => {
+      const azimuth = i * 2.39996323;
+      const y = 1 - (i + 0.5) / 450;
+      const radius = Math.sqrt(1 - y * y);
+      return [radius * Math.cos(azimuth), y, radius * Math.sin(azimuth)];
+    });
+    let frame = 0;
+    let last = -Infinity;
+    const resize = () => {
+      const ratio = Math.min(1.5, window.devicePixelRatio || 1);
+      surface.width = Math.round(surface.clientWidth * ratio);
+      surface.height = Math.round(surface.clientHeight * ratio);
+    };
+    const draw = (now: number) => {
+      frame = requestAnimationFrame(draw);
+      if (now - last < 40) return;
+      last = now;
+      const { width, height } = surface;
+      const sin = Math.sin(now / 25000), cos = Math.cos(now / 25000);
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = '#60a5fa';
+      for (const [x, y, z] of points) {
+        const depth = x * sin + z * cos;
+        const scale = Math.max(width, height) * 0.58 / (1.3 - 0.4 * depth);
+        ctx.globalAlpha = 0.22 + depth * 0.16;
+        const size = 1.4 + depth * 0.7;
+        ctx.fillRect(width / 2 + (x * cos - z * sin) * scale, height / 2 + y * scale, size, size);
+      }
+    };
+    const update = () => {
+      cancelAnimationFrame(frame);
+      resize();
+      if (!motion.matches && !document.hidden) frame = requestAnimationFrame(draw);
+    };
+    update();
+    window.addEventListener('resize', resize);
+    motion.addEventListener('change', update);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', resize);
+      motion.removeEventListener('change', update);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, []);
+  return <canvas aria-hidden="true" ref={canvas} className="pointer-events-none fixed inset-0 h-full w-full" />;
 }

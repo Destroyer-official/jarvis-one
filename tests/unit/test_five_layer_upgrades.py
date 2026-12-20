@@ -335,7 +335,7 @@ def test_choose_plan_task_hint_routes_coding_and_reasoning_correctly():
     from jarvis_one.platform.orchestrator import WorklistOrchestrator
 
     assert WorklistOrchestrator._choose_plan_task_hint("create a python script calc.py and run it") == "coding"
-    assert WorklistOrchestrator._choose_plan_task_hint("research and analyze the latest Python features") == "reasoning"
+    assert WorklistOrchestrator._choose_plan_task_hint("research and analyze the latest Python features") == "research"
     assert WorklistOrchestrator._choose_plan_task_hint("check my cpu and ram") == "tool_calling"
 
 

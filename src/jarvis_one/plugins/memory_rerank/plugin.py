@@ -233,8 +233,8 @@ class MemoryRerankPlugin(JarvisPlugin):
         # config (populated in setup; sane defaults for direct use in tests)
         self.model_path: Optional[str] = model_path
         self.device: Optional[str] = None
-        self.max_length: Optional[int] = None
-        self.batch_size: int = 32
+        self.max_length: Optional[int] = 512
+        self.batch_size: int = 4
         self.allow_model_download: bool = False
         self.default_top_n: int = 10
         self.api_base: Optional[str] = None
@@ -258,8 +258,8 @@ class MemoryRerankPlugin(JarvisPlugin):
         configured = cfg.get("model_path") or cfg.get("model") or env_path
         self.model_path = str(configured) if configured else None
         self.device = str(cfg["device"]) if cfg.get("device") else None
-        self.max_length = int(cfg["max_length"]) if cfg.get("max_length") else None
-        self.batch_size = int(cfg.get("batch_size", 32))
+        self.max_length = max(1, int(cfg.get("max_length") or 512))
+        self.batch_size = max(1, int(cfg.get("batch_size", 4)))
         self.allow_model_download = bool(cfg.get("allow_model_download", False))
         self.default_top_n = int(cfg.get("default_top_n", 10))
         swap_cfg = dict((settings.get("model_backends") or {}).get("llama_swap") or {})
@@ -432,6 +432,8 @@ class MemoryRerankPlugin(JarvisPlugin):
         api_scores = self._predict_scores_api(query, texts)
         if api_scores is not None:
             return api_scores
+        if self._cross_encoder is None:
+            raise RuntimeError("Rerank API failed and no local cross-encoder is loaded")
         pairs = [(query, text) for text in texts]
         raw = self._cross_encoder.predict(
             pairs, batch_size=self.batch_size, show_progress_bar=False

@@ -548,6 +548,47 @@ def installed_apps(
     return {"available": True, "source": source, "count": len(apps), "apps": apps}
 
 
+def close_app_window(app: str) -> dict[str, Any]:
+    """Request a normal close and wait for the original window handle to disappear."""
+
+    if platform.system() != "Windows":
+        return {"ok": False, "available": False, "error": "Window closing requires Windows"}
+    import psutil
+    import win32con
+    import win32gui
+    import win32process
+
+    name = app.strip().casefold().removesuffix(".exe")
+    name = {"google chrome": "chrome", "microsoft edge": "msedge", "edge": "msedge",
+            "mozilla firefox": "firefox"}.get(name, name)
+    listing = running_windows(limit=500)
+    if not listing["available"] or len(listing["windows"]) >= 500:
+        return {"ok": False, "error": "Could not verify the complete window list"}
+    matches = []
+    for window in listing["windows"]:
+        try:
+            process = psutil.Process(window["pid"])
+            if process.name().casefold() == name + ".exe" and process.pid != os.getpid():
+                matches.append((window["hwnd"], process))
+        except psutil.Error:
+            continue
+    if len(matches) != 1:
+        return {"ok": False, "error": f"Found {len(matches)} matching visible windows. No close request sent."}
+    hwnd, process = matches[0]
+    try:
+        if not process.is_running() or win32process.GetWindowThreadProcessId(hwnd)[1] != process.pid:
+            return {"ok": False, "error": "Window identity changed before closing"}
+        win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if not win32gui.IsWindow(hwnd):
+                return {"ok": True, "closed": True, "app": name, "pid": process.pid}
+            time.sleep(0.05)
+        return {"ok": False, "error": "Window still open. Check for an unsaved-work prompt."}
+    except Exception as exc:
+        return {"ok": False, "error": f"Window close unverified: {exc}"}
+
+
 def running_windows(
     limit: int = 100,
     system_name: str | None = None,
@@ -847,11 +888,42 @@ def open_target(
     parsed = urllib.parse.urlparse(value)
     if parsed.scheme in {"http", "https"}:
         kind = "url"
+    elif parsed.scheme.lower() in {"ms-settings", "shell"}:
+        kind = "uri"
     elif parsed.scheme in {"", "file"}:
         raw_path = parsed.path if parsed.scheme == "file" else value
-        if not Path(raw_path).exists():
+        if Path(raw_path).exists():
+            kind = "path"
+        elif system_name == "Windows":
+            from .app_resolver import get_app_resolver
+
+            resolved_app = get_app_resolver().resolve(value)
+            if resolved_app is None:
+                return {"available": False, "ok": False, "reason": f"path or installed app not found: {raw_path}"}
+            value = resolved_app.target
+            kind = f"app:{resolved_app.source}"
+            try:
+                if opener is not None:
+                    opener(value)
+                    mechanism = "injected-opener"
+                elif resolved_app.kind == "uwp" or value.lower().startswith("shell:"):
+                    runner(["explorer.exe", value], capture_output=True, text=True, timeout=10, check=False)
+                    mechanism = "explorer-appsfolder"
+                else:
+                    os.startfile(value)  # noqa: S606 - resolved installed app
+                    mechanism = "os.startfile"
+            except Exception as exc:  # noqa: BLE001
+                return {"available": False, "ok": False, "reason": str(exc)}
+            return {
+                "available": True,
+                "ok": True,
+                "kind": kind,
+                "app": resolved_app.to_dict(),
+                "target": value,
+                "mechanism": mechanism,
+            }
+        else:
             return {"available": False, "reason": f"path does not exist: {raw_path}"}
-        kind = "path"
     else:
         return {"available": False, "reason": f"unsupported scheme {parsed.scheme!r}; use http(s) URL or a local path"}
 
@@ -3484,21 +3556,32 @@ def get_user_idle_seconds() -> Optional[float]:
         return None
 
 
+def _run_diagnostic(argv: list[str], cwd: Path, limit: int) -> subprocess.CompletedProcess:
+    from .command_runner import run_command
+
+    try:
+        return run_command(argv, cwd=str(cwd), timeout=30, output_limit=limit)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(argv, 124, "", "Diagnostic timed out after 30s")
+    except OSError as exc:
+        return subprocess.CompletedProcess(argv, 1, "", str(exc))
+
+
 def git_status_info(limit: int = 50, repo_root: Path | None = None) -> dict[str, Any]:
     """Structured Git branch, changed files, and recent commits (shell=False)."""
     root = Path(repo_root) if repo_root is not None else REPO_ROOT
     if not (root / ".git").exists():
         return {"available": False, "ok": False, "reason": "not a git repository"}
     cap = max(1, min(int(limit or 50), 200))
-    st = subprocess.run(["git", "status", "--short", "-b"], cwd=str(root), capture_output=True, text=True, shell=False)
+    st = _run_diagnostic(["git", "status", "--short", "-b"], root, 2_000_000)
     if st.returncode != 0:
         return {"available": False, "ok": False, "reason": (st.stderr or "git status failed").strip()}
     lines = (st.stdout or "").splitlines()
     branch = lines[0].lstrip("# ").strip() if lines else ""
     changes = [line for line in lines[1:] if line.strip()][:cap]
-    log_res = subprocess.run(["git", "log", "-n", "5", "--oneline"], cwd=str(root), capture_output=True, text=True, shell=False)
+    log_res = _run_diagnostic(["git", "log", "-n", "5", "--oneline"], root, 8000)
     commits = [line.strip() for line in (log_res.stdout or "").splitlines() if line.strip()] if log_res.returncode == 0 else []
-    return {"available": True, "ok": True, "branch": branch, "changed_count": len(lines[1:]), "changes": changes, "recent_commits": commits}
+    return {"available": True, "ok": True, "branch": branch, "changed_count": len(lines[1:]), "truncated": len(st.stdout) > 2_000_000, "changes": changes, "recent_commits": commits}
 
 
 def git_diff_info(
@@ -3518,7 +3601,7 @@ def git_diff_info(
     clean_path = str(path or "").strip()
     if clean_path:
         cmd.extend(["--", clean_path])
-    res = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, shell=False)
+    res = _run_diagnostic(cmd, root, 32000)
     if res.returncode != 0:
         return {"available": False, "ok": False, "reason": (res.stderr or "git diff failed").strip()}
     diff_text = res.stdout or ""
@@ -3576,7 +3659,7 @@ def lint_python_path(
     ruff_bin = shutil.which("ruff")
     ruff_info: dict[str, Any] = {"available": ruff_bin is not None}
     if ruff_bin is not None:
-        r = subprocess.run([ruff_bin, "check", str(resolved)], capture_output=True, text=True, shell=False)
+        r = _run_diagnostic([ruff_bin, "check", str(resolved)], REPO_ROOT, 2000)
         ruff_info["returncode"] = r.returncode
         ruff_info["output"] = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()[:2000]
         ok = (not compile_errors) and (r.returncode == 0)

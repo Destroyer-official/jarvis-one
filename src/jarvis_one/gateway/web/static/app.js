@@ -20,8 +20,9 @@ const state = {
   loadedBackends: [],
   routing: null,
   waTrace: [],
-  waLivePending: new Map(), // session_id -> live inbound object
-  selectedWaIndex: -1,
+  waLivePending: new Map(), // session + timestamp -> pending exchange
+  selectedWaKey: null, // null follows the newest exchange
+  waRevision: 0,
   runs: [],
   selectedRunId: null,
   events: [],
@@ -130,15 +131,20 @@ async function api(path, options = {}) {
   const headers = { "Content-Type": "application/json", ...(extraHeaders || {}) };
   const tok = localStorage.getItem(TOKEN_KEY);
   if (tok && !headers.Authorization) headers.Authorization = `Bearer ${tok}`;
-  const res = await fetch(path, { headers, ...rest });
-  if (res.status === 401) showAuthBanner();
+  const deadline = AbortSignal.timeout((rest.method || "GET") === "GET" ? 20000 : 360000);
+  const signal = rest.signal ? AbortSignal.any([rest.signal, deadline]) : deadline;
+  const res = await fetch(path, { headers, ...rest, signal });
+  if (res.status === 401 && tok === localStorage.getItem(TOKEN_KEY)) {
+    state.authRequired = true;
+    clearTimeout(state.wsRetryTimer);
+    showAuthBanner();
+  }
   const ctype = res.headers.get("content-type") || "";
   const payload = ctype.includes("application/json") ? await res.json() : await res.text();
   if (!res.ok) {
     const detail = payload && typeof payload === "object" ? payload.detail : payload;
     throw new Error(detail || `HTTP ${res.status}`);
   }
-  hideAuthBanner();
   return payload;
 }
 
@@ -394,14 +400,17 @@ function buildStepRow(step) {
   const icon = step.status === "done" ? "✓" : step.status === "failed" ? "✗" : step.status === "running" ? "⟳" : step.status === "awaiting_approval" ? "⚠" : "•";
   head.append(node("strong", "", `${icon} #${step.id} ${step.tool} — ${step.title || ""}`));
   const tags = node("span", "msg-tags");
+  if (step.repair_attempted) tags.append(node("span", "badge warn", "REPAIRED"));
+  if (step.diagnosis_id) tags.append(node("span", "badge warn", `CRITIC #${step.diagnosis_id}`));
   if (step.safety) tags.append(node("span", `badge ${step.safety === "dangerous" ? "bad" : step.safety === "caution" ? "warn" : "ok"}`, step.safety));
-  if (step.duration_ms) tags.append(node("span", "badge", fmtMs(step.duration_ms)));
+  if (step.duration_ms !== undefined && step.duration_ms !== null && step.duration_ms > 0) tags.append(node("span", "badge", fmtMs(step.duration_ms)));
   tags.append(node("span", `badge ${step.status === "done" ? "ok" : step.status === "failed" ? "bad" : step.status === "running" ? "hot" : ""}`, step.status));
   head.append(tags);
   row.append(head);
 
   const det = node("details");
-  det.append(node("summary", "", step.error ? "View error, args & output" : "Inspect arguments & output"));
+  if (step.status === "failed" || step.error) det.open = true;
+  det.append(node("summary", "", step.error ? "Error, arguments & output" : "Inspect arguments & output"));
   const body = { arguments: step.arguments || {} };
   if (step.error) body.error = step.error;
   if (step.result !== undefined && step.result !== null) body.result = step.result;
@@ -410,9 +419,18 @@ function buildStepRow(step) {
   return row;
 }
 
+function unverifiedSoftware(item) {
+  const tools = item?.run?.steps || [];
+  return item && !item.livePending && item.outcome === "ok" &&
+    ((/\buninstall\b/i.test(item.message) && tools.every(s => ["system.processes", "system.apps_installed", "system.apps_running"].includes(s.tool))) ||
+    (/\binstalled\b/i.test(item.message) && !tools.length));
+}
+
 function renderXrayRun(container, run, opts = {}) {
   container.replaceChildren();
   const inbound = opts.inbound || null;
+  const bb = (run && run.blackboard) || {};
+  const xr = bb.xray || {};
 
   // Stage 1: Incoming Message / Goal
   const s1 = node("div", `xray-stage ${inbound ? "wa" : ""}`);
@@ -421,18 +439,22 @@ function renderXrayRun(container, run, opts = {}) {
   s1h.append(node("span", "", fmtDateTime((inbound && inbound.sent_at) || (run && run.sent_at) || "")));
   s1.append(s1h);
   const s1Meta = [];
+  if (run?.run_id) s1Meta.push(`Run: ${run.run_id}`);
   if (inbound?.sender_last4) s1Meta.push(`Sender: •••${inbound.sender_last4}`);
-  if (inbound?.session_id) s1Meta.push(`Session: ${inbound.session_id}`);
+  if (inbound?.session_id || run?.session_id) s1Meta.push(`Session: ${inbound?.session_id || run?.session_id}`);
   if (inbound?.decision) s1Meta.push(`Decision: ${inbound.decision}`);
   if (s1Meta.length) s1.append(node("div", "muted mono", s1Meta.join(" · ")));
   s1.append(node("pre", "", (inbound && inbound.message) || (run && run.goal) || "(empty)"));
   container.append(s1);
+  if (unverifiedSoftware(inbound)) {
+    s1.append(node("pre", "badge bad", "UNVERIFIED · The recorded actions do not prove this software request. The original reply is preserved below."));
+  }
 
   if (!run) {
     if (inbound) {
       const sReply = node("div", "xray-stage wa");
       const sh = node("div", "xray-stage-head");
-      sh.append(node("span", "", inbound.livePending ? "2. AI PROCESSING LIVE…" : "2. DIRECT REPLY SENT"));
+      sh.append(node("span", "", inbound.livePending ? "2. AI PROCESSING LIVE…" : "2. DIRECT REPLY SENT (NO WORKLIST LINKED)"));
       sh.append(node("span", "", inbound.duration_ms ? fmtMs(inbound.duration_ms) : ""));
       sReply.append(sh);
       sReply.append(node("pre", "", inbound.reply || (inbound.livePending ? "Waiting for model router & orchestrator trace…" : "(no linked worklist run recorded)")));
@@ -441,35 +463,122 @@ function renderXrayRun(container, run, opts = {}) {
     return;
   }
 
-  // Stage 2: Model Router
+  const chosenTools = new Set((run.steps || []).map((s) => s.tool).filter(Boolean));
+  const plannedEv = (run.trace || []).find((ev) => ev.stage === "planned") || {};
+  const planMs = Number(xr.plan_ms ?? plannedEv.plan_ms ?? 0);
+  const toolMs = (run.steps || []).reduce((acc, s) => acc + Number(s.duration_ms || 0), 0);
+  const totalMsRaw = (inbound && inbound.duration_ms) || (run.sent_at && run.replied_at ? new Date(run.replied_at) - new Date(run.sent_at) : 0);
+  const totalMs = Math.max(0, Number(totalMsRaw || 0));
+
+  // Stage 2: Model Router & Planning Decision (+ Tools Considered)
   const s2 = node("div", "xray-stage");
   const s2h = node("div", "xray-stage-head");
-  s2h.append(node("span", "", "2. AI MODEL CALLED & INTENT"));
-  s2h.append(node("span", "", `intent: ${run.intent || "—"}`));
+  s2h.append(node("span", "", "2. MODEL ROUTER & PLANNING"));
+  s2h.append(node("span", "", `intent: ${run.intent || "—"} · src: ${xr.plan_source || "router"}`));
   s2.append(s2h);
-  const modelLine = [
-    `Backend: ${run.backend || "auto"}`,
-    run.model ? `Model: ${run.model}` : null,
-    roleTag(run.backend) ? `Role: ${roleTag(run.backend)}` : null,
-    run.agents_used?.length ? `Agents: ${run.agents_used.join(", ")}` : null,
-  ].filter(Boolean).join("  |  ");
-  s2.append(node("pre", "", modelLine));
+  const kv = node("div", "xray-kv");
+  [
+    ["Backend", run.backend || "auto"],
+    ["Model", run.model || "—"],
+    ["Task Hint", xr.task_hint || "—"],
+    ["Role", roleTag(run.backend) || "general"],
+    ["Plan Time", planMs > 0 ? fmtMs(planMs) : "—"],
+    ["Pass Mode", bb.direct_reply || xr.single_pass_reply ? "Single-Pass Reply" : "Plan + Execute/Synth"],
+  ].forEach(([k, v]) => {
+    const box = node("div", "xray-kv-box");
+    box.append(node("div", "k", k));
+    box.append(node("div", "v", String(v)));
+    kv.append(box);
+  });
+  s2.append(kv);
   if (run.goal_summary) s2.append(node("div", "muted mono", `Plan Summary: ${run.goal_summary}`));
+
+  const toolMenu = Array.isArray(xr.tool_menu) ? xr.tool_menu : [];
+  if (toolMenu.length || chosenTools.size) {
+    s2.append(node("div", "muted mono", `Tools Considered (${toolMenu.length || chosenTools.size}) · Green = Selected for Execution:`));
+    const chips = node("div", "xray-chips");
+    const renderedNames = new Set();
+    toolMenu.forEach((t) => {
+      const name = typeof t === "string" ? t : t.name;
+      if (!name) return;
+      renderedNames.add(name);
+      const cls = chosenTools.has(name) ? "chosen" : (t.pinned ? "pinned" : "dynamic");
+      const label = chosenTools.has(name) ? `✓ ${name}` : (t.pinned ? `● ${name}` : `◆ ${name}`);
+      chips.append(node("span", `xray-chip ${cls}`, label));
+    });
+    chosenTools.forEach((name) => {
+      if (!renderedNames.has(name)) chips.append(node("span", "xray-chip chosen", `✓ ${name}`));
+    });
+    s2.append(chips);
+  }
   container.append(s2);
 
-  // Stage 3: Thinking / Reasoning
+  // Show observable events while the planner is running.
   const s3 = node("div", "xray-stage think");
   const s3h = node("div", "xray-stage-head");
-  s3h.append(node("span", "", "3. AI THINKING / REASONING TRACE"));
-  s3h.append(node("span", "", run.thinking ? `${run.thinking.length} chars` : "none emitted"));
+  s3h.append(node("span", "", "3. LIVE PLAN & PROGRESS"));
+  s3h.append(node("span", "", run.status || "pending"));
   s3.append(s3h);
-  s3.append(node("pre", "", run.thinking || "No explicit <think> block emitted (direct structured JSON plan)."));
+  const activity = (run.trace || []).filter(ev => ev.detail).map(ev =>
+    fmtTime(ev.ts) + "  " + ev.detail + (ev.candidates?.length ? "\nCandidates: " + ev.candidates.join(", ") : ""));
+  const actions = (run.steps || []).map(step => "[" + step.status + "] " + step.tool + " · " + step.title);
+  const lines = [...activity, ...actions, ...(run.errors || [])];
+  s3.append(node("pre", "", lines.join("\n") || (inbound?.livePending ? "Awaiting planner events…" : "No additional activity recorded.")));
   container.append(s3);
 
-  // Stage 4: Worklist Tool Steps
+  // Stage 4: Context, Memory & Blackboard State
+  const agents = (bb.agents_used?.length ? bb.agents_used : run.agents_used) || [];
+  const hasBb = Boolean(
+    xr.core_context_chars || xr.history_turns || xr.recalled_chars ||
+    agents.length || (bb.found_files || []).length || (bb.notes || []).length || (bb.failed_approaches || []).length
+  );
+  if (hasBb) {
+    const sBb = node("div", "xray-stage");
+    const sBbh = node("div", "xray-stage-head");
+    sBbh.append(node("span", "", "4. CONTEXT, MEMORY & BLACKBOARD"));
+    sBbh.append(node("span", "", `${xr.history_turns || 0} hist · ${xr.core_context_chars || 0}c core · ${xr.recalled_chars || 0}c RAG`));
+    sBb.append(sBbh);
+    const lines = [];
+    if (agents.length) lines.push(`Agents Used: ${agents.join(", ")}`);
+    if ((bb.found_files || []).length) lines.push(`Found Files (${bb.found_files.length}): ${bb.found_files.slice(0, 6).join(", ")}`);
+    if ((bb.failed_approaches || []).length) {
+      lines.push(`Failed Approaches (${bb.failed_approaches.length}):`);
+      bb.failed_approaches.slice(-4).forEach((f) => lines.push(`  ✗ ${f.tool || f.sig || "?"}: ${f.error || ""}`));
+    }
+    if ((bb.notes || []).length) {
+      lines.push(`Blackboard Notes (${bb.notes.length}):`);
+      bb.notes.slice(-4).forEach((n) => lines.push(`  • ${String(n).slice(0, 220)}`));
+    }
+    sBb.append(node("pre", "", lines.join("\n") || "Clean empty blackboard."));
+    container.append(sBb);
+  }
+
+  // Stage 5: Latency Breakdown Bar
+  if (totalMs > 0 || planMs > 0 || toolMs > 0) {
+    const denom = Math.max(totalMs, planMs + toolMs, 1);
+    const otherMs = Math.max(0, totalMs - planMs - toolMs);
+    const sLat = node("div", "xray-stage");
+    const sLath = node("div", "xray-stage-head");
+    sLath.append(node("span", "", "5. LATENCY BREAKDOWN"));
+    sLath.append(node("span", "", `E2E: ${fmtMs(totalMs || denom)}`));
+    sLat.append(sLath);
+    const bar = node("div", "xray-bar");
+    const pSeg = node("div", "xray-bar-seg plan");
+    pSeg.style.width = `${Math.round((planMs / denom) * 100)}%`;
+    const tSeg = node("div", "xray-bar-seg tools");
+    tSeg.style.width = `${Math.round((toolMs / denom) * 100)}%`;
+    const oSeg = node("div", "xray-bar-seg other");
+    oSeg.style.width = `${Math.round((otherMs / denom) * 100)}%`;
+    bar.append(pSeg, tSeg, oSeg);
+    sLat.append(bar);
+    sLat.append(node("div", "muted mono", `Plan ${fmtMs(planMs)} (${Math.round((planMs / denom) * 100)}%)  ·  Tools ${fmtMs(toolMs)} (${Math.round((toolMs / denom) * 100)}%)  ·  Synth/Overhead ${fmtMs(otherMs)} (${Math.round((otherMs / denom) * 100)}%)`));
+    container.append(sLat);
+  }
+
+  // Stage 6: Worklist Tool Steps
   const s4 = node("div", "xray-stage");
   const s4h = node("div", "xray-stage-head");
-  s4h.append(node("span", "", `4. TOOLS & EXECUTION STEPS (${(run.steps || []).length})`));
+  s4h.append(node("span", "", `6. TOOLS & EXECUTION STEPS (${(run.steps || []).length})`));
   s4h.append(node("span", "", run.status || ""));
   s4.append(s4h);
   if (run.steps && run.steps.length) {
@@ -477,40 +586,62 @@ function renderXrayRun(container, run, opts = {}) {
     run.steps.forEach((st) => wrap.append(buildStepRow(st)));
     s4.append(wrap);
   } else {
-    s4.append(node("pre", "", "No tool steps invoked (direct conversational answer)."));
+    s4.append(node("pre", "", inbound?.livePending ? "Waiting for tool events…" : "No tool steps invoked (direct answer from Core Context / model)."));
   }
   container.append(s4);
 
-  // Stage 5: Chronological Trace (Repairs, Replans, Timings)
+  // Stage 7: Chronological Trace (Repairs, Replans, Timings)
   if (run.trace && run.trace.length) {
     const s5 = node("div", "xray-stage");
     const s5h = node("div", "xray-stage-head");
-    s5h.append(node("span", "", `5. LIVE CHRONOLOGICAL TRACE (${run.trace.length} events)`));
+    s5h.append(node("span", "", `7. LIVE CHRONOLOGICAL TRACE (${run.trace.length} events)`));
     s5.append(s5h);
     const lines = run.trace.map((ev) => {
       const parts = [fmtTime(ev.ts), `[${String(ev.stage || "").toUpperCase()}]`];
       if (ev.tool) parts.push(ev.tool);
       if (ev.from_tool && ev.to_tool) parts.push(`${ev.from_tool} -> ${ev.to_tool}`);
       if (ev.backend) parts.push(`via ${ev.backend}`);
+      if (ev.model && ev.model !== ev.backend) parts.push(`(${ev.model})`);
+      if (ev.step_count !== undefined) parts.push(`${ev.step_count} step(s)`);
       if (ev.plan_ms) parts.push(`(${fmtMs(ev.plan_ms)})`);
       if (ev.duration_ms) parts.push(`(${fmtMs(ev.duration_ms)})`);
       if (ev.error) parts.push(`ERR: ${ev.error}`);
       if (ev.reason) parts.push(`REASON: ${ev.reason}`);
       if (ev.added_steps) parts.push(`+${ev.added_steps} steps`);
+      if (ev.goal_summary) parts.push(`→ ${ev.goal_summary}`);
       return parts.join(" ");
     });
     s5.append(node("pre", "", lines.join("\n")));
     container.append(s5);
   }
 
-  // Stage 6: Final Reply
+  if (inbound?.livePending && !run.final_answer) return;
+  // Stage 8: Final Reply & Raw Debug JSON
   const s6 = node("div", `xray-stage ${run.status === "failed" ? "err" : "wa"}`);
   const s6h = node("div", "xray-stage-head");
-  s6h.append(node("span", "", "6. FINAL REPLY & TIMING"));
-  const totalMs = (inbound && inbound.duration_ms) || (run.sent_at && run.replied_at ? new Date(run.replied_at) - new Date(run.sent_at) : null);
-  s6h.append(node("span", "", totalMs && totalMs >= 0 ? `E2E: ${fmtMs(totalMs)}` : fmtTime(run.replied_at)));
+  s6h.append(node("span", "", "8. FINAL REPLY & RAW DEBUG"));
+  const right = node("span", "");
+  right.style.display = "flex";
+  right.style.gap = "8px";
+  right.style.alignItems = "center";
+  right.append(node("span", "", totalMs > 0 ? `E2E: ${fmtMs(totalMs)}` : fmtTime(run.replied_at)));
+  const copyBtn = node("button", "xray-copy-btn", "COPY JSON");
+  copyBtn.type = "button";
+  copyBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(prettyJson({ inbound, run }));
+      copyBtn.textContent = "COPIED";
+      setTimeout(() => { copyBtn.textContent = "COPY JSON"; }, 1400);
+    } catch { copyBtn.textContent = "FAILED"; }
+  });
+  right.append(copyBtn);
+  s6h.append(right);
   s6.append(s6h);
   s6.append(node("pre", "", (inbound && inbound.reply) || run.final_answer || run.degraded_reason || "(empty)"));
+  const rawDet = node("details");
+  rawDet.append(node("summary", "", "Inspect Full Raw Run & Trace JSON"));
+  rawDet.append(node("pre", "", prettyJson({ inbound, run })));
+  s6.append(rawDet);
   container.append(s6);
 }
 
@@ -620,8 +751,8 @@ async function loadWhatsAppStatus() {
     const s = await api("/api/whatsapp/status");
     const pill = $("#wa-conn-pill");
     if (pill) {
-      const ok = Boolean(s?.enabled && (s?.reachable || s?.available || s?.bridge_reachable || s?.connected));
-      pill.textContent = ok ? "ONLINE" : s?.enabled ? "BRIDGE WAIT" : "DISABLED";
+      const ok = Boolean(s?.enabled && s?.available && s?.connected);
+      pill.textContent = ok ? "ONLINE" : !s?.enabled ? "DISABLED" : s?.bridge?.circuit_open ? "RECONNECT PAUSED" : s?.connected ? "PAUSED" : s?.reachable ? "DISCONNECTED" : "BRIDGE WAIT";
       pill.className = `state-pill ${ok ? "ok" : s?.enabled ? "warn" : "bad"}`;
     }
     if ($("#wa-bridge-url")) $("#wa-bridge-url").textContent = s?.bridge_url || "—";
@@ -632,10 +763,61 @@ async function loadWhatsAppStatus() {
   }
 }
 
+function waKey(item) {
+  if (item?.run_id) return "run|" + item.run_id;
+  return (item.session_id || item.sender_last4 || "live") + "|" + (item.sent_at || item.timestamp) + "|" + String(item.message || "").slice(0, 24);
+}
+
+function updateWaRun(type, payload, timestamp) {
+  if (!payload.run_id) return;
+  const items = [...state.waLivePending.values()];
+  const item = items.find(row => row.run_id === payload.run_id) ||
+    items.find(row => !row.run_id && row.session_id === payload.session_id);
+  if (!item) return;
+  item.run_id = payload.run_id;
+  const run = item.run ||= { steps: [], trace: [], status: "planning" };
+  if (["agent.plan", "agent.done", "agent.thinking"].includes(type)) Object.assign(run, payload);
+  if (payload.step) {
+    const index = run.steps.findIndex(step => step.id === payload.step.id);
+    if (index < 0) run.steps.push(payload.step);
+    else run.steps[index] = payload.step;
+  }
+  if (type === "agent.step_start") run.status = "running";
+  if (type === "agent.awaiting_approval") run.status = "awaiting_approval";
+  if (type === "agent.progress") {
+    run.status = payload.stage;
+    run.trace.push(payload);
+  } else if (!payload.trace) {
+    run.trace.push({ ts: timestamp || new Date().toISOString(), stage: type.slice(6),
+      tool: payload.step?.tool, duration_ms: payload.step?.duration_ms, reason: payload.reason });
+  }
+  renderWhatsAppList();
+}
+
 async function loadWhatsAppTrace() {
+  const revision = ++state.waRevision;
   try {
     const data = await api("/api/whatsapp/trace?limit=40");
+    if (revision !== state.waRevision) return;
     state.waTrace = Array.isArray(data?.items) ? data.items : [];
+    if (Array.isArray(data.pending)) {
+      const pending = new Map();
+      for (const row of data.pending) {
+        const key = waKey(row);
+        const current = state.waLivePending.get(key);
+        pending.set(key, current?.run ? current : row);
+      }
+      state.waLivePending = pending;
+    }
+    for (const row of state.waTrace) {
+      state.waLivePending.delete(waKey(row));
+      // Also drop legacy pending row keyed by session_id+sent_at once finished row arrives
+      for (const [pk, pv] of state.waLivePending.entries()) {
+        if (pv.session_id === row.session_id && pv.sent_at && row.sent_at && pv.sent_at === row.sent_at) {
+          state.waLivePending.delete(pk);
+        }
+      }
+    }
     renderWhatsAppList();
   } catch { /* ignore when unauth */ }
 }
@@ -646,28 +828,26 @@ function renderWhatsAppList() {
   list.replaceChildren();
 
   const merged = [];
-  for (const [, p] of state.waLivePending.entries()) {
+  for (const p of [...state.waLivePending.values()].reverse()) {
     merged.push({ ...p, livePending: true });
   }
   for (const item of state.waTrace) merged.push(item);
 
   if (!merged.length) {
+    $("#xray-status").textContent = "IDLE";
+    $("#xray-run-id").textContent = "Waiting for WhatsApp";
+    $("#wa-xray-body").replaceChildren();
     list.append(node("li", "muted", "No WhatsApp exchanges yet. Send a message to your JARVIS WhatsApp number to watch the live trace."));
     return;
   }
 
+  const selected = merged.find(item => waKey(item) === state.selectedWaKey) || merged[0];
+  if (selected === merged[0]) state.selectedWaKey = null;
   merged.forEach((item, idx) => {
-    const li = node("li", `wa-item${idx === state.selectedWaIndex ? " selected" : ""}${item.livePending ? " live-pending" : ""}`);
+    const li = node("li", `wa-item${item === selected ? " selected" : ""}${item.livePending ? " live-pending" : ""}`);
     li.addEventListener("click", () => {
-      state.selectedWaIndex = idx;
+      state.selectedWaKey = idx ? waKey(item) : null;
       renderWhatsAppList();
-      $("#xray-run-id").textContent = item.run_id ? `RUN ${item.run_id}` : item.livePending ? "LIVE INBOUND" : "DIRECT CHAT";
-      const xp = $("#xray-status");
-      if (xp) {
-        xp.textContent = item.livePending ? "THINKING…" : (item.run?.status || item.outcome || item.decision || "—").toUpperCase();
-        xp.className = `state-pill ${item.livePending ? "warn" : item.outcome === "ok" ? "ok" : item.outcome === "error" ? "bad" : ""}`;
-      }
-      renderXrayRun($("#wa-xray-body"), item.run || null, { inbound: item });
     });
 
     const top = node("div", "wa-top");
@@ -687,12 +867,21 @@ function renderWhatsAppList() {
     list.append(li);
   });
 
-  if (state.selectedWaIndex === -1 && merged.length) {
-    state.selectedWaIndex = 0;
-    const first = merged[0];
-    $("#xray-run-id").textContent = first.run_id ? `RUN ${first.run_id}` : first.livePending ? "LIVE INBOUND" : "DIRECT CHAT";
-    renderXrayRun($("#wa-xray-body"), first.run || null, { inbound: first });
-  }
+  $("#xray-run-id").textContent = selected.run_id ? "RUN " + selected.run_id :
+    selected.livePending ? "LIVE INBOUND" : "DIRECT CHAT";
+  const pill = $("#xray-status");
+  const status = unverifiedSoftware(selected) ? "unverified" : selected.run?.status || (selected.livePending ? "processing" : selected.outcome || selected.decision);
+  pill.textContent = String(status || "—").toUpperCase();
+  pill.className = "state-pill " + (["failed", "error", "unverified"].includes(status) ? "bad" : selected.livePending ? "warn" : "ok");
+  const panel = $("#wa-xray-body");
+  const key = waKey(selected);
+  const scroll = panel.dataset.key === key ? panel.scrollTop : 0;
+  const expanded = panel.dataset.key === key
+    ? Array.from(panel.querySelectorAll("details"), el => el.open) : [];
+  panel.dataset.key = key;
+  renderXrayRun(panel, selected.run || null, { inbound: selected });
+  panel.querySelectorAll("details").forEach((el, i) => { el.open = !!expanded[i]; });
+  panel.scrollTop = scroll;
 }
 
 // ── Worklist Runs ─────────────────────────────────────────────────────────────
@@ -1589,16 +1778,22 @@ function setWsBadge(live, label) {
 }
 
 function connectEventsWs() {
+  clearTimeout(state.wsRetryTimer);
   try {
     if (state.eventsWs) { state.eventsWs.close(); state.eventsWs = null; }
   } catch { /* ignore */ }
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const tok = localStorage.getItem(TOKEN_KEY) || "";
-  const qs = tok ? `?token=${encodeURIComponent(tok)}` : "";
-  const ws = new WebSocket(`${proto}://${location.host}/api/ws/__events__${qs}`);
+  const protocols = ["jarvis.events"];
+  if (tok) {
+    const encoded = Array.from(new TextEncoder().encode(tok), byte => byte.toString(16).padStart(2, "0")).join("");
+    protocols.push("jarvis.token." + encoded);
+  }
+  const ws = new WebSocket(`${proto}://${location.host}/api/ws/__events__`, protocols);
   state.eventsWs = ws;
 
   ws.onopen = () => {
+    if (state.eventsWs !== ws) return;
     state.wsRetryMs = 1200;
     setWsBadge(true, "WS LIVE");
   };
@@ -1610,8 +1805,11 @@ function connectEventsWs() {
     const p = ev.data || ev.payload || {};
     pushLiveEvent({ type, timestamp: ev.timestamp || new Date().toISOString(), source: ev.source || "ws", payload: p });
 
+    if (type.startsWith("agent.")) updateWaRun(type, p, ev.timestamp);
     if (type === "whatsapp.received") {
-      state.waLivePending.set(p.session_id || p.sender_last4 || "live", {
+      state.waRevision++;
+      state.selectedWaKey = null;
+      state.waLivePending.set(waKey(p), {
         sender_last4: p.sender_last4,
         session_id: p.session_id,
         message: p.message,
@@ -1624,7 +1822,13 @@ function connectEventsWs() {
       setCoreState("wa", "WA INBOUND", "RECEIVED", `CHANNEL: WA •••${p.sender_last4 || ""}`, "MODEL: ROUTING…", p.message || "", { in: "active" });
       renderWhatsAppList();
     } else if (type === "whatsapp.inbound") {
-      state.waLivePending.delete(p.session_id || p.sender_last4 || "live");
+      const key = waKey(p);
+      const pending = state.waLivePending.get(key);
+      state.waLivePending.delete(key);
+      if (pending) {
+        state.waTrace = [{ ...pending, ...p }, ...state.waTrace.filter(row => waKey(row) !== key)].slice(0, 40);
+        renderWhatsAppList();
+      }
       setCoreState("idle", "WA REPLIED", "STANDBY", `CHANNEL: WA •••${p.sender_last4 || ""}`, p.decision || "done", p.reply || "", { in: "done", route: "done", think: "done", exec: "done", out: "done" });
       loadWhatsAppTrace();
     } else if (type === "agent.received") {
@@ -1648,8 +1852,9 @@ function connectEventsWs() {
   };
 
   ws.onclose = () => {
+    if (state.eventsWs !== ws) return;
     setWsBadge(false, "RECONNECT");
-    setTimeout(connectEventsWs, state.wsRetryMs);
+    if (!state.authRequired) state.wsRetryTimer = setTimeout(connectEventsWs, state.wsRetryMs);
     state.wsRetryMs = Math.min(12000, Math.round(state.wsRetryMs * 1.5));
   };
   ws.onerror = () => ws.close();
@@ -1667,15 +1872,33 @@ function bindUI() {
     $("#token-input")?.focus();
   });
 
+  $("#forget-token")?.addEventListener("click", () => {
+    localStorage.removeItem(TOKEN_KEY);
+    location.reload();
+  });
+
   $("#auth-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const val = ($("#token-input")?.value || "").trim();
     if (!val) return;
-    localStorage.setItem(TOKEN_KEY, val);
-    $("#token-input").value = "";
-    hideAuthBanner();
-    connectEventsWs();
-    await bootData();
+    const submit = e.currentTarget.querySelector('[type="submit"]');
+    const error = $("#auth-error");
+    if (submit.disabled) return;
+    submit.disabled = true;
+    error.textContent = "";
+    try {
+      await api("/api/plugins", { headers: { Authorization: `Bearer ${val}` } });
+      localStorage.setItem(TOKEN_KEY, val);
+      $("#token-input").value = "";
+      state.authRequired = false;
+      hideAuthBanner();
+      connectEventsWs();
+      await bootData();
+    } catch (err) {
+      error.textContent = err.message || "Gateway unavailable";
+    } finally {
+      submit.disabled = false;
+    }
   });
 
   $("#dismiss-alert")?.addEventListener("click", () => $("#runtime-alert")?.classList.add("hidden"));
@@ -1733,7 +1956,8 @@ function bindUI() {
     await api("/api/chat/clear", { method: "POST", body: JSON.stringify({ scope: "whatsapp" }) }).catch(() => {});
     state.waTrace = [];
     state.waLivePending.clear();
-    state.selectedWaIndex = -1;
+    state.selectedWaKey = null;
+    state.waRevision++;
     renderWhatsAppList();
     $("#wa-xray-body")?.replaceChildren(node("div", "empty", "WhatsApp history cleared."));
   });
@@ -2024,6 +2248,12 @@ async function bootData() {
 function startClock() {
   const tick = () => {
     const d = new Date();
+    const panel = $("#wa-xray-body");
+    const current = state.waLivePending.get(panel?.dataset.key);
+    if (current) {
+      const elapsed = Math.max(0, Math.floor((d - new Date(current.sent_at)) / 1000));
+      $("#xray-status").textContent = (current.run?.status || "processing").toUpperCase() + " · " + elapsed + "s";
+    }
     const p = (n) => String(n).padStart(2, "0");
     if ($("#nav-clock")) $("#nav-clock").textContent = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   };
@@ -2034,12 +2264,27 @@ function startClock() {
 document.addEventListener("DOMContentLoaded", () => {
   bindUI();
   startClock();
-  connectEventsWs();
-  bootData();
-  setInterval(() => {
-    if (document.hidden) return;
-    loadSystemTelemetry();
-    if (state.activeView === "whatsapp") loadWhatsAppTrace();
-    if (state.activeView === "system") loadProcesses();
-  }, 5000);
+  async function startSession() {
+    try {
+      await api("/api/plugins");
+    } catch {
+      if (state.authRequired) {
+        setWsBadge(false, "LOCKED");
+        return;
+      }
+    }
+    connectEventsWs();
+    await bootData();
+  }
+  startSession();
+  async function poll() {
+    if (!document.hidden && !state.authRequired) {
+      const requests = [loadSystemTelemetry()];
+      if (state.activeView === "whatsapp") requests.push(loadWhatsAppTrace(), loadWhatsAppStatus());
+      if (state.activeView === "system") requests.push(loadProcesses());
+      await Promise.allSettled(requests);
+    }
+    setTimeout(poll, 5000);
+  }
+  setTimeout(poll, 5000);
 });

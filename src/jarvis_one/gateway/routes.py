@@ -2197,6 +2197,7 @@ async def whatsapp_trace(limit: int = 40):
     recent_fn = getattr(wa_plugin, "recent_activity", None) if wa_plugin is not None else None
     items = recent_fn(limit=max(1, min(int(limit or 40), 150))) if callable(recent_fn) else []
     orchestrator = _state.get("orchestrator")
+    recent_runs_cache: Optional[list[dict[str, Any]]] = None
     joined: list[dict[str, Any]] = []
     for item in items:
         row = dict(item)
@@ -2205,17 +2206,71 @@ async def whatsapp_trace(limit: int = 40):
             run_obj = orchestrator.get_run(str(rid))
             if run_obj is not None:
                 row["run"] = run_obj.to_dict()
+        elif orchestrator is not None and row.get("message"):
+            # Fallback match historical/timeout WhatsApp rows whose run_id was null (RAM + disk checkpoints)
+            if recent_runs_cache is None:
+                try:
+                    recent_runs_cache = list(orchestrator.list_runs(limit=60) or [])
+                except Exception:  # noqa: BLE001
+                    recent_runs_cache = []
+                cp_dir = getattr(orchestrator, "checkpoint_dir", None)
+                if cp_dir is not None:
+                    seen_rids = {str(r.get("run_id") or "") for r in recent_runs_cache}
+                    try:
+                        import json as _json
+                        from pathlib import Path as _Path
+
+                        cp_files = sorted(_Path(cp_dir).glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:40]
+                        for cf in cp_files:
+                            if cf.stem in seen_rids:
+                                continue
+                            data = _json.loads(cf.read_text(encoding="utf-8"))
+                            if isinstance(data, dict) and data.get("goal"):
+                                recent_runs_cache.append(data)
+                    except Exception:  # noqa: BLE001
+                        pass
+            msg_key = str(row.get("message") or "").strip().lower()
+            sid_key = str(row.get("session_id") or "")
+            for cand in recent_runs_cache:
+                try:
+                    started = datetime.fromisoformat(cand["sent_at"])
+                    if not datetime.fromisoformat(row["sent_at"]) <= started <= datetime.fromisoformat(row["replied_at"]):
+                        continue
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if (
+                    str(cand.get("session_id") or "") == sid_key
+                    and str(cand.get("goal") or "").strip().lower() == msg_key
+                ):
+                    row["run_id"] = cand.get("run_id")
+                    row["run"] = cand
+                    break
         joined.append(row)
-    return {"items": joined, "count": len(joined)}
+    pending = getattr(wa_plugin, "pending_activity", None)
+    pending_rows = pending() if callable(pending) else []
+    for row in pending_rows:
+        matches = [r for r in _state.get("live_planning", {}).values()
+                   if r["session_id"] == row["session_id"] and r["goal"] == row["message"]
+                   and r["sent_at"] >= row["sent_at"]]
+        if len(matches) == 1:
+            row.update(run_id=matches[0]["run_id"], run=matches[0])
+    return {"items": joined, "count": len(joined), "pending": pending_rows}
 
 
 # ── WebSocket ────────────────────────────────────────────────────────────────
 
 @router.websocket("/api/ws/{session_id}")
 async def websocket_endpoint(websocket: WebSocket, session_id: str):
-    # Optional token gate (same policy as HTTP): Authorization header, or
-    # ?token= query param (browser WebSocket clients cannot set headers).
+    # Keep browser credentials out of URL access logs. Retain legacy clients.
     provided = bearer_token(websocket.headers) or websocket.query_params.get("token", "")
+    protocols = websocket.scope.get("subprotocols", ())
+    if not provided and "jarvis.events" in protocols:
+        encoded = next((p.removeprefix("jarvis.token.") for p in protocols if p.startswith("jarvis.token.")), "")
+        try:
+            provided = bytes.fromhex(encoded).decode("utf-8")
+        except ValueError:
+            await websocket.close(code=4401)
+            return
     if not token_authorized(provided):
         await websocket.close(code=4401)
         return
@@ -2628,6 +2683,25 @@ async def gepa_status():
     from jarvis_one.platform.gepa_evaluator import GEPAEvaluator
 
     return GEPAEvaluator().get_status()
+
+
+@router.get("/api/cognitive/scorecard")
+async def cognitive_scorecard(limit: int = 100):
+    """Return 2nd-order metacognitive scorecard computed from real run & Critic telemetry."""
+    from jarvis_one.platform.critic_harness import IMMUTABLE_SELF_EVOLVE_PATHS, HarnessEvolver
+
+    orch = _state.get("orchestrator")
+    runs: list[dict[str, Any]] = []
+    if orch is not None and hasattr(orch, "list_runs"):
+        try:
+            runs = list(orch.list_runs(limit=max(1, min(int(limit or 100), 250))) or [])
+        except Exception:  # noqa: BLE001
+            runs = []
+    evolver = HarnessEvolver()
+    card = evolver.metacognitive_scorecard(runs)
+    card["mined_cases"] = evolver.mine_gepa_cases(limit=25)
+    card["immutable_paths"] = list(IMMUTABLE_SELF_EVOLVE_PATHS)
+    return card
 
 
 @router.post("/api/gepa/eval")

@@ -1364,6 +1364,51 @@ async def _run_stdio(server: Any) -> None:
         await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
+def wrap_http_security(
+    app: Any,
+    *,
+    allowed_origins: Optional[set[str]] = None,
+    bearer_token: Optional[str] = None,
+) -> Any:
+    """MCP 2026-07-28 HTTP hardening: loopback Origin check (403), optional Bearer auth & method headers."""
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.responses import JSONResponse
+
+    origins = allowed_origins or {
+        "http://127.0.0.1",
+        "http://localhost",
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        "http://127.0.0.1:8765",
+        "http://localhost:8765",
+    }
+    token = (bearer_token if bearer_token is not None else os.environ.get("JARVIS_MCP_TOKEN", "")).strip()
+
+    class _MCPSecurityMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Any, call_next: Any) -> Any:
+            origin = str(request.headers.get("origin") or "").strip().rstrip("/")
+            if origin and origin not in origins:
+                return JSONResponse(
+                    {"error": "origin_forbidden", "detail": f"Cross-origin MCP request rejected: {origin}"},
+                    status_code=403,
+                )
+            if token:
+                auth = str(request.headers.get("authorization") or "")
+                if auth != f"Bearer {token}":
+                    return JSONResponse({"error": "unauthorized", "detail": "Valid bearer token required"}, status_code=401)
+            # Echo/tag MCP 2026-07-28 routing metadata when present
+            response = await call_next(request)
+            response.headers.setdefault("MCP-Protocol-Version", str(request.headers.get("mcp-protocol-version") or "2026-07-28"))
+            if request.headers.get("mcp-method"):
+                response.headers.setdefault("Mcp-Method", str(request.headers["mcp-method"]))
+            if request.headers.get("mcp-name"):
+                response.headers.setdefault("Mcp-Name", str(request.headers["mcp-name"]))
+            return response
+
+    app.add_middleware(_MCPSecurityMiddleware)
+    return app
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="jarvis-mcp", description="JARVIS ONE MCP server")
     parser.add_argument("--transport", choices=["stdio", "http"], default="stdio")
@@ -1394,6 +1439,7 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     app = server.streamable_http_app(host=args.host)
+    wrap_http_security(app)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 

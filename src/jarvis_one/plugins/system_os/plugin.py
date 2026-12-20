@@ -15,12 +15,17 @@ import logging
 import os
 import shutil
 import subprocess
+import threading
+from functools import partial
+from jarvis_one.platform.command_runner import run_command
 import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 import yaml
+
+from .bandwidth import measure_download
 
 from jarvis_one.platform import system_ops
 from jarvis_one.platform.auditlog import SecurityAuditLog
@@ -264,9 +269,24 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.process", "Detail for one pid.", self._tool_process, safety="safe", category="system"),
             ToolSpec("system.disks", "Disk partitions and usage.", self._tool_disks, safety="safe", category="system"),
             ToolSpec("system.network", "Hostname and local interfaces (no external probe).", self._tool_network, safety="safe", category="system"),
+            ToolSpec(
+                "system.download_speed",
+                "Measure live internet download speed in Mbps. auto uses a 5 MB Cloudflare transfer; "
+                "powershell runs a fixed transfer script; fast.com waits for a completed browser test.",
+                measure_download,
+                parameters={"type": "object", "properties": {
+                    "method": {"type": "string", "enum": ["auto", "powershell", "fast.com"]}
+                }, "additionalProperties": False},
+                safety="safe", category="system",
+            ),
             ToolSpec("system.user", "Current user profile (env names only).", self._tool_user, safety="safe", category="system"),
-            ToolSpec("system.apps_installed", "Installed applications inventory.", self._tool_apps_installed, safety="safe", category="system"),
+            ToolSpec("system.apps_installed", "Check registered software by exact display name. Read-only inventory, never removes software.",
+                     self._tool_apps_installed, safety="safe", category="system",
+                     parameters={"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}}),
             ToolSpec("system.apps_running", "Running windows/processes.", self._tool_apps_running, safety="safe", category="system"),
+            ToolSpec("system.close_app", "Gracefully close one visible Windows application by exact executable name and verify the window closes. Never force quit.",
+                     self._tool_close_app, safety="dangerous", category="system",
+                     parameters={"type": "object", "required": ["app"], "properties": {"app": {"type": "string"}}}),
             ToolSpec(
                 "system.files",
                 "List files and subfolders in any directory, drive (C:\\, D:\\, E:\\), or user folder (home, desktop, documents, downloads, pictures, music, videos, artifacts).",
@@ -318,7 +338,7 @@ class SystemOSPlugin(JarvisPlugin):
             ToolSpec("system.autostart_get", "Report the per-user login autostart entry.", self._tool_autostart_get, safety="safe", category="system"),
             ToolSpec("system.clipboard_read", "Read clipboard text (sensitive).", self._tool_clipboard_read, safety="caution", category="system"),
             ToolSpec("system.notify", "Show a desktop notification.", self._tool_notify, safety="caution", category="system"),
-            ToolSpec("system.open", "Open an http(s) URL or local path.", self._tool_open, safety="caution", category="system"),
+            ToolSpec("system.open", "Open an installed app (Win32/UWP/PATH), URL, or local path.", self._tool_open, safety="caution", category="system"),
             ToolSpec("system.clipboard_write", "Replace clipboard text.", self._tool_clipboard_write, safety="dangerous", category="system"),
             ToolSpec("system.launch", "Launch an executable (argv list, no shell).", self._tool_launch, safety="dangerous", category="system"),
             ToolSpec("system.terminate", "Terminate a process by pid.", self._tool_terminate, safety="dangerous", category="system"),
@@ -529,6 +549,58 @@ class SystemOSPlugin(JarvisPlugin):
                 safety="safe",
                 category="system",
             ),
+            ToolSpec(
+                "system.packages_list",
+                "Paginated installed software inventory across OS package providers (registry, winget, Appx). Read-only; reports completeness and sources searched. Never exposes raw uninstall strings.",
+                self._tool_packages_list,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "limit": {"type": "integer"},
+                        "offset": {"type": "integer"},
+                        "include_winget": {"type": "boolean"},
+                        "include_appx": {"type": "boolean"},
+                    },
+                },
+                safety="safe",
+                category="system",
+            ),
+            ToolSpec(
+                "system.package_resolve",
+                "Resolve a software package name or ID to an exact candidate and build a read-only uninstall preview (scope, publisher, version, running windows, supported removal method). Never modifies software.",
+                self._tool_package_resolve,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "preview": {"type": "boolean"},
+                        "include_winget": {"type": "boolean"},
+                        "include_appx": {"type": "boolean"},
+                    },
+                    "required": ["query"],
+                },
+                safety="safe",
+                category="system",
+            ),
+            ToolSpec(
+                "system.package_uninstall",
+                "Uninstall one exact, resolved software package via a safe typed provider (winget, msiexec GUID, or Appx) and independently verify absence across two inventory sources. Never executes arbitrary registry strings.",
+                self._tool_package_uninstall,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "expected_package_id": {"type": "string"},
+                        "expected_version": {"type": "string"},
+                        "expected_scope": {"type": "string"},
+                        "approved": {"type": "boolean"},
+                    },
+                    "required": ["query"],
+                },
+                safety="dangerous",
+                category="system",
+            ),
         ]
 
     # ── helpers ─────────────────────────────────────────────────────────
@@ -542,7 +614,8 @@ class SystemOSPlugin(JarvisPlugin):
                 "action": action,
             }
         needs_approval = self.require_approval or (
-            action == "file_trash" and getattr(self, "require_delete_approval", True)
+            action in {"file_trash", "package_uninstall"}
+            and getattr(self, "require_delete_approval", True)
         )
         if needs_approval and not approved:
             return {
@@ -641,11 +714,106 @@ class SystemOSPlugin(JarvisPlugin):
     async def _tool_user(self) -> dict[str, Any]:
         return user_info()
 
-    async def _tool_apps_installed(self, limit: int = 200) -> dict[str, Any]:
-        return installed_apps(limit=int(limit or 200))
+    async def _tool_apps_installed(self, limit: int = 200, query: str = "") -> dict[str, Any]:
+        query = query.strip()
+        data = await asyncio.to_thread(installed_apps, limit=1000 if query else int(limit or 200))
+        if not query or not data.get("available"):
+            return data
+        matches = [{"name": row["name"], "version": row.get("version", "")}
+                   for row in data["apps"] if row["name"].casefold() == query.casefold()]
+        return {**data, "apps": matches, "query": query, "count": len(matches)}
+
+    async def _tool_packages_list(
+        self,
+        query: str = "",
+        limit: int = 200,
+        offset: int = 0,
+        include_winget: bool = True,
+        include_appx: bool = True,
+    ) -> dict[str, Any]:
+        from jarvis_one.platform import package_manager
+
+        return await asyncio.to_thread(
+            package_manager.inventory_packages,
+            query=str(query or ""),
+            limit=int(limit or 200),
+            offset=int(offset or 0),
+            include_winget=bool(include_winget),
+            include_appx=bool(include_appx),
+        )
+
+    async def _tool_package_resolve(
+        self,
+        query: str,
+        preview: bool = True,
+        include_winget: bool = True,
+        include_appx: bool = True,
+    ) -> dict[str, Any]:
+        from jarvis_one.platform import package_manager
+
+        fn = package_manager.preview_uninstall if preview else package_manager.resolve_package
+        return await asyncio.to_thread(
+            fn,
+            str(query or ""),
+            include_winget=bool(include_winget),
+            include_appx=bool(include_appx),
+        )
+
+    async def _tool_package_uninstall(
+        self,
+        query: str,
+        expected_package_id: str = "",
+        expected_version: str = "",
+        expected_scope: str = "",
+        approved: bool = False,
+    ) -> dict[str, Any]:
+        from jarvis_one.platform import package_manager
+
+        params = {
+            "query": str(query or ""),
+            "expected_package_id": str(expected_package_id or ""),
+            "expected_version": str(expected_version or ""),
+            "expected_scope": str(expected_scope or ""),
+        }
+        blocked = self._guard("package_uninstall", approved)
+        if blocked is not None:
+            return self._block("package_uninstall", blocked, params)
+        result = await asyncio.to_thread(
+            package_manager.uninstall_package,
+            str(query or ""),
+            expected_package_id=str(expected_package_id or ""),
+            expected_version=str(expected_version or ""),
+            expected_scope=str(expected_scope or ""),
+        )
+        self._audit(
+            action="package_uninstall",
+            decision="allowed",
+            params=params,
+            outcome=str(result.get("status") or ("ok" if result.get("ok") else "error")),
+            detail=result.get("reason"),
+        )
+        await self._publish(
+            "system.package_uninstall",
+            {
+                "query": params["query"],
+                "status": result.get("status"),
+                "removed": bool(result.get("removed")),
+            },
+        )
+        return result
 
     async def _tool_apps_running(self, limit: int = 100) -> dict[str, Any]:
         return running_windows(limit=int(limit or 100))
+
+    async def _tool_close_app(self, app: str, approved: bool = False) -> dict[str, Any]:
+        params = {"app": app}
+        blocked = self._guard("close_app", approved)
+        if blocked:
+            return self._block("close_app", blocked, params)
+        result = await asyncio.to_thread(system_ops.close_app_window, app)
+        self._audit(action="close_app", decision="allowed", params=params,
+                    outcome="ok" if result["ok"] else "error", detail=result.get("error"))
+        return result
 
     async def _tool_files(self, folder: str = "home", query: str = "", limit: int = 50, path: str = "") -> dict[str, Any]:
         target = str(path or folder or "home").strip()
@@ -863,8 +1031,11 @@ class SystemOSPlugin(JarvisPlugin):
         params["timeout"] = effective_timeout
         started = time.perf_counter()
 
+        cancel = threading.Event()
+
         def _run() -> Any:
-            return self.run_factory(
+            runner = partial(run_command, cancel=cancel, output_limit=MAX_OUTPUT_CHARS) if self.run_factory is subprocess.run else self.run_factory
+            return runner(
                 values,
                 capture_output=True,
                 text=True,
@@ -875,6 +1046,10 @@ class SystemOSPlugin(JarvisPlugin):
 
         try:
             completed = await asyncio.to_thread(_run)
+        except asyncio.CancelledError:
+            cancel.set()
+            self._audit(action=action, decision="allowed", params=params, outcome="error", detail="cancelled")
+            raise
         except subprocess.TimeoutExpired:
             self._audit(action=action, decision="allowed", params=params, outcome="error", detail=f"timed out after {effective_timeout}s")
             return {"allowed": True, "ok": False, "timed_out": True, "timeout": effective_timeout, "argv": [values[0], f"<{len(values) - 1} args>"]}
@@ -1157,10 +1332,10 @@ class SystemOSPlugin(JarvisPlugin):
         return undo_run_edits(rid, **self._full_pc_kw())
 
     async def _tool_git_status(self, limit: int = 50) -> dict[str, Any]:
-        return git_status_info(limit=int(limit or 50))
+        return await asyncio.to_thread(git_status_info, limit=int(limit or 50))
 
     async def _tool_git_diff(self, path: str = "", staged: bool = False, max_chars: int = 8000) -> dict[str, Any]:
-        return git_diff_info(path=str(path or ""), staged=bool(staged), max_chars=int(max_chars or 8000))
+        return await asyncio.to_thread(git_diff_info, path=str(path or ""), staged=bool(staged), max_chars=int(max_chars or 8000))
 
     async def _tool_file_patch(
         self,
@@ -1181,4 +1356,4 @@ class SystemOSPlugin(JarvisPlugin):
         )
 
     async def _tool_lint(self, path: str = "src") -> dict[str, Any]:
-        return lint_python_path(str(path or "src"), **self._full_pc_kw())
+        return await asyncio.to_thread(lint_python_path, str(path or "src"), **self._full_pc_kw())

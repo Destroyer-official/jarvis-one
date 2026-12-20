@@ -128,7 +128,10 @@ class ConnectionManager:
         self.active: dict[str, list[WebSocket]] = defaultdict(list)
 
     async def connect(self, session_id: str, websocket: WebSocket) -> None:
-        await websocket.accept()
+        if "jarvis.events" in websocket.scope.get("subprotocols", ()):
+            await websocket.accept(subprotocol="jarvis.events")
+        else:
+            await websocket.accept()
         self.active[session_id].append(websocket)
         logger.info("WS connected: session=%s", session_id)
 

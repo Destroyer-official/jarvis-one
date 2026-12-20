@@ -374,7 +374,8 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         self.max_wrong_attempts = 5
         self.dedup_window_seconds = 600
         self._seen_messages: dict[str, float] = {}
-        self._live_feed: deque[dict[str, Any]] = deque(maxlen=30)
+        self._inflight: dict[tuple[str, str], dict[str, Any]] = {}
+        self._live_feed: deque[dict[str, Any]] = deque(maxlen=100)
         self._chat_history: dict[str, deque[tuple[str, str]]] = {}
         self.audit: Optional[SecurityAuditLog] = None
         self.history_log: Optional[Path] = None
@@ -462,6 +463,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         self.dedup_window_seconds = max(0, min(self.dedup_window_seconds, 3600))
         self.audit = SecurityAuditLog(_resolve(str(cfg.get("audit_log", DEFAULTS["audit_log"]))))
         self.history_log = _resolve(str(cfg.get("history_log", DEFAULTS["history_log"])))
+        self._inflight.clear()
         self._live_feed.clear()
         self._chat_history.clear()
         if self.persist_chat:
@@ -483,9 +485,13 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         self._pending_by_sender.clear()
         self._rate_windows.clear()
         self._seen_messages.clear()
+        self._inflight.clear()
         self._live_feed.clear()
         self._chat_history.clear()
         self._ctx = None
+
+    def pending_activity(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._inflight.values()]
 
     def recent_activity(self, limit: int = 20) -> list[dict[str, Any]]:
         """In-memory recent allowlisted WhatsApp exchanges (never persisted to disk)."""
@@ -940,6 +946,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             "pending_confirmations": len(self._pending_by_hash),
             "audit_log": None if self.audit is None else str(self.audit.path),
             "reachable": False,
+            "connected": False,
             "available": False,
             "probe_attempted": False,
             "last_error": self._last_error,
@@ -965,11 +972,22 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         except Exception:  # noqa: BLE001
             body = (response.text or "")[:500]
         reachable = 200 <= response.status_code < 300
-        await self._update_watchdog(reachable=reachable, error=None if reachable else f"HTTP {response.status_code}")
+        bridge = body if isinstance(body, dict) else {}
+        connected = reachable and (
+            bridge.get("connected") is True
+            or ("connected" not in bridge and bridge.get("status") == "connected")
+        )
+        ready = connected and not any(bridge.get(key) for key in (
+            "disabled", "gateway_auth_failed", "circuit_open",
+        ))
+        await self._update_watchdog(
+            reachable=ready, error=None if ready else ("bridge not ready" if reachable else f"HTTP {response.status_code}"),
+        )
         status.update(
             {
                 "reachable": reachable,
-                "available": reachable,
+                "available": ready,
+                "connected": connected,
                 "status_code": response.status_code,
                 "bridge": redact(body),
                 "last_error": None,
@@ -1265,26 +1283,29 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         stripped = message.strip()
         sent_at = _now().isoformat()
         t_inbound = time.monotonic()
-        if self._is_allowlisted(sender_norm) and not is_group and stripped:
-            await self._publish(
-                "whatsapp.received",
-                {
-                    "session_id": self._session_id(sender_norm, chat_id_str),
+        key = (self._session_id(sender_norm, chat_id_str), sent_at)
+        try:
+            if self._is_allowlisted(sender_norm) and not is_group and stripped:
+                row = {
+                    "session_id": key[0],
                     "sender_last4": _sender_last4(sender_norm),
                     "message": redact(stripped[:300]),
                     "sent_at": sent_at,
-                },
-            )
+                }
+                self._inflight[key] = row
+                await self._publish("whatsapp.received", row)
 
-        result = await self._dispatch_inbound(
-            sender_norm=sender_norm,
-            text=stripped,
-            chat_id=chat_id_str,
-            message_id=message_id_str,
-            is_group=is_group,
-            forwarded=is_forwarded,
-            no_identity=no_identity,
-        )
+            result = await self._dispatch_inbound(
+                sender_norm=sender_norm,
+                text=stripped,
+                chat_id=chat_id_str,
+                message_id=message_id_str,
+                is_group=is_group,
+                forwarded=is_forwarded,
+                no_identity=no_identity,
+            )
+        finally:
+            self._inflight.pop(key, None)
         replied_at = _now().isoformat()
         duration_ms = round((time.monotonic() - t_inbound) * 1000.0, 1)
         reply = result["reply"]
@@ -1295,6 +1316,13 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             if isinstance(result.get("extra"), Mapping)
             else None
         )
+        if not run_id_val and getattr(self, "_last_fallback_run_id", None):
+            run_id_val = self._last_fallback_run_id
+            self._last_fallback_run_id = None
+            if isinstance(result.get("extra"), dict):
+                result["extra"].setdefault("run_id", run_id_val)
+            else:
+                result["extra"] = {"run_id": run_id_val}
         self._audit(
             decision=decision,
             sender_norm=sender_norm,
@@ -1306,22 +1334,6 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             outcome=outcome,
             detail=result.get("detail"),
             extra=result.get("extra"),
-        )
-        await self._publish(
-            "whatsapp.inbound",
-            {
-                "sender_sha256_12": _hash12(sender_norm),
-                "sender_last4": _sender_last4(sender_norm),
-                "session_id": self._session_id(sender_norm, chat_id_str),
-                "message": redact(stripped[:300]) if self._is_allowlisted(sender_norm) else "",
-                "reply": redact(str(reply or "")[:500]) if self._is_allowlisted(sender_norm) else "",
-                "decision": decision,
-                "outcome": outcome,
-                "run_id": run_id_val,
-                "sent_at": sent_at,
-                "replied_at": replied_at,
-                "duration_ms": duration_ms,
-            },
         )
         if self._is_allowlisted(sender_norm) and decision not in {
             "gateway_token_not_configured",
@@ -1345,6 +1357,22 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             }
             self._live_feed.append(feed_entry)
             self._append_persisted_history(feed_entry)
+        await self._publish(
+            "whatsapp.inbound",
+            {
+                "sender_sha256_12": _hash12(sender_norm),
+                "sender_last4": _sender_last4(sender_norm),
+                "session_id": self._session_id(sender_norm, chat_id_str),
+                "message": redact(stripped[:300]) if self._is_allowlisted(sender_norm) else "",
+                "reply": redact(str(reply or "")[:500]) if self._is_allowlisted(sender_norm) else "",
+                "decision": decision,
+                "outcome": outcome,
+                "run_id": run_id_val,
+                "sent_at": sent_at,
+                "replied_at": replied_at,
+                "duration_ms": duration_ms,
+            },
+        )
         return {
             "reply": reply,
             "allowed": outcome != "blocked",
@@ -1908,6 +1936,7 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         )
         if fallback_chat_on_chat_intent and run.intent == "chat" and not run.steps:
             if not run.available:
+                self._last_fallback_run_id = run.run_id
                 return None
             reply = str(run.final_answer or "").strip()
             if reply:

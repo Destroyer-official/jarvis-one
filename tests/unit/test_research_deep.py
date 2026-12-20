@@ -214,6 +214,12 @@ def test_fetch_url_ssrf_and_html_extraction(monkeypatch):
     )
 
     class _FakeResp:
+        encoding = "utf-8"
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def aiter_bytes(self, chunk_size):
+            yield self.text.encode()
+
         status_code = 200
         headers = {"content-type": "text/html; charset=utf-8"}
         text = "<html><head><title>Example Doc</title><script>evil()</script></head><body><h1>Hello JARVIS</h1></body></html>"
@@ -222,7 +228,7 @@ def test_fetch_url_ssrf_and_html_extraction(monkeypatch):
         def __init__(self, **kw): pass
         async def __aenter__(self): return self
         async def __aexit__(self, *a): return False
-        async def get(self, url, headers=None): return _FakeResp()
+        def stream(self, method, url, headers=None): return _FakeResp()
 
     monkeypatch.setattr(rd_mod.httpx, "AsyncClient", _FakeClient)
     fetched = asyncio.run(plugin._tool_fetch_url(url="https://example.com/doc", approved=True))
@@ -230,3 +236,16 @@ def test_fetch_url_ssrf_and_html_extraction(monkeypatch):
     assert fetched["title"] == "Example Doc"
     assert "Hello JARVIS" in fetched["text"]
     assert "evil()" not in fetched["text"]
+
+
+def test_transient_empty_search_recovers_with_attributed_source(monkeypatch):
+    from jarvis_one.skills.web_research_pipeline import WebResearchPipeline
+    pipeline = WebResearchPipeline(None)
+    source = {"url": "https://example.org/docs", "title": "Reference", "snippet": "Evidence"}
+    batches = iter([[], [source, source]])
+    monkeypatch.setattr(pipeline, "_real_web_search", lambda query: next(batches))
+    monkeypatch.setattr(pipeline.cancelled, "wait", lambda timeout: False)
+    monkeypatch.setattr(pipeline, "_generate_final_report", lambda topic, data: " ".join(data))
+    report = pipeline.run_deep_research("documentation", depth=1)
+    assert report.count(source["url"]) == 1
+    assert pipeline.sources == [{"url": source["url"], "title": "Reference"}]

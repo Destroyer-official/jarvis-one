@@ -58,7 +58,8 @@ function Get-BridgeStatus {
             $headers['Authorization'] = "Bearer $($env:JARVIS_WHATSAPP_BRIDGE_TOKEN)"
         }
         $resp = Invoke-WebRequest -UseBasicParsing -TimeoutSec 4 -Headers $headers -Uri $statusUrl
-        return $resp.Content
+        $status = $resp.Content | ConvertFrom-Json
+        return "connected=$($status.connected) disabled=$($status.disabled) circuit_open=$($status.circuit_open) gateway_auth_failed=$($status.gateway_auth_failed)"
     } catch {
         return $null
     }

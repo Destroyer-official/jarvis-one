@@ -13,7 +13,7 @@ export function LogicChecklist({ logic }: { logic: AGIPaper['logicChecklist'] })
 
   return (
     <div className="mt-6 space-y-3">
-      <h4 className="text-sm font-mono text-primary uppercase tracking-widest mb-4">Paradigm Verification</h4>
+      <h4 className="text-sm font-mono text-primary uppercase tracking-widest mb-4">Catalog tags</h4>
       {items.map((item, idx) => {
         const passed = logic[item.key as keyof typeof logic];
         return (

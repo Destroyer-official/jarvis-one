@@ -17,5 +17,6 @@ sherpa-onnx
 #   pip install --no-deps openwakeword   (Dockerfile does this for voice)
 
 # Silero VAD / model support. CPU build is enough for VAD.
+silero-vad>=6.3,<7
 torch>=2.1
 torchaudio>=2.1

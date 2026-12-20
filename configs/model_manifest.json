@@ -149,6 +149,67 @@
         {"remote": "icon_detect/model.yaml", "local": "models/vision/omniparser/icon_detect/model.yaml"},
         {"remote": "icon_detect/train_args.yaml", "local": "models/vision/omniparser/icon_detect/train_args.yaml"}
       ]
+    },
+    {
+      "id": "sherpa_fixture",
+      "group": "audio",
+      "role": "Bundled Moonshine English test recording",
+      "source": "http",
+      "files": [
+        {
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/052b0798ad1bf046a140fdd4efcd9426530fa3f5/test_wavs/0.wav",
+          "local": "models/audio/sherpa/sherpa-onnx-moonshine-base-en-int8/test_wavs/0.wav",
+          "bytes": 212044,
+          "sha256": "6bc58a4efdf20daac252b6b1502632601a71efe0308f6757dc1eda34891a7e4f"
+        }
+      ]
+    },
+    {
+      "id": "vision_qwen3_local",
+      "group": "vision",
+      "role": "Optional in-process Qwen3-VL OCR",
+      "source": "http",
+      "files": [
+        {
+          "url": "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/52d6c8ffea26cc873ac5ad116f8631268d7eb503/Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+          "local": "models/vision/qwen3-vl-2b/Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+          "bytes": 1107409952,
+          "sha256": "089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2ae"
+        },
+        {
+          "url": "https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/52d6c8ffea26cc873ac5ad116f8631268d7eb503/mmproj-Qwen3VL-2B-Instruct-F16.gguf",
+          "local": "models/vision/qwen3-vl-2b/mmproj-Qwen3VL-2B-Instruct-F16.gguf",
+          "bytes": 819394848,
+          "sha256": "c3d5afbef5287953acd57b4043d2269456e5761a4eaccb3b71b062996970aea5"
+        }
+      ]
+    },
+    {
+      "id": "tts_qwen3_local",
+      "group": "audio",
+      "role": "Optional llama-server Qwen3 speech synthesis",
+      "source": "http",
+      "files": [
+        {
+          "url": "https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF/resolve/ca27d74bc954b73dadab5b71ca265d87fc861a7c/Qwen3-TTS-12Hz-1.7B-Base-Q4_K_M.gguf",
+          "local": "models/audio/qwen3-tts/Qwen3-TTS-12Hz-1.7B-Base-Q4_K_M.gguf",
+          "bytes": 1035965280,
+          "sha256": "8d18c94acb2addd042f97da63c98be144eafa76d0d9495177eab65130cf85129"
+        },
+        {
+          "url": "https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF/resolve/ca27d74bc954b73dadab5b71ca265d87fc861a7c/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf",
+          "local": "models/audio/qwen3-tts/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf",
+          "bytes": 446422912,
+          "sha256": "6fd65188839bcd6ecc91b277ad471e22a0edfada4699a0fe82f1165c18cfcce2"
+        }
+      ]
+    },
+    {
+      "id": "ollama_structured",
+      "group": "llm",
+      "role": "Optional Ollama structured-output smoke",
+      "source": "ollama",
+      "model": "qwen2.5:3b"
     }
   ],
   "optional_exports": [

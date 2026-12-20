@@ -41,6 +41,27 @@ from .events import EventBus
 from .model_router import ModelRouterError
 from .paths import CONFIG_DIR, DATA_DIR, REPO_ROOT
 from .system_ops import is_delete_command, snapshot_for_undo, undo_run_edits
+from .dynamic.contracts import (
+    CONTRACT_VERSION,
+    EntityRef,
+    GoalMode,
+    GoalSpec,
+    Outcome,
+    OutcomeState,
+    RunContext,
+    migrate_legacy_run_dict,
+)
+from .dynamic.evidence import format_outcome_response
+from .dynamic.policy import ActionPolicy, arguments_digest
+from .dynamic.planner import BudgetState
+from .dynamic.trace import MILESTONE_STAGES, TraceMismatchError, replay_stored_events
+from .dynamic.runtime import (
+    apply_workspace_correction,
+    goal_summary_for_trace,
+    is_correction_turn,
+    parse_goal_dicts,
+    resolve_goal_references,
+)
 
 logger = logging.getLogger("jarvis_one.platform.orchestrator")
 
@@ -86,6 +107,16 @@ ACTION_PLAN_SCHEMA: dict[str, Any] = {
     },
 }
 
+_RESULT_FOLLOWUP = re.compile(
+    r"^(?:what|now tell(?: me)?|(?:so )?what(?:'s| is)? (?:the )?(?:result|speed)|"
+    r"(?:show|repeat) (?:the )?(?:last )?result|how fast)[?!. ]*$", re.I
+)
+_DOWNLOAD_REQUEST = re.compile(
+    r"(?:(?:please|so|do|can you|check|run|test|measure|tell me|what is|what's|my|the|a|"
+    r"use (?:fast\.com|powershell|(?:command prompt|cmd) or powershell) to) )*"
+    r"(?:(?:internet|network|wifi|wi-fi|download) speed(?: test)?|speed ?test|bandwidth test)"
+    r"(?: (?:using|via|on|with) (?:fast\.com|powershell))?"
+)
 _ACTION_HINT_RE = re.compile(
     r"\b(check|show|list|get|find|search|open|launch|start|run|execute|kill|close|"
     r"create|make|build|copy|move|delete|trash|zip|archive|schedule|remind|monitor|watch|"
@@ -102,16 +133,66 @@ _ACTION_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PINNED_UNIVERSAL_TOOLS: tuple[str, ...] = (
+    "memory.recall",
+    "system.open",
+    "system.shell",
+    "exec_python",
+    "automation.ui_tree",
+    "automation.ui_action",
+    "research.deep_run",
+)
+
+_UNIVERSAL_EXEC_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "name": "exec_python",
+        "description": "Execute Python code in the persistent warm worker (<1 ms) for files, PDFs, JSON, APIs, and math (delete-only [y/N] AST guard).",
+        "category": "coding",
+        "safety": "caution",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "Python code to execute."},
+                "cwd": {"type": "string", "description": "Optional working directory."},
+            },
+            "required": ["code"],
+        },
+        "source": "builtin",
+    },
+)
+
 _PERSONAL_MEMORY_RE = re.compile(
-    r"(?:^\s*(?:remember\b|note\s+that\b|do\s+you\s+remember\b)|"
-    r"\b(?:what\s+(?:is|was)\s+my|what'?s\s+my|who\s+am\s+i|ask(?:ing)?\s+(?:about\s+)?my\s+name|my\s+name\s+is|tell\s+me\s+my\s+name)\b|"
-    r"^\s*my\s+(?:name|favorite|favourite|secret|birthday|age|city|job|hobby|pet|code|pin|food|drink|color|colour)\b)",
+    r"^\s*(?:remember\b|note\s+that\b|do\s+you\s+remember\b|"
+    r"my\s+(?:name|favorite|favourite|secret|birthday|age|city|job|hobby|pet|code|pin|food|drink|color|colour)\b|"
+    r"what\s+(?:is|was)\s+my\b|what'?s\s+my\b|who\s+am\s+i\b)",
     re.IGNORECASE,
 )
 
+_CLOSE_APP = re.compile(
+    r"(?:please |can you |could you |i want you to )*(?:close|quit) (?:the )?(?:running )?"
+    r"(?P<app>google chrome|microsoft edge|mozilla firefox|[\w-]+(?:\.exe)?)(?: browser| app| window)?", re.I
+)
+_CLOSE_FOLLOWUP = re.compile(
+    r"(?:i want you (?:to )?|please )?(?:stop|close|quit) it(?: do end task)?[.!?]*", re.I
+)
+_SOFTWARE_REQUEST = re.compile(
+    r"^(?:(?:please |can you )?(?P<remove>uninstall) |(?:is |check (?:if |whether )?))"
+    r"(?P<name>[\w][\w .+()-]{0,60}?)"
+    r"(?(remove)| (?:in )?installed(?: (?:on |in )?(?:my |the )?(?:sys|system|pc|computer|laptop))?)$",
+    re.I,
+)
+
+
+def _software_request(goal):
+    match = _SOFTWARE_REQUEST.fullmatch(" ".join(goal.split()).rstrip("?.!"))
+    if match and not re.search(r"\b(and|then|after|or)\b", match["name"], re.I):
+        return match
+    return None
+
+
 _CASUAL_SHORT_RE = re.compile(
     r"^\s*(?:"
-    r"(?:hi+|hey+|hello+|yo|sup|good\s+(?:morning|afternoon|evening|night))"
+    r"(?:say\s+)?(?:hi+|hey+|hel{1,2}o+|yo|sup|good\s+(?:morning|afternoon|evening|night))"
     r"(?:[\s,!.]+(?:jarvis|there|bro|man|mate|bot|buddy|how\s+are\s+you(?:\s+doing)?|what'?s\s+up))*|"
     r"how\s+are\s+you(?:\s+doing)?(?:\s+jarvis)?|"
     r"ok(?:ay)?|k|thanks?(?:\s+jarvis)?|thank\s+you(?:\s+jarvis)?|ty|"
@@ -346,6 +427,8 @@ class WorklistStep:
     result: Any = None
     error: Optional[str] = None
     duration_ms: float = 0.0
+    repair_attempted: bool = False
+    diagnosis_id: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -358,6 +441,8 @@ class WorklistStep:
             "result": self.result,
             "error": self.error,
             "duration_ms": round(self.duration_ms, 1),
+            "repair_attempted": self.repair_attempted,
+            "diagnosis_id": self.diagnosis_id,
         }
 
 
@@ -398,6 +483,15 @@ class WorklistRun:
         repr=False,
     )
     _approved_step_ids: set[int] = field(default_factory=set, repr=False)
+    # D02–D09 dynamic engine state (all per-run; checkpoints migrate old runs).
+    contract_version: int = CONTRACT_VERSION
+    run_context: dict[str, Any] = field(default_factory=dict)
+    goals: list[dict[str, Any]] = field(default_factory=list)
+    observations: list[dict[str, Any]] = field(default_factory=list)
+    outcomes: list[dict[str, Any]] = field(default_factory=list)
+    public_events: list[dict[str, Any]] = field(default_factory=list)
+    deliveries: list[dict[str, Any]] = field(default_factory=list)
+    intent_shadow: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         pending_step = None
@@ -425,8 +519,25 @@ class WorklistRun:
             "degraded_reason": self.degraded_reason,
             "errors": list(self.errors),
             "agents_used": list(self.blackboard.get("agents_used") or []),
+            "blackboard": {
+                "agents_used": list(self.blackboard.get("agents_used") or []),
+                "found_files": list(self.blackboard.get("found_files") or [])[:12],
+                "artifacts": list(self.blackboard.get("artifacts") or [])[:12],
+                "notes": list(self.blackboard.get("notes") or [])[-12:],
+                "failed_approaches": list(self.blackboard.get("failed_approaches") or [])[-10:],
+                "direct_reply": bool(self.blackboard.get("direct_reply")),
+                "xray": dict(self.blackboard.get("xray") or {}),
+            },
             "sent_at": self.sent_at,
             "replied_at": self.replied_at or self.sent_at,
+            "contract_version": self.contract_version,
+            "run_context": dict(self.run_context or {}),
+            "goals": list(self.goals[-16:]),
+            "observations": list(self.observations[-96:]),
+            "outcomes": list(self.outcomes[-16:]),
+            "public_events": list(self.public_events[-200:]),
+            "deliveries": list(self.deliveries[-16:]),
+            "intent_shadow": dict(self.intent_shadow or {}),
         }
 
 
@@ -545,8 +656,12 @@ class WorklistOrchestrator:
         self.delete_only_approval = bool(orch_cfg.get("delete_only_approval", False))
         self.full_pc_access = bool(sys_cfg.get("full_pc_access", False))
         self._runs: "OrderedDict[str, WorklistRun]" = OrderedDict()
-        self._cancelled_runs: set[str] = set()
+        self._active_runs: dict[str, asyncio.Task[WorklistRun]] = {}
         self._mcp_tools_cache: dict[str, dict[str, Any]] = {}
+        # Read-only evidence-based cross-check of legacy completion. Observation
+        # only: it never changes run.status, final_answer or stored checkpoints.
+        self._shadow_stats: dict[str, int] = {}
+        self._last_shadow_comparison: Any = None
         self._sqlite_path: Optional[Path] = (
             (self.checkpoint_dir / "worklists.sqlite")
             if (self.memory is not None or self.checkpoint_dir != (DATA_DIR / "worklists"))
@@ -567,6 +682,14 @@ class WorklistOrchestrator:
         from .sleep_compute import SleepTimeCompute
 
         isolated = self.checkpoint_dir != (DATA_DIR / "worklists")
+        from .dynamic import DynamicRuntime
+
+        self.dynamic = DynamicRuntime(
+            settings=self.settings,
+            checkpoint_dir=self.checkpoint_dir,
+            isolated=isolated,
+        )
+        self._public_traces: dict[str, Any] = {}
         self.semantic_router = build_default_router()
         self.ambient = AmbientContextBus(ttl_seconds=3.0)
         self.code_graph = CodeGraph(
@@ -771,6 +894,7 @@ class WorklistOrchestrator:
                 data = None
         if not isinstance(data, Mapping):
             return None
+        data = migrate_legacy_run_dict(data)
         steps = [
             WorklistStep(
                 id=int(s.get("id") or idx),
@@ -782,6 +906,8 @@ class WorklistOrchestrator:
                 result=s.get("result"),
                 error=s.get("error"),
                 duration_ms=float(s.get("duration_ms") or 0.0),
+                repair_attempted=bool(s.get("repair_attempted")),
+                diagnosis_id=int(s.get("diagnosis_id") or 0),
             )
             for idx, s in enumerate(data.get("steps") or [], start=1)
             if isinstance(s, Mapping)
@@ -818,6 +944,14 @@ class WorklistOrchestrator:
                 "failed_approaches": list(bb.get("failed_approaches") or []),
                 "milestone_digest": list(bb.get("milestone_digest") or []),
             },
+            contract_version=int(data.get("contract_version") or CONTRACT_VERSION),
+            run_context=dict(data.get("run_context") or {}),
+            goals=[dict(g) for g in (data.get("goals") or []) if isinstance(g, Mapping)],
+            observations=[dict(o) for o in (data.get("observations") or []) if isinstance(o, Mapping)],
+            outcomes=[dict(o) for o in (data.get("outcomes") or []) if isinstance(o, Mapping)],
+            public_events=[dict(e) for e in (data.get("public_events") or []) if isinstance(e, Mapping)],
+            deliveries=[dict(d) for d in (data.get("deliveries") or []) if isinstance(d, Mapping)],
+            intent_shadow=dict(data.get("intent_shadow") or {}) if isinstance(data.get("intent_shadow"), Mapping) else {},
         )
 
     def _save_run(self, run: WorklistRun) -> None:
@@ -1047,6 +1181,10 @@ class WorklistOrchestrator:
             if spec["name"] not in seen:
                 items.append(dict(spec))
                 seen.add(spec["name"])
+        for spec in _UNIVERSAL_EXEC_CATALOG:
+            if spec["name"] not in seen:
+                items.append(dict(spec))
+                seen.add(spec["name"])
         if self.memory is not None:
             for spec in _MEMORY_TOOL_CATALOG:
                 if spec["name"] not in seen:
@@ -1205,6 +1343,10 @@ class WorklistOrchestrator:
                 w in lowered for w in ("time", "day", "date", "clock", "today", "now")
             ):
                 score += 6.0
+            if item["name"] == "system.download_speed" and re.search(
+                r"\b(speed ?test|bandwidth|throughput|(?:network|internet|download|wifi) speed|fast\.com)\b", lowered
+            ):
+                score += 12.0
             if item["name"] == "system.shell" and any(
                 w in lowered for w in ("powershell", "shell", "python", "script", "compute", "write", "run ")
             ):
@@ -1240,10 +1382,27 @@ class WorklistOrchestrator:
                 w in lowered for w in ("upgrade", "improve", "self-upgrade", "fix plugin", "update plugin")
             ):
                 score += 6.0
+            # Keep Playwright MCP for real web-page/DOM/URL automation (not bare desktop-app launch requests)
+            if str(item["name"]).startswith("mcp:playwright:") and not re.search(
+                r"(https?://|www\.|\.[a-z]{2,4}\b|\b(website|webpage|web page|site|page|url|link|scrape|crawl|form|dom|playwright|login|navigate|tab)\b)",
+                lowered,
+            ):
+                score -= 6.0
             scored.append((score, -idx, item))
 
         scored.sort(reverse=True)
-        return [item for _, _, item in scored[:limit]]
+        # Always pin the 7 universal core tools (when permitted), plus up to 3 dynamically scored specialists (<= 10 total).
+        pinned_items: list[dict[str, Any]] = []
+        pinned_names: set[str] = set()
+        by_perm_name = {str(item["name"]): item for item in all_tools}
+        for pname in _PINNED_UNIVERSAL_TOOLS:
+            if pname in by_perm_name:
+                pinned_items.append(by_perm_name[pname])
+                pinned_names.add(pname)
+        cap = max(len(pinned_items) + 3, int(limit or _DEFAULT_TOOL_MENU_LIMIT))
+        cap = min(cap, 10)
+        dynamic_items = [item for _, _, item in scored if str(item["name"]) not in pinned_names]
+        return [*pinned_items, *dynamic_items[: max(0, cap - len(pinned_items))]]
 
     # ── events & memory helpers ─────────────────────────────────────────────
 
@@ -1254,6 +1413,400 @@ class WorklistOrchestrator:
             await self.events.publish(event_type, payload, source="orchestrator")
         except Exception:  # noqa: BLE001
             pass
+
+    # ── dynamic engine helpers (D02–D09) ─────────────────────────────────────
+
+    def _sync_dynamic_catalog(self) -> None:
+        """Refresh capability registry from the current catalog before a run."""
+        dynamic = getattr(self, "dynamic", None)
+        if dynamic is None:
+            return
+        try:
+            catalog = self.catalog()
+            specs: dict[str, Any] = {}
+            reg = self.registry
+            if reg is not None:
+                plugins = getattr(reg, "plugins", None) or {}
+                failures = getattr(reg, "failures", None) or {}
+                for pname, plugin in plugins.items():
+                    if pname in failures:
+                        continue
+                    try:
+                        tool_specs = list(plugin.tools())
+                    except Exception:  # noqa: BLE001
+                        continue
+                    for spec in tool_specs:
+                        name = str(getattr(spec, "name", "") or "")
+                        if name:
+                            specs[name] = spec
+            dynamic.sync(catalog, specs)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("dynamic capability sync failed: %s", exc)
+
+    def _run_context(self, run: WorklistRun) -> Optional[RunContext]:
+        data = run.run_context if isinstance(run.run_context, Mapping) else {}
+        if not data:
+            return None
+        try:
+            return RunContext.model_validate(dict(data))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _refresh_run_deadline(self, run: WorklistRun) -> None:
+        ctx = self._run_context(run)
+        if ctx is None:
+            return
+        try:
+            updated = ctx.model_copy(update={"created_at": time.time()})
+            run.run_context = updated.model_dump(mode="json")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _ensure_public_trace(self, run: WorklistRun):
+        recorder = self._public_traces.get(run.run_id)
+        if recorder is not None:
+            return recorder
+        from .dynamic.trace import TraceRecorder
+
+        ctx = self._run_context(run)
+        message_id = ctx.source_message_id if ctx is not None else None
+        recorder = TraceRecorder(
+            run_id=run.run_id,
+            session_id=run.session_id,
+            message_id=message_id,
+        )
+        if run.public_events:
+            recorder.restore(run.public_events)
+        self._public_traces[run.run_id] = recorder
+        return recorder
+
+    def _publish_public_event(
+        self,
+        run: WorklistRun,
+        stage: str,
+        detail: str,
+        *,
+        evidence_refs: Sequence[str] = (),
+        persist: Optional[bool] = None,
+        **data: Any,
+    ):
+        try:
+            recorder = self._ensure_public_trace(run)
+            event = recorder.publish(
+                stage,
+                detail,
+                evidence_refs=evidence_refs,
+                **data,
+            )
+            run.public_events = recorder.to_dicts()[-200:]
+            if persist is True or (persist is None and stage in MILESTONE_STAGES):
+                self._save_run(run)
+            return event
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("public trace publish failed: %s", exc)
+            return None
+
+    async def _emit_public_event(
+        self,
+        run: WorklistRun,
+        stage: str,
+        detail: str,
+        *,
+        evidence_refs: Sequence[str] = (),
+        persist: Optional[bool] = None,
+        **data: Any,
+    ) -> None:
+        event = self._publish_public_event(
+            run,
+            stage,
+            detail,
+            evidence_refs=evidence_refs,
+            persist=persist,
+            **data,
+        )
+        if event is not None:
+            await self._emit("agent.public_event", event.to_dict())
+
+    def public_trace(
+        self,
+        run_id: str,
+        *,
+        after_seq: int = 0,
+        session_id: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Return replayable public trace events for one run after a cursor."""
+        run = self.get_run(run_id)
+        if run is None:
+            return None
+        if session_id and str(session_id) != str(run.session_id):
+            raise TraceMismatchError("session_id does not match the run session")
+        recorder = self._ensure_public_trace(run)
+        snapshot = recorder.snapshot(after_seq=max(0, int(after_seq or 0)))
+        events = snapshot.get("events") or []
+        snapshot["next_cursor"] = events[-1]["sequence"] if events else max(0, int(after_seq or 0))
+        snapshot["run_status"] = run.status
+        snapshot["status"] = run.status
+        return snapshot
+
+    def _workspace_for_run(self, run: WorklistRun):
+        dynamic = getattr(self, "dynamic", None)
+        if dynamic is None or dynamic.settings.conversation_mode == "off":
+            return None
+        try:
+            return dynamic.workspace("owner", run.session_id)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _derive_goals_for_run(
+        self,
+        goal: str,
+        steps: Sequence[WorklistStep],
+    ) -> list[GoalSpec]:
+        """Server-attested strict goals for the core read/window/measurement families."""
+        text = str(goal or "")
+        software = _software_request(text)
+        if software:
+            name = str(software["name"]).strip()
+            remove = bool(software["remove"])
+            return [
+                GoalSpec(
+                    goal_id="g1",
+                    source_text=text[:2000],
+                    mode=GoalMode.ACT if remove else GoalMode.OBSERVE,
+                    subject_class="software_package",
+                    subject=EntityRef(
+                        kind="software_package",
+                        display_name=name,
+                        canonical_id=name,
+                        source="user",
+                    ),
+                    desired_relation="installation_state",
+                    desired_value="absent" if remove else "present",
+                    required_evidence=["installed_app_inventory"],
+                    freshness_seconds=300.0,
+                    origin="legacy",
+                )
+            ]
+        close_step = next((s for s in steps if s.tool == "system.close_app"), None)
+        app = ""
+        if close_step is not None:
+            app = str((close_step.arguments or {}).get("app") or "").strip()
+        if not app:
+            match = _CLOSE_APP.fullmatch(" ".join(text.split()).rstrip("?.!"))
+            if match:
+                app = str(match["app"] or "").strip()
+        if app and app.casefold() not in {"it", "this", "that", "all", "the", "my", "browser", "window", "app"}:
+            return [
+                GoalSpec(
+                    goal_id="g1",
+                    source_text=text[:2000],
+                    mode=GoalMode.ACT,
+                    subject_class="application_window",
+                    subject=EntityRef(
+                        kind="application_window",
+                        display_name=app,
+                        canonical_id=app,
+                        source="user",
+                    ),
+                    desired_relation="window_state",
+                    desired_value="closed",
+                    required_evidence=["window_absent"],
+                    freshness_seconds=300.0,
+                    origin="legacy",
+                )
+            ]
+        if any(s.tool == "system.download_speed" for s in steps):
+            return [
+                GoalSpec(
+                    goal_id="g1",
+                    source_text=text[:2000],
+                    mode=GoalMode.OBSERVE,
+                    subject_class="network_measurement",
+                    subject=EntityRef(
+                        kind="network_measurement",
+                        display_name="download speed",
+                        canonical_id="download_speed",
+                        source="user",
+                    ),
+                    desired_relation="download_speed",
+                    desired_value="measured",
+                    required_evidence=["download_measurement"],
+                    freshness_seconds=300.0,
+                    origin="legacy",
+                )
+            ]
+        return []
+
+    def _apply_planner_assist(
+        self,
+        goal: str,
+        steps: list[WorklistStep],
+        goals: Sequence[GoalSpec],
+        *,
+        forbidden_tools: Sequence[str] = (),
+        forbidden_prefixes: Sequence[str] = (),
+        forbid_dangerous: bool = False,
+    ) -> list[WorklistStep]:
+        """Append safe read-only observers for required evidence the plan lacks (D08)."""
+        dynamic = getattr(self, "dynamic", None)
+        if dynamic is None or dynamic.settings.planner_mode != "assist" or not goals:
+            return steps
+        try:
+            eligible = [
+                str(item.get("name"))
+                for item in self.catalog()
+                if item.get("name")
+                and self._is_tool_permitted(
+                    item,
+                    forbidden_tools=forbidden_tools,
+                    forbidden_prefixes=forbidden_prefixes,
+                    forbid_dangerous=forbid_dangerous,
+                )
+            ]
+            remaining = max(0, min(2, 8 - len(steps)))
+            if remaining <= 0:
+                return steps
+            added, _gaps = dynamic.planner.append_missing_evidence_steps(
+                goals,
+                planned_tools=[s.tool for s in steps],
+                eligible=eligible,
+                forbidden=list(forbidden_tools),
+                forbid_dangerous=forbid_dangerous,
+                max_new=remaining,
+                next_step_id=len(steps) + 1,
+            )
+            next_id = max((s.id for s in steps), default=0) + 1
+            for plan_step in added:
+                rec = dynamic.registry.get(plan_step.capability_id)
+                if rec is None:
+                    continue
+                if getattr(rec.spec.effect_class, "value", "") != "observe":
+                    continue
+                if rec.safety != "safe":
+                    continue
+                if any(s.tool == rec.capability_id for s in steps):
+                    continue
+                args = dict(plan_step.argument_bindings or {})
+                if rec.capability_id == "system.apps_installed" and not str(args.get("query") or "").strip():
+                    args["query"] = str(goal or "").strip()[:200]
+                steps.append(
+                    WorklistStep(
+                        id=next_id,
+                        title=f"Verify required evidence with {rec.capability_id}",
+                        tool=rec.capability_id,
+                        arguments=args,
+                        safety=rec.safety,
+                    )
+                )
+                next_id += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("dynamic planner assist failed: %s", exc)
+        return steps
+
+    def _record_workspace_outcomes(
+        self,
+        run: WorklistRun,
+        goals: Sequence[GoalSpec],
+        evaluation: Any,
+    ) -> None:
+        dynamic = getattr(self, "dynamic", None)
+        if dynamic is None or dynamic.settings.conversation_mode == "off" or evaluation is None:
+            return
+        try:
+            workspace = dynamic.workspace("owner", run.session_id)
+            for goal in goals:
+                outcome = evaluation.outcome_for(goal.goal_id) if hasattr(evaluation, "outcome_for") else None
+                if outcome is None:
+                    continue
+                workspace.record_outcome(
+                    goal,
+                    outcome,
+                    goal_text=run.goal,
+                    run_id=run.run_id,
+                )
+            dynamic.save_workspace(workspace)
+            setattr(run, "_workspace_outcomes_recorded", True)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("workspace outcome persistence failed: %s", exc)
+
+    def _finalize_dynamic_run(
+        self,
+        run: WorklistRun,
+        *,
+        preserve_answer: bool = False,
+        waiting: bool = False,
+        cancelled: bool = False,
+    ) -> Any:
+        dynamic = getattr(self, "dynamic", None)
+        if dynamic is None or dynamic.settings.evidence_mode == "off":
+            return None
+        try:
+            goals = parse_goal_dicts(run.goals)
+            if not goals:
+                return None
+            ctx = self._run_context(run)
+            evaluation = dynamic.evaluate(
+                goals,
+                run.observations,
+                step_records=run.steps,
+                ctx=ctx,
+                eligible=None,
+                forbidden=list(run.forbidden_tools) + list(run.forbidden_prefixes),
+                forbid_dangerous=bool(run.forbid_dangerous),
+                cancelled=bool(cancelled),
+                waiting=bool(waiting),
+                intent=run.intent,
+            )
+            run.outcomes = [o.model_dump(mode="json") for o in evaluation.outcomes]
+            if dynamic.settings.evidence_mode == "enforce" and evaluation.strict_goal_count > 0:
+                ok_states = {OutcomeState.VERIFIED, OutcomeState.ALREADY_SATISFIED}
+                if evaluation.overall not in ok_states and run.status == "completed":
+                    run.status = "failed"
+                    if preserve_answer:
+                        if run.final_answer and run.final_answer not in run.errors:
+                            run.errors.append(run.final_answer)
+                    else:
+                        text = str(evaluation.response_text or format_outcome_response(evaluation)).strip()
+                        if text:
+                            run.final_answer = text
+                        if run.final_answer and run.final_answer not in run.errors:
+                            run.errors.append(run.final_answer)
+            self._record_workspace_outcomes(run, goals, evaluation)
+            return evaluation
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("dynamic evidence evaluation failed: %s", exc)
+            return None
+
+    def _update_workspace_from_run(self, run: WorklistRun, *, record_assistant: bool = True) -> None:
+        dynamic = getattr(self, "dynamic", None)
+        if dynamic is None or dynamic.settings.conversation_mode == "off":
+            return
+        try:
+            workspace = dynamic.workspace("owner", run.session_id)
+            if not getattr(run, "_workspace_outcomes_recorded", False) and run.outcomes:
+                for goal in parse_goal_dicts(run.goals):
+                    outcome_row = next(
+                        (o for o in run.outcomes if str(o.get("goal_id")) == goal.goal_id),
+                        None,
+                    )
+                    if outcome_row is None:
+                        continue
+                    try:
+                        workspace.record_outcome(
+                            goal,
+                            Outcome.model_validate(dict(outcome_row)),
+                            goal_text=run.goal,
+                            run_id=run.run_id,
+                        )
+                    except Exception:  # noqa: BLE001
+                        continue
+                setattr(run, "_workspace_outcomes_recorded", True)
+            if record_assistant and run.final_answer and not getattr(run, "_workspace_assistant_recorded", False):
+                workspace.record_assistant_turn(run.final_answer)
+                setattr(run, "_workspace_assistant_recorded", True)
+            dynamic.save_workspace(workspace)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("workspace update failed: %s", exc)
 
     def _recent_history_messages(
         self, session_id: str, limit: int = 6, explicit_history: Optional[Sequence[Mapping[str, Any]]] = None
@@ -1283,11 +1836,88 @@ class WorklistOrchestrator:
                 or low_a == "[pending user confirmation]"
             ):
                 continue
+            # Strip noisy raw tool step dumps & JSON blocks from older turns so 4B stays sharp.
+            if "\nSteps:\n" in a:
+                a = a.split("\nSteps:\n", 1)[0].strip()
+            if a.startswith("JARVIS ONE:") and len(a) > 260:
+                a = a[:260].rsplit(" ", 1)[0].strip() + "…"
             if u:
-                messages.append({"role": "user", "content": u[:800]})
+                messages.append({"role": "user", "content": u[:600]})
             if a:
-                messages.append({"role": "assistant", "content": a[:800]})
-        return messages
+                messages.append({"role": "assistant", "content": a[:600]})
+        return messages[-6:]
+
+    def _is_external_whatsapp_session(self, session_id: str) -> bool:
+        """True only for external non-owner WhatsApp sessions (preserves owner full-PC context)."""
+        sid = str(session_id or "")
+        if not sid.startswith("whatsapp:"):
+            return False
+        wa_cfg = (self.settings or {}).get("whatsapp") or {}
+        return not bool(wa_cfg.get("owner_full_control", False))
+
+    def _core_context_block(self, session_id: str) -> str:
+        """Semi-static <=250-token Core Profile (normalized keys + <working_brief>)."""
+        if self._is_external_whatsapp_session(session_id):
+            return ""
+        lines: list[str] = []
+        if self.memory is not None:
+            sem = getattr(self.memory, "semantic", None)
+            if sem is not None and hasattr(sem, "get_facts"):
+                try:
+                    facts = list(sem.get_facts() or [])
+                    core = [
+                        f for f in facts
+                        if str(f.get("category") or "").lower() in {"personal", "user", "identity", "preference"}
+                    ]
+                    if core:
+                        lines.append("Core User Facts:")
+                        for f in core[:10]:
+                            k_label = str(f.get("key") or "").replace("_", " ").strip().title()
+                            v_txt = str(f.get("value") or "").strip()[:120]
+                            if k_label and v_txt:
+                                lines.append(f"- {k_label}: {v_txt}")
+                except Exception:  # noqa: BLE001
+                    pass
+        sc = getattr(self, "sleep_compute", None)
+        if sc is not None:
+            try:
+                latest = sc.get_latest()
+                if latest.get("available") and latest.get("brief"):
+                    lines.append(str(latest["brief"])[:450])
+            except Exception:  # noqa: BLE001
+                pass
+        return "\n".join(lines)[:950]
+
+    def _last_run_summary_block(self, session_id: str, *, exclude_run_id: str = "") -> str:
+        """Dynamic tail block: last 1 run outcome + active foreground window (keeps prefix cached)."""
+        parts: list[str] = []
+        try:
+            prior = [
+                r for r in self.list_runs(limit=10)
+                if r.get("run_id") != exclude_run_id and r.get("session_id") == session_id
+            ]
+            if prior:
+                last = prior[0]
+                steps_l = list(last.get("steps") or [])
+                tools = ", ".join(dict.fromkeys(str(s.get("tool") or "") for s in steps_l if s.get("tool")))[:120]
+                errs = list(last.get("errors") or [])
+                err_txt = f" | Error: {str(errs[0])[:160]}" if errs else ""
+                parts.append(
+                    f"Last Run Summary: goal=\"{str(last.get('goal') or '')[:100]}\" | "
+                    f"status={last.get('status')} | tools=[{tools or 'none'}]{err_txt}"
+                )
+        except Exception:  # noqa: BLE001
+            pass
+        amb = getattr(self, "ambient", None)
+        if amb is not None and not self._is_external_whatsapp_session(session_id):
+            try:
+                snap = amb.snapshot(force=False)
+                win = str((snap.get("window") or {}).get("title") or "").strip()[:80]
+                if win:
+                    parts.append(f"Active Window: {win}")
+            except Exception:  # noqa: BLE001
+                pass
+        return "\n".join(parts)
 
     @staticmethod
     def _sanitize_memory_snippet(text: str) -> str:
@@ -1318,12 +1948,23 @@ class WorklistOrchestrator:
             except Exception:  # noqa: BLE001
                 items = []
 
+        suppressed: set[str] = set()
+        bio_ref = getattr(self, "biomimetic", None)
+        if bio_ref is not None and hasattr(bio_ref, "suppressed_contents"):
+            try:
+                suppressed = set(bio_ref.suppressed_contents() or set())
+            except Exception:  # noqa: BLE001
+                suppressed = set()
+
         for item in items[:4]:
             raw_text = getattr(item, "content", None) or getattr(item, "summary", None) or ""
             snippet = self._sanitize_memory_snippet(str(raw_text))
-            if snippet and snippet not in seen:
-                seen.add(snippet)
-                lines.append(f"- {snippet}")
+            if not snippet or snippet in seen:
+                continue
+            if suppressed and snippet.strip().lower() in suppressed:
+                continue
+            seen.add(snippet)
+            lines.append(f"- {snippet}")
 
         q_words = _tokenize(goal)
         sem = getattr(self.memory, "semantic", None) if self.memory is not None else None
@@ -1428,13 +2069,16 @@ class WorklistOrchestrator:
     def _remember_run(self, run: WorklistRun) -> None:
         if self.memory is None:
             return
-        # Skip heavy CPU embedding writes for trivial 0 ms deterministic queries (e.g. time, mute).
-        if (
+        # Keep transient readings in session history without embedding stale values.
+        skip_vectors = (
             run.backend_used == "deterministic"
             and len(run.steps) == 1
-            and run.steps[0].tool in {"system.time", "system.volume_set", "system.power", "system.disks", "system.info", "system.processes", "automation.screenshot"}
-        ):
-            return
+            and run.steps[0].tool in {
+                "system.time", "system.volume_set", "system.power", "system.disks",
+                "system.info", "system.processes", "automation.screenshot", "system.download_speed",
+                "system.apps_installed",
+            }
+        ) or (not run.steps and (bool(_CASUAL_SHORT_RE.match(run.goal)) or self._previous_result(run) is not None))
         try:
             self.memory.remember(
                 session_id=run.session_id,
@@ -1442,6 +2086,7 @@ class WorklistOrchestrator:
                 assistant_response=run.final_answer or run.goal_summary,
                 metadata={
                     "source": "orchestrator",
+                    "skip_vector_index": skip_vectors,
                     "run_id": run.run_id,
                     "intent": run.intent,
                     "status": run.status,
@@ -1462,32 +2107,41 @@ class WorklistOrchestrator:
         memory_context: str,
         max_steps: int,
     ) -> tuple[str, str]:
-        tool_lines = [
+        pinned_lines = [
             f"- {t['name']} [{t['safety']}]: {str(t['description']).split('.', 1)[0][:68]} args={_compact_schema(t.get('parameters'))}"
             for t in menu
+            if t.get("name") in _PINNED_UNIVERSAL_TOOLS
         ]
-        home_dir = Path.home()
-        desk_dir = home_dir / "Desktop"
+        extra_lines = [
+            f"- {t['name']} [{t['safety']}]: {str(t['description']).split('.', 1)[0][:68]} args={_compact_schema(t.get('parameters'))}"
+            for t in menu
+            if t.get("name") not in _PINNED_UNIVERSAL_TOOLS
+        ]
+        # Static Token-0 system prefix (BYTE-IDENTICAL across turns for llama-server -cram cache reuse)
         system = (
-            "JARVIS ONE task planner (Windows OS; never emit Unix-only shell commands like cat/grep/rm). Output ONLY valid JSON: "
-            '{"intent":"action"|"chat","goal_summary":"...","steps":[{"title":"...","tool":"...","arguments":{}}]}.\n'
-            f"Paths: Home={home_dir}, Desktop={desk_dir}, Downloads={home_dir / 'Downloads'}, Documents={home_dir / 'Documents'}, Repo={REPO_ROOT}.\n"
+            "You are JARVIS ONE, an autonomous local Windows PC task planner & assistant. "
+            "Output ONLY valid JSON: "
+            '{"intent":"action"|"chat","goal_summary":"...","reply":"...","steps":[{"title":"...","tool":"...","arguments":{}}]}.\n'
             "Rules:\n"
-            "1. intent='action' for live PC/OS/disks/apps/processes/files/Desktop/WhatsApp/screenshots/web/scheduling/plugins/teams. Never guess live data.\n"
-            "2. Web search->research.deep_run; URL fetch->research.fetch_url; any PC drive/folder/Desktop/files (C:\\, D:\\, E:\\, etc.)->system.files/system.files_search/system.file_read; WhatsApp->whatsapp.send(to,path/text); "
-            "memory->memory.remember/memory.recall/memory.graph_query; screen->automation.screenshot+vision.describe/omniparser.ground; missing tools->forge.create(mode='llm')->forge.enable; self-upgrade->forge.upgrade; "
-            "write/save text/JSON/code files directly->system.file_write(path,content) (auto-creates parent dirs; NEVER call system.mkdir on a file path); run a Python script file->system.shell(argv=['python','D:/path/to/script.py']) (NEVER use read_text() to run a script); teams->agent.think/verify/collaborate.\n"
-            "3. intent='chat' for greetings, personal facts ('remember...', 'my ...'), or recall ('what is my...').\n"
-            f"4. Handle casual typos naturally. Max {max_steps} steps; use ONLY exact Available Tools names and arg keys.\n"
-            'Ex: "send a.txt from desktop via whatsapp 9064140129" -> '
-            '{"intent":"action","goal_summary":"Find Desktop/a.txt and send via WhatsApp",'
-            '"steps":[{"title":"Find a.txt","tool":"system.files","arguments":{"folder":"desktop","query":"a.txt"}},'
-            '{"title":"Send via WhatsApp","tool":"whatsapp.send","arguments":{"to":"9064140129","path":"Desktop/a.txt"}}]}'
+            "1. Direct-Answer Rule: If the user's question is already answered by Core User Facts, Working Brief, or Last Run Summary (e.g. name, preferences, or what just happened/broke), set intent='chat', steps=[], and write your exact concise answer in 'reply' with ZERO tool calls.\n"
+            "2. Use intent='action' (leave reply='') for live PC/OS/app/file/desktop/web/WhatsApp/research/coding tasks. Never invent live data.\n"
+            "3. Desktop apps -> system.open(target='app name'), NOT a website URL unless the user asked for a URL (dynamically resolves Win32, Start Menu, UWP/Store & PATH apps — NEVER use Playwright to open a desktop browser app).\n"
+            "4. Shell/PowerShell 7 commands -> system.shell(command); Python scripts/PDFs/JSON/math -> exec_python(code); GUI inspection -> automation.ui_tree then automation.ui_action; web search -> research.deep_run; long-term memory -> memory.recall.\n"
+            "5. Never emit Unix-only commands (cat/grep/rm). Use ONLY exact tool names and argument keys from Available Tools.\n"
+            "6. Plan through the requested observable result. Opening a page or starting an app alone "
+            "does not verify its contents. For download throughput use system.download_speed when "
+            "available. Ping measures latency only. If evidence is missing, inspect or report the limitation."
         )
+        if pinned_lines:
+            system += "\n\nCore Tools:\n" + "\n".join(pinned_lines)
+        # Strict KV-cache order: Extra Tools -> Semi-static Core Context -> Dynamic tail + User Request
         parts = []
+        if extra_lines:
+            parts.append(f"Max steps: {max_steps}\nTools:\n" + "\n".join(extra_lines))
+        else:
+            parts.append(f"Max steps: {max_steps}\nTools:\n(use Core Tools above)")
         if memory_context:
-            parts.append(f"Memory:\n{memory_context[:400]}")
-        parts.append("Tools:\n" + ("\n".join(tool_lines) or "(none)"))
+            parts.append(memory_context[:1400])
         parts.append(f"User Request:\n{goal}")
         return system, "\n\n".join(parts)
 
@@ -1515,6 +2169,13 @@ class WorklistOrchestrator:
                     safety=str(meta.get("safety") or "safe"),
                 )
             ]
+
+        close = _CLOSE_APP.fullmatch(text)
+        if close and close["app"] not in {"it", "this", "that", "all", "the", "my", "browser", "window", "app"}:
+            return _make("system.close_app", f"Close the {close['app']} window", {"app": close["app"]})
+        if _DOWNLOAD_REQUEST.fullmatch(text):
+            method = "fast.com" if "fast.com" in text else "powershell" if "powershell" in text else "auto"
+            return _make("system.download_speed", "Measure download speed", {"method": method})
 
         # Compound goals go to the full planner
         if re.search(r"\b(and|then|after|edit|delete|remove|trash|send|whatsapp|research)\b", text):
@@ -1562,58 +2223,6 @@ class WorklistOrchestrator:
             folder_key = mkdir_m.group(2).lower()
             real_target = Path.home() / folder_key.capitalize() / fname
             return _make("system.mkdir", f"Create folder {fname} on {folder_key.capitalize()}", {"path": str(real_target)})
-
-        # Open / launch installed Windows desktop app directly (never send desktop apps to Playwright)
-        app_match = re.fullmatch(
-            r"(?:please\s+)?(?:open|launch|start|run)\s+(?:the\s+|my\s+)?(brave(?:\s+browser)?|google\s+chrome|chrome|microsoft\s+edge|edge|notepad|calculator|calc|file\s+explorer|explorer|vs\s*code|vscode|paint|mspaint|cmd|command\s+prompt|powershell|windows\s+terminal|terminal|task\s+manager|settings)",
-            text,
-        )
-        if app_match and sys.platform == "win32":
-            app_key = re.sub(r"\s+", " ", app_match.group(1).strip().lower())
-            exe_candidates: dict[str, list[str]] = {
-                "brave": [
-                    r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-                    r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
-                    str(Path.home() / r"AppData\Local\BraveSoftware\Brave-Browser\Application\brave.exe"),
-                ],
-                "brave browser": [
-                    r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-                    r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
-                    str(Path.home() / r"AppData\Local\BraveSoftware\Brave-Browser\Application\brave.exe"),
-                ],
-                "chrome": [
-                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-                ],
-                "google chrome": [
-                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-                ],
-                "edge": [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"],
-                "microsoft edge": [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"],
-                "notepad": ["notepad.exe"],
-                "calc": ["calc.exe"],
-                "calculator": ["calc.exe"],
-                "explorer": ["explorer.exe"],
-                "file explorer": ["explorer.exe"],
-                "paint": ["mspaint.exe"],
-                "mspaint": ["mspaint.exe"],
-                "cmd": ["cmd.exe"],
-                "command prompt": ["cmd.exe"],
-                "powershell": ["powershell.exe"],
-                "terminal": ["wt.exe", "powershell.exe"],
-                "windows terminal": ["wt.exe", "powershell.exe"],
-                "task manager": ["taskmgr.exe"],
-                "settings": ["ms-settings:"],
-                "vscode": [str(Path.home() / r"AppData\Local\Programs\Microsoft VS Code\Code.exe")],
-                "vs code": [str(Path.home() / r"AppData\Local\Programs\Microsoft VS Code\Code.exe")],
-            }
-            cands = exe_candidates.get(app_key, [])
-            resolved_target = next((c for c in cands if c.endswith(":") or Path(c).exists()), cands[0] if cands else app_key)
-            if "system.open" in by_name and (resolved_target.endswith(":") or Path(resolved_target).exists()):
-                return _make("system.open", f"Open {app_key}", {"target": resolved_target})
-            if "system.shell" in by_name:
-                return _make("system.shell", f"Launch {app_key}", {"command": f"Start-Process '{resolved_target}'"})
 
         # Screenshot
         if re.fullmatch(r"(?:please\s+)?(?:take\s+a\s+|capture\s+)?screenshot(?:\s+of\s+(?:my|the)\s+screen)?", text):
@@ -1682,12 +2291,14 @@ class WorklistOrchestrator:
             k in low
             for k in ("research", "collaborate", "team", "analyze", "compare", "forge", "upgrade", "multi-step", "workflow")
         ):
-            return "reasoning"
+            # Prefer "research" (gguf-brain, kept hot at ttl=0) instead of "reasoning" (which evicts brain for gguf-thinker)
+            return "research"
         return "tool_calling"
 
     async def _plan(
         self,
         *,
+        progress=None,
         goal: str,
         session_id: str,
         backend: Optional[str],
@@ -1696,19 +2307,43 @@ class WorklistOrchestrator:
         forbidden_tools: Sequence[str] = (),
         forbidden_prefixes: Sequence[str] = (),
         forbid_dangerous: bool = False,
+        state: Optional[dict[str, Any]] = None,
     ) -> tuple[str, str, list[WorklistStep], Optional[str], Optional[str], Optional[str]]:
+        plan_state = state if state is not None else {}
+
+        def set_plan(**fields: Any) -> None:
+            plan_state.update(fields)
+            for key, value in fields.items():
+                setattr(self, f"_last_plan_{key}", value)
+
+        software = _software_request(goal)
+        if software:
+            tool = "system.apps_installed"
+            if tool in forbidden_tools or any(tool.startswith(prefix) for prefix in forbidden_prefixes) or not any(
+                item["name"] == tool for item in self.catalog()
+            ):
+                set_plan(thinking="", source="software-inventory", reply="")
+                return "chat", "Installed application inventory unavailable. No change made.", [], "deterministic", None, None
+            name = software["name"]
+            title = f"Verify registration of {name} (read-only)"
+            set_plan(thinking="", source="software-inventory", reply="")
+            return "action", title, [WorklistStep(id=1, title=title, tool=tool, arguments={"query": name})], "deterministic", "inventory", None
         if self.models is None:
-            self._last_plan_thinking = ""
-            self._last_plan_source = "unavailable"
+            set_plan(thinking="", source="unavailable", reply="")
             return "chat", goal, [], None, None, "model router unavailable"
 
+        if history and _RESULT_FOLLOWUP.fullmatch(goal.strip()):
+            set_plan(source="conversation", reply="")
+            return "chat", goal, [], None, None, None
+
         if (
-            (_PERSONAL_MEMORY_RE.search(goal) or _CASUAL_SHORT_RE.match(goal) or _PURE_CHAT_START_RE.match(goal))
-            and not _ACTION_HINT_RE.search(goal)
+            (_CASUAL_SHORT_RE.match(goal) or (
+                (_PERSONAL_MEMORY_RE.search(goal) or _PURE_CHAT_START_RE.match(goal))
+                and not _ACTION_HINT_RE.search(goal)
+            ))
             and not _URL_OR_FILE_EXT_RE.search(goal)
         ):
-            self._last_plan_thinking = "Direct chat intent matched (fast conversational route)."
-            self._last_plan_source = "chat-shortcut"
+            set_plan(thinking="Direct chat intent matched (fast conversational route).", source="chat-shortcut", reply="")
             return "chat", goal, [], None, None, None
 
         if self._enabled_mcp_servers() and not self._mcp_tools_cache:
@@ -1716,7 +2351,18 @@ class WorklistOrchestrator:
 
         by_name = {item["name"]: item for item in self.catalog()}
         if backend is None:
-            fast = self._try_fast_plan(goal, by_name)
+            candidate = goal
+            if _CLOSE_FOLLOWUP.fullmatch(" ".join(goal.split())):
+                prior = next((r for r in reversed(self._runs.values()) if r.session_id == session_id), None)
+                last_user = next((m["content"] for m in reversed(history or []) if m.get("role") == "user"), None)
+                if (prior and prior.goal == last_user and time.time() - prior.created_at < 300
+                        and self._inspection_only_close(prior)
+                        and _CLOSE_APP.fullmatch(" ".join(prior.goal.split()).rstrip("?.!"))):
+                    candidate = prior.goal
+                else:
+                    set_plan(thinking="", source="clarification", reply="")
+                    return "chat", "Which application should I close?", [], "deterministic", None, None
+            fast = self._try_fast_plan(candidate, by_name)
             if fast is not None:
                 summary, fast_steps = fast
                 allowed = [
@@ -1726,9 +2372,21 @@ class WorklistOrchestrator:
                     and not (forbid_dangerous and st.safety == "dangerous")
                 ]
                 if allowed:
-                    self._last_plan_thinking = f"0 ms deterministic fast-path matched: {summary}"
-                    self._last_plan_source = "fast-path"
+                    set_plan(
+                        thinking=f"0 ms deterministic fast-path matched: {summary}",
+                        source="fast-path",
+                        task_hint="deterministic",
+                        menu=[
+                            {"name": st.tool, "pinned": st.tool in _PINNED_UNIVERSAL_TOOLS, "safety": st.safety}
+                            for st in allowed
+                        ],
+                        core_context_len=0,
+                        reply="",
+                    )
                     return "action", summary, allowed, "deterministic", "fast-path", None
+                if fast_steps[0].tool == "system.close_app":
+                    set_plan(thinking="", source="policy", reply="")
+                    return "chat", "Closing applications is disabled in this channel.", [], "deterministic", None, None
 
         menu = self.select_tool_menu(
             goal,
@@ -1736,10 +2394,16 @@ class WorklistOrchestrator:
             forbidden_prefixes=forbidden_prefixes,
             forbid_dangerous=forbid_dangerous,
         )
+        if progress:
+            await progress("context", f"Retrieving context for {len(menu)} eligible tools")
+        core_ctx = self._core_context_block(session_id)
         history_msgs = self._recent_history_messages(session_id, limit=4, explicit_history=history)
-        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:250]}" for m in history_msgs[-6:])
-        recalled_text = self._recall_context(session_id, goal)
-        memory_context = "\n".join(part for part in (history_text, recalled_text) if part)
+        history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:220]}" for m in history_msgs[-4:])
+        recalled_text = await asyncio.to_thread(self._recall_context, session_id, goal)
+        tail_ctx = self._last_run_summary_block(session_id)
+        memory_context = "\n\n".join(
+            part for part in (core_ctx, ("History:\n" + history_text if history_text else ""), recalled_text, tail_ctx) if part
+        )
 
         system, prompt = self._build_planner_prompt(goal, menu, memory_context, max_steps)
         allowed_names = [str(item.get("name") or "") for item in menu if item.get("name")]
@@ -1766,6 +2430,7 @@ class WorklistOrchestrator:
                     else {"type": "string", "enum": ["action", "chat"]}
                 ),
                 "goal_summary": {"type": "string"},
+                "reply": {"type": "string"},
                 "steps": {
                     "type": "array",
                     "minItems": 1 if (_ACTION_HINT_RE.search(goal) and allowed_names) else 0,
@@ -1775,6 +2440,24 @@ class WorklistOrchestrator:
             },
         }
         plan_hint = self._choose_plan_task_hint(goal)
+        set_plan(
+            task_hint=plan_hint,
+            menu=[
+                {
+                    "name": str(item.get("name") or ""),
+                    "pinned": str(item.get("name") or "") in _PINNED_UNIVERSAL_TOOLS,
+                    "safety": str(item.get("safety") or "safe"),
+                }
+                for item in menu
+                if item.get("name")
+            ],
+            core_context_len=len(core_ctx),
+            history_count=len(history_msgs),
+            recalled_len=len(recalled_text),
+        )
+        if progress:
+            await progress("planner", f"Waiting for a structured plan · {plan_hint} · 60 s deadline",
+                           candidates=allowed_names, requested_backend=backend)
         try:
             res = await asyncio.wait_for(
                 self.models.generate(
@@ -1790,14 +2473,15 @@ class WorklistOrchestrator:
                 timeout=60.0,
             )
         except asyncio.TimeoutError:
+            set_plan(thinking="", source="timeout", reply="")
             return "chat", goal, [], None, None, f"planner timed out after 60s ({plan_hint})"
         except ModelRouterError as exc:
+            set_plan(thinking="", source="unavailable", reply="")
             return "chat", goal, [], None, None, str(exc)
 
         backend_used = res.get("backend")
         model_used = res.get("model")
-        self._last_plan_thinking = self._extract_thinking(res)
-        self._last_plan_source = str(backend_used or "router")
+        set_plan(thinking=self._extract_thinking(res), source=str(backend_used or "router"))
         parsed = res.get("parsed")
         if parsed is None:
             try:
@@ -1805,10 +2489,14 @@ class WorklistOrchestrator:
             except Exception:  # noqa: BLE001
                 parsed = {"intent": "chat", "goal_summary": goal, "steps": []}
 
+        if not isinstance(parsed, Mapping):
+            set_plan(thinking="", source="planner-invalid", reply="")
+            return "chat", goal, [], backend_used, model_used, "Planner returned a non-object response"
         intent = str(parsed.get("intent") or "chat").lower()
         if intent not in {"chat", "action"}:
             intent = "chat"
         goal_summary = str(parsed.get("goal_summary") or goal).strip() or goal
+        set_plan(reply=str(parsed.get("reply") or "").strip() if intent == "chat" else "")
         raw_steps = parsed.get("steps") if isinstance(parsed.get("steps"), list) else []
 
         steps: list[WorklistStep] = []
@@ -2102,6 +2790,15 @@ class WorklistOrchestrator:
         run: Optional[WorklistRun] = None,
         backend: Optional[str] = None,
     ) -> Any:
+        if tool_name == "exec_python":
+            from .warm_workers import get_warm_python_worker
+
+            code = str(args.get("code") or args.get("script") or "")
+            return get_warm_python_worker().execute(
+                code,
+                cwd=args.get("cwd"),
+                approved_delete=bool(approved),
+            )
         if tool_name.startswith("agent."):
             return await self._invoke_agent_tool(tool_name, args, run=run, backend=backend)
         if tool_name.startswith("memory."):
@@ -2136,6 +2833,8 @@ class WorklistOrchestrator:
         if self.registry is None:
             raise RuntimeError("plugin registry unavailable")
         call_args = dict(args)
+        # Approval is supplied by the channel, never by generated arguments.
+        call_args.pop("approved", None)
         if approved:
             call_args["approved"] = True
             if tool_name == "system.power":
@@ -2172,10 +2871,19 @@ class WorklistOrchestrator:
         if critic is not None:
             try:
                 diag = critic.diagnose_symbolic(run_id=run.run_id, tool=step.tool, error=error_text, arguments=step.arguments)
-                self._last_critic_diag_id = int(diag.get("id") or 0)
+                step.diagnosis_id = int(diag.get("id") or 0)
+                self._last_critic_diag_id = step.diagnosis_id
                 critic_hint = f"Critic diagnosis [{diag['failure_class']}]: {diag['recommendation']}\n"
             except Exception:  # noqa: BLE001
                 critic_hint = ""
+        if step.tool == "system.open":
+            low_err = str(error_text or "").lower()
+            if "not found" in low_err:
+                critic_hint = (
+                    (critic_hint or "")
+                    + "Tip: If launching failed with an .exe or alias name, retry system.open with the plain app display name "
+                    "or query `Get-StartApps` via system.shell to discover its real AppID.\n"
+                )
         prompt = (
             f"Goal: {run.goal}\n"
             f"Failed step: {step.tool} with arguments {json.dumps(step.arguments, default=str)}\n"
@@ -2223,6 +2931,37 @@ class WorklistOrchestrator:
         if len(run.steps) != 1:
             return None
         step = run.steps[0]
+        if step.tool == "system.launch":
+            if step.status == "done" and isinstance(step.result, Mapping) and step.result.get("ok") is not False and step.result.get("available") is not False:
+                pid = step.result.get("pid")
+                argv = step.result.get("argv") or (step.arguments or {}).get("argv") or []
+                cmd_str = " ".join(str(a) for a in argv) if isinstance(argv, list) else str(argv)
+                return f"Launched `{cmd_str or 'app'}`" + (f" (PID {pid})." if pid else ".")
+            if step.status == "failed":
+                return f"Failed to launch app: {step.error or 'unknown error.'}"
+        if step.tool == "system.open":
+            if step.status == "done" and isinstance(step.result, Mapping) and step.result.get("ok") is not False and step.result.get("available") is not False:
+                opened_target = str(step.result.get("target") or (step.arguments or {}).get("target") or "").strip()
+                app_name = str(step.result.get("name") or "").strip()
+                if app_name and opened_target:
+                    return f"Opened {app_name} (`{opened_target}`)."
+                if opened_target:
+                    return f"Opened `{opened_target}`."
+                return "Opened requested target."
+            if step.status == "failed":
+                req_target = str((step.arguments or {}).get("target") or "").strip()
+                return f"Failed to open `{req_target or 'target'}`: {step.error or 'not found.'}"
+        if step.tool == "system.close_app":
+            if step.status == "done" and isinstance(step.result, Mapping) and step.result.get("closed") is True:
+                return f"Closed the {step.result['app']} window."
+            return f"Window closure unverified. {step.error or 'No confirmation from Windows.'}"
+        if step.tool == "system.download_speed":
+            if step.status != "done":
+                return f"No download speed verified. {step.error or 'Test incomplete.'}"
+            res = step.result
+            method = " via PowerShell" if res["method"] == "powershell" else ""
+            return (f"Download: {res['download_mbps']:.2f} Mbps "
+                    f"({res['source']}{method}, {res['measured_at'][:19]} UTC).")
         if step.status != "done" or not isinstance(step.result, Mapping):
             return None
         res = step.result
@@ -2311,6 +3050,30 @@ class WorklistOrchestrator:
             return f"Screenshot captured{f' ({dims})' if dims else ''}."
         return None
 
+    def _previous_result(self, run: WorklistRun) -> Optional[str]:
+        """Only repeat a result when the latest conversation turn agrees with the session record."""
+        if not run.history or not _RESULT_FOLLOWUP.fullmatch(run.goal.strip()):
+            return None
+        last = run.history[-1]
+        if last.get("role") != "assistant":
+            return None
+        previous = last.get("content", "").split("\n\nSteps:\n", 1)[0].strip()
+        for prior in reversed(self._runs.values()):
+            if prior.session_id != run.session_id or prior.run_id == run.run_id:
+                continue
+            if not prior.steps and _RESULT_FOLLOWUP.fullmatch(prior.goal.strip()):
+                continue
+            if not prior.steps or prior.status not in {"completed", "failed"}:
+                break
+            if not previous or previous != prior.final_answer.strip():
+                break
+            if re.search(r"\b(speed|fast)\b", run.goal, re.I) and not any(
+                step.tool == "system.download_speed" for step in prior.steps
+            ):
+                return None
+            return previous
+        return None
+
     async def _synthesize(
         self,
         run: WorklistRun,
@@ -2332,48 +3095,41 @@ class WorklistOrchestrator:
             return fast_answer
 
         if run.intent == "chat" and not run.steps:
-            # Answer casual status check ("what going in" / "what's going on") with the real latest run summary.
-            if re.fullmatch(r"\s*(?:what(?:'s|\s+is)?\s+going\s+(?:on|in)|what\s+happened|any\s+update\??|last\s+status)\s*[?!.]*\s*", run.goal.lower()):
-                prior = [
-                    r for r in self.list_runs(limit=15)
-                    if r.get("run_id") != run.run_id and r.get("session_id") == run.session_id
-                ]
-                if prior:
-                    last = prior[0]
-                    steps_l = list(last.get("steps") or [])
-                    done_n = sum(1 for s in steps_l if s.get("status") == "done")
-                    fail_n = sum(1 for s in steps_l if s.get("status") == "failed")
-                    errs = list(last.get("errors") or [])
-                    err_txt = f" Error: {str(errs[0])[:160]}" if errs else ""
-                    return (
-                        f"Last task ({last.get('run_id')}): \"{last.get('goal')}\" — status={last.get('status')} "
-                        f"({done_n} done, {fail_n} failed, model={last.get('backend') or 'auto'}).{err_txt}"
-                    )
-            # Direct 0 ms answer for "what is my name" / "who am i" / "ask my name" from semantic facts
-            if re.search(r"\b(?:what\s+(?:is|was)\s+my\s+name|what'?s\s+my\s+name|who\s+am\s+i|ask(?:ing)?\s+(?:about\s+)?my\s+name|tell\s+me\s+my\s+name)\b", run.goal.lower()):
-                sem_f = getattr(self.memory, "semantic", None) if self.memory is not None else None
-                if sem_f is not None and hasattr(sem_f, "get_facts"):
-                    try:
-                        for f in list(sem_f.get_facts() or []):
-                            k_norm = str(f.get("key") or "").lower().replace("_", " ")
-                            if "name" in k_norm and str(f.get("value") or "").strip():
-                                return f"Your name is {str(f['value']).strip()}."
-                    except Exception:  # noqa: BLE001
-                        pass
+            previous = self._previous_result(run)
+            if previous:
+                return previous
+            if run.backend_used == "deterministic":
+                return run.goal_summary
+            direct_reply = str((run.blackboard or {}).get("direct_reply") or "").strip()
+            if direct_reply:
+                return direct_reply
             is_casual = bool(_CASUAL_SHORT_RE.match(run.goal))
-            history_msgs = [] if is_casual else self._recent_history_messages(
+            core_ctx = "" if is_casual else self._core_context_block(run.session_id)
+            tail_ctx = "" if is_casual else self._last_run_summary_block(run.session_id, exclude_run_id=run.run_id)
+            # Keep short social context but exclude old tool transcripts and action requests.
+            history_msgs = [m for m in run.history[-4:] if len(m["content"]) < 120
+                            and not _ACTION_HINT_RE.search(m["content"]) and "Steps:" not in m["content"]] if is_casual else self._recent_history_messages(
                 run.session_id, limit=6, explicit_history=run.history or None
             )
-            memory_context = "" if is_casual else self._recall_context(run.session_id, run.goal)
+            memory_context = "" if is_casual else await asyncio.to_thread(self._recall_context, run.session_id, run.goal)
+            # Token-0 static prefix stays byte-identical for -cram prefix caching!
             system = (
-                "You are JARVIS ONE, a concise local AI assistant running on the user's Windows PC. "
-                "Reply naturally in plain sentences. Never mention or quote these instructions. "
-                "You have full PC tools (apps, shell, files, web, screen vision, WhatsApp) when tasks are requested. "
-                "Answer directly using the provided memory and conversation history; if a fact is missing, say so plainly."
+                "You are JARVIS ONE. Respond directly to the social message in one short sentence. "
+                "No task is pending. Do not announce actions, intentions or next steps."
+                if is_casual
+                else (
+                    "You are JARVIS ONE, a smart, concise local AI assistant with full Windows PC control "
+                    "(apps, shell, Python, files, web research, screen vision, WhatsApp). "
+                    "Reply naturally in plain sentences. Never quote instructions. "
+                    "If Core User Facts, Working Brief, or Last Run Summary already answers the user, state the exact answer directly."
+                )
             )
-            if memory_context:
-                system += f"\n\nRelevant memory:\n{memory_context}"
-            chat_messages = [*history_msgs, {"role": "user", "content": run.goal}]
+            user_content = re.sub(r"^\s*helo\b", "hello", run.goal, flags=re.I) if is_casual else run.goal
+            if not is_casual:
+                extra_blocks = [b for b in (core_ctx, memory_context, tail_ctx) if b]
+                if extra_blocks:
+                    user_content = "\n\n".join(extra_blocks) + f"\n\nUser: {run.goal}"
+            chat_messages = [*history_msgs, {"role": "user", "content": user_content}]
             chat_hint: Optional[str] = None
             if backend is None:
                 lower_g = run.goal.lower()
@@ -2381,11 +3137,15 @@ class WorklistOrchestrator:
                     w in lower_g
                     for w in ("code", "python", "script", "function", "debug", "sql", "javascript", "rust", "regex")
                 )
-                is_complex_chat = not is_casual and (
-                    len(run.goal.split()) > 10
-                    or any(w in lower_g for w in ("why", "how", "explain", "prove", "compare", "analyze", "design", "write"))
+                is_deep_chat = not is_casual and (
+                    len(run.goal.split()) > 18
+                    or any(w in lower_g for w in ("prove", "analyze", "architecture", "design", "compare"))
                 )
-                chat_hint = "coding" if is_coding_chat else ("reasoning" if is_complex_chat else "simple")
+                # Default natural chat & ambiguity resolution -> gguf-local (Qwen3.5-4B, thinking OFF)
+                chat_hint = (
+                    "simple" if is_casual
+                    else ("coding" if is_coding_chat else ("reasoning" if is_deep_chat else "tool_calling"))
+                )
             try:
                 chat_fn = getattr(self.models, "chat", None)
                 if callable(chat_fn):
@@ -2393,7 +3153,7 @@ class WorklistOrchestrator:
                         chat_messages,
                         system=system,
                         temperature=0.5,
-                        max_tokens=512,
+                        max_tokens=80 if is_casual else 512,
                         backend=backend,
                         smart=True if backend is None else None,
                         task_hint=chat_hint,
@@ -2410,7 +3170,11 @@ class WorklistOrchestrator:
                     )
                 run.backend_used = res.get("backend") or run.backend_used
                 run.model_used = res.get("model") or run.model_used
-                return str(res.get("content") or "")
+                answer = str(res.get("content") or "").strip()
+                if is_casual and re.match(r"^(?:hi+|hel{1,2}o+|hey+)\b", run.goal.strip(), re.I):
+                    if not answer or re.search(r"\b(?:next step|proceed|ready to respond|task completed|information about)\b", answer, re.I):
+                        return "Hi! What would you like help with?"
+                return answer
             except ModelRouterError as exc:
                 run.available = False
                 run.degraded_reason = str(exc)
@@ -2448,7 +3212,7 @@ class WorklistOrchestrator:
         try:
             active_backend = backend or (None if run.backend_used == "deterministic" else run.backend_used)
             simple_sys = len(run.steps) <= 3 and all(s.tool.startswith("system.") for s in run.steps)
-            synth_hint = "summary" if (active_backend is None and simple_sys) else ("reasoning" if active_backend is None else None)
+            synth_hint = "summary" if (active_backend is None and simple_sys) else ("tool_calling" if active_backend is None else None)
             res = await self.models.generate(
                 synth_prompt,
                 system=(
@@ -2563,6 +3327,17 @@ class WorklistOrchestrator:
         failure = _result_has_failure(result)
         if failure:
             return failure
+        if step.tool == "system.close_app" and (
+            not isinstance(result, Mapping) or result.get("closed") is not True or not result.get("app")
+        ):
+            return "No confirmed window closure"
+        if step.tool == "system.download_speed":
+            if (not isinstance(result, Mapping) or result.get("ok") is not True
+                    or type(result.get("download_mbps")) not in (int, float)
+                    or not 0 < result["download_mbps"] < float("inf")
+                    or result.get("method") != step.arguments.get("method", "auto")
+                    or not all(isinstance(result.get(k), str) and result[k] for k in ("source", "measured_at"))):
+                return "No valid download measurement returned"
         if not isinstance(result, Mapping):
             return None
         if step.tool == "system.file_write":
@@ -2588,6 +3363,38 @@ class WorklistOrchestrator:
             if rc not in (None, 0):
                 return f"post-check failed: shell exited with code {rc}"
         return None
+
+    def _record_shadow_comparison(self, run: WorklistRun) -> None:
+        """Cross-check the legacy completion verdict against evidence-based rules.
+
+        Read-only: appends nothing to the run, emits no event and returns no
+        value that the caller can act on. Disagreements are logged and counted
+        in ``self._shadow_stats`` so the new verifier can be evaluated before
+        it is trusted to change a channel response.
+        """
+        try:
+            from .goal_shadow import compare_run
+        except Exception:  # noqa: BLE001 - shadow must never break a run
+            return
+        try:
+            comparison = compare_run(run)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Shadow goal comparison failed for %s: %s", run.run_id, exc)
+            return
+        self._last_shadow_comparison = comparison
+        stats = getattr(self, "_shadow_stats", None)
+        if stats is None:
+            stats = self._shadow_stats = {}
+        stats[comparison.kind] = stats.get(comparison.kind, 0) + 1
+        if comparison.is_disagreement:
+            logger.warning(
+                "Shadow goal verification %s for run %s (legacy=%s, shadow=%s): %s",
+                comparison.kind,
+                run.run_id,
+                comparison.legacy_status,
+                comparison.shadow_status,
+                comparison.explanation,
+            )
 
     SUBWORKER_ROLES: dict[str, dict[str, Any]] = {
         "researcher": {
@@ -2777,6 +3584,26 @@ class WorklistOrchestrator:
             )
         return "\n".join(lines)
 
+    @staticmethod
+    def _inspection_only_close(run: WorklistRun) -> bool:
+        """A window/process listing cannot prove that an application closed."""
+        completed = [step.tool for step in run.steps if step.status == "done"]
+        return bool(
+            completed and set(completed) <= {"system.apps_running", "system.processes", "automation.list_windows"}
+            and re.search(r"\b(?:close|terminate|kill|end\s+(?:the\s+)?task|stop)\b", run.goal, re.I)
+        )
+
+    @staticmethod
+    def _needs_observation(run: WorklistRun) -> bool:
+        """A launch receipt cannot answer a request about the launched content."""
+        return bool(
+            run.steps
+            and all(s.tool == "system.open" for s in run.steps if s.status == "done")
+            and any(s.status == "done" for s in run.steps)
+            and re.search(r"(?:^|(?:and|then|to|please)\s+)(?:measure|verify|summari[sz]e|extract|read|compare|test|inspect|report)\s",
+                          re.sub(r"https?://\S+", "", run.goal), re.I)
+        )
+
     async def _maybe_plan_followup(
         self,
         run: WorklistRun,
@@ -2784,6 +3611,10 @@ class WorklistOrchestrator:
         backend: Optional[str],
     ) -> list[WorklistStep]:
         """Adaptive ReAct + Strategy-Pivot follow-up step: continues rolling batches until done."""
+        if _software_request(run.goal):
+            return []
+        if len(run.steps) == 1 and run.steps[0].tool in {"system.download_speed", "system.close_app"} and run.backend_used == "deterministic":
+            return []
         if self.models is None or run.intent != "action":
             return []
         if run._replans_used >= run.max_replans or len(run.steps) >= run.max_steps_limit:
@@ -2797,7 +3628,8 @@ class WorklistOrchestrator:
             and not _FOLLOWUP_ACTION_RE.search(run.goal)
         ):
             return []
-        if not has_failure and not _ADAPTIVE_GOAL_RE.search(run.goal):
+        needs_observation = self._needs_observation(run)
+        if not has_failure and not needs_observation and not _ADAPTIVE_GOAL_RE.search(run.goal):
             return []
         # Prevent runaway replan loops on short read-only inspect runs that already succeeded
         if (
@@ -2837,6 +3669,9 @@ class WorklistOrchestrator:
             f"User Goal: {run.goal} (Steps executed: {len(run.steps)}/{run.max_steps_limit})",
             "Execution Progress:\n" + self._compact_execution_window(run),
         ]
+        if needs_observation:
+            prompt_parts.append("Launch succeeded but the requested observation is missing. "
+                                "Choose an inspection or measurement tool. Do not launch again.")
         if found_files:
             prompt_parts.append("Discovered File Paths:\n" + "\n".join(found_files))
         if bb_notes:
@@ -2887,6 +3722,8 @@ class WorklistOrchestrator:
             if not isinstance(raw, Mapping):
                 continue
             tool_name = str(raw.get("tool") or "").strip().split("(", 1)[0].strip()
+            if needs_observation and tool_name == "system.open":
+                continue
             if tool_name not in by_name:
                 continue
             meta = by_name[tool_name]
@@ -2911,6 +3748,8 @@ class WorklistOrchestrator:
         return added
 
     def _timeout_for_step(self, tool_name: str) -> float:
+        if tool_name in {"vlm.describe", "vlm.ocr"}:
+            return max(self.step_timeout_seconds, 180.0)
         if (
             tool_name.startswith(("research.", "forge.", "vlm.", "omniparser."))
             or tool_name == "agent.collaborate"
@@ -2940,24 +3779,37 @@ class WorklistOrchestrator:
         backend: Optional[str] = None,
         persist_memory: bool = True,
     ) -> WorklistRun:
+        if run.status == "cancelled":
+            return run
+        active = self._active_runs.get(run.run_id)
+        if active is not None:
+            # A second resume must never dispatch the same side effects twice.
+            return run
+        task = asyncio.create_task(self._execute_steps(run, backend=backend, persist_memory=persist_memory))
+        self._active_runs[run.run_id] = task
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if run.status == "cancelled":
+                return run
+            await self.cancel(run.run_id, persist_memory=persist_memory)
+            raise
+        finally:
+            self._active_runs.pop(run.run_id, None)
+
+    async def _execute_steps(
+        self,
+        run: WorklistRun,
+        *,
+        backend: Optional[str],
+        persist_memory: bool,
+    ) -> WorklistRun:
         run.status = "running"
         run.pending_step_id = None
 
         idx = 0
         while idx < len(run.steps):
-            if run.run_id in self._cancelled_runs:
-                for rem in run.steps[idx:]:
-                    if rem.status == "pending":
-                        rem.status = "skipped"
-                        rem.error = "cancelled"
-                run.pending_step_id = None
-                run.status = "cancelled"
-                run.final_answer = await self._synthesize(run, backend=backend)
-                run.replied_at = datetime.now(timezone.utc).isoformat()
-                if persist_memory:
-                    self._remember_run(run)
-                self._save_run(run)
-                await self._emit("agent.done", run.to_dict())
+            if run.status == "cancelled":
                 return run
 
             step = run.steps[idx]
@@ -3053,78 +3905,48 @@ class WorklistOrchestrator:
                     step.duration_ms = (time.perf_counter() - t0) * 1000.0
                     self._save_run(run)
                     return run
-                if failure:
-                    orig_tool = step.tool
-                    repaired = await self._try_repair_step(run, step, failure, backend=backend)
-                    if repaired is not None:
-                        step.tool, step.arguments = repaired
-                        self._record_trace(
-                            run,
-                            "step_repair",
-                            step_id=step.id,
-                            from_tool=orig_tool,
-                            to_tool=step.tool,
-                            reason=str(failure)[:240],
-                            arguments=step.arguments,
-                        )
-                        await self._emit(
-                            "agent.step_repair",
-                            {
-                                "run_id": run.run_id,
-                                "session_id": run.session_id,
-                                "step_id": step.id,
-                                "from_tool": orig_tool,
-                                "to_tool": step.tool,
-                                "reason": str(failure)[:240],
-                            },
-                        )
-                        result = await self._invoke_step_with_timeout(
-                            step.tool, step.arguments, approved=explicitly_approved, run=run, backend=backend
-                        )
-                        failure = self._verify_step_outcome(step, result)
-                        if not failure and getattr(self, "_last_critic_diag_id", 0):
-                            critic_obj = getattr(self, "critic", None)
-                            if critic_obj is not None:
-                                critic_obj.mark_recovered(int(self._last_critic_diag_id))
-                            self._last_critic_diag_id = 0
-                step.result = result
-                if failure:
-                    step.status = "failed"
-                    step.error = failure
-                    run.errors.append(f"Step {step.id} ({step.tool}): {failure}")
-                    self._record_blackboard(run, step)
-                else:
-                    step.status = "done"
-                    self._record_blackboard(run, step)
             except Exception as exc:  # noqa: BLE001
-                err_msg = f"TimeoutError: step exceeded {self._timeout_for_step(step.tool)}s" if isinstance(exc, asyncio.TimeoutError) else f"{type(exc).__name__}: {exc}"
-                repaired = await self._try_repair_step(run, step, err_msg, backend=backend)
+                result = None
+                failure = (
+                    f"TimeoutError: step exceeded {self._timeout_for_step(step.tool)}s"
+                    if isinstance(exc, asyncio.TimeoutError) else f"{type(exc).__name__}: {exc}"
+                )
+
+            step.result = result
+            step.error = failure or None
+            step.status = "failed" if failure else "done"
+            # This probe owns its bounded retry policy. Preserve explicit provider choices.
+            if failure and not _software_request(run.goal) and step.tool not in {"system.download_speed", "system.close_app"} and not step.repair_attempted and run.status != "cancelled":
+                step.repair_attempted = True
+                repaired = await self._try_repair_step(run, step, failure, backend=backend)
                 if repaired is not None:
-                    try:
-                        step.tool, step.arguments = repaired
-                        result = await self._invoke_step_with_timeout(
-                            step.tool, step.arguments, approved=explicitly_approved, run=run, backend=backend
-                        )
-                        step.result = result
-                        failure = _result_has_failure(result)
-                        if failure:
-                            step.status = "failed"
-                            step.error = failure
-                            run.errors.append(f"Step {step.id} ({step.tool}): {failure}")
-                            self._record_blackboard(run, step)
-                        else:
-                            step.status = "done"
-                            self._record_blackboard(run, step)
-                    except Exception as retry_exc:  # noqa: BLE001
-                        step.status = "failed"
-                        step.error = f"{type(retry_exc).__name__}: {retry_exc}"
-                        run.errors.append(f"Step {step.id} ({step.tool}): {step.error}")
-                        self._record_blackboard(run, step)
-                else:
-                    step.status = "failed"
-                    step.error = err_msg
-                    run.errors.append(f"Step {step.id} ({step.tool}): {err_msg}")
-                    self._record_blackboard(run, step)
+                    new_tool, new_args = repaired
+                    meta = next((item for item in self.catalog() if item["name"] == new_tool), None)
+                    if meta is not None:
+                        step.duration_ms = (time.perf_counter() - t0) * 1000.0
+                        self._record_execution_audit(run, step)
+                        original = step.tool
+                        run._approved_step_ids.discard(step.id)
+                        step.tool = new_tool
+                        step.arguments = dict(new_args)
+                        step.arguments.pop("approved", None)
+                        step.safety = str(meta.get("safety") or "dangerous")
+                        step.title = f"Retry {new_tool}"
+                        step.status, step.result, step.error = "pending", None, None
+                        details = dict(step_id=step.id, from_tool=original, to_tool=new_tool, reason=str(failure)[:240])
+                        self._record_trace(run, "step_repair", **details, arguments=step.arguments)
+                        await self._emit("agent.step_repair", {
+                            "run_id": run.run_id, "session_id": run.session_id, **details,
+                        })
+                        # Re-enter all channel, approval, snapshot and precondition checks.
+                        idx -= 1
+                        continue
+            if failure:
+                run.errors.append(f"Step {step.id} ({step.tool}): {failure}")
+            elif step.diagnosis_id and getattr(self, "critic", None) is not None:
+                self.critic.mark_recovered(step.diagnosis_id)
+                step.diagnosis_id = 0
+            self._record_blackboard(run, step)
             step.duration_ms = (time.perf_counter() - t0) * 1000.0
             self._record_execution_audit(run, step)
             critic = getattr(self, "critic", None)
@@ -3238,10 +4060,42 @@ class WorklistOrchestrator:
                         self._save_run(run)
                         await self._emit("agent.plan", run.to_dict())
 
-        self._record_trace(run, "synthesizing", backend=backend or run.backend_used)
-        run.final_answer = await self._synthesize(run, backend=backend)
+        phase = "Composing the chat reply" if not run.steps else "Checking tool evidence against the request"
+        self._record_trace(run, "synthesizing", backend=backend or run.backend_used, detail=phase)
+        await self._emit("agent.progress", {"run_id": run.run_id, "session_id": run.session_id,
+                                           **run.trace[-1]})
+        inspected_only = self._inspection_only_close(run)
+        incomplete = inspected_only or self._needs_observation(run)
+        software = _software_request(run.goal)
+        if software:
+            step = run.steps[0] if run.steps else None
+            result = step.result if step and step.status == "done" and step.tool == "system.apps_installed" else None
+            name = software["name"]
+            verified = isinstance(result, Mapping) and result.get("available") is True and isinstance(result.get("apps"), list)
+            match = next((a for a in result["apps"] if a["name"].casefold() == name.casefold()), None) if verified else None
+            if match:
+                observation = f"{match['name']} {match.get('version', '')}".strip() + " is registered as installed."
+            elif verified:
+                observation = f"No exact match for {name} in the installed application inventory."
+            else:
+                observation = f"I could not verify whether {name} is installed."
+            incomplete = bool(software["remove"]) or not verified
+            run.final_answer = observation
+            if software["remove"]:
+                run.final_answer += " No uninstall was performed. Only a read-only check ran." if verified else " No uninstall was performed."
+            if incomplete:
+                run.errors.append(run.final_answer)
+        elif inspected_only:
+            run.final_answer = "I checked the running applications. I could not verify that the requested application closed."
+            run.errors.append(run.final_answer)
+        elif incomplete:
+            run.final_answer = "The target opened, but I could not verify the requested result."
+            run.errors.append(run.final_answer)
+        else:
+            run.final_answer = await self._synthesize(run, backend=backend)
         run.replied_at = datetime.now(timezone.utc).isoformat()
-        run.status = "failed" if (run.steps and all(s.status == "failed" for s in run.steps)) else "completed"
+        run.status = "failed" if incomplete or (run.steps and all(s.status == "failed" for s in run.steps)) else "completed"
+        self._record_shadow_comparison(run)
         self._record_trace(
             run,
             "done",
@@ -3326,9 +4180,60 @@ class WorklistOrchestrator:
         run_id = uuid.uuid4().hex[:12]
         limit_steps = max(1, min(int(max_steps or _DEFAULT_MAX_STEPS), _MAX_ALLOWED_STEPS))
         rolling_replans = max(12, min(limit_steps, 64))
+        delete_only_value = (
+            self.delete_only_approval if delete_only_approval is None else bool(delete_only_approval)
+        )
         resolved_history = self._recent_history_messages(
             session_id, limit=6, explicit_history=history
         )
+        self._sync_dynamic_catalog()
+        dynamic = getattr(self, "dynamic", None)
+        run_ctx: Optional[RunContext] = None
+        public_trace = None
+        if dynamic is not None:
+            try:
+                channel = "whatsapp" if str(session_id).startswith("whatsapp:") else "console"
+                run_ctx = dynamic.new_context(
+                    run_id=run_id,
+                    session_id=session_id,
+                    channel=channel,
+                    max_steps=limit_steps,
+                    max_replans=rolling_replans,
+                    forbidden_tools=forbidden_tools,
+                    forbidden_prefixes=forbidden_prefixes,
+                    forbid_dangerous=forbid_dangerous,
+                    auto_approve_caution=auto_approve_caution,
+                    approved_dangerous=approved_dangerous,
+                    delete_only_approval=delete_only_value,
+                )
+                public_trace = dynamic.new_trace(
+                    run_id=run_id,
+                    session_id=session_id,
+                    message_id=run_ctx.source_message_id,
+                )
+                self._public_traces[run_id] = public_trace
+                ev = public_trace.publish(
+                    "received",
+                    f"Received request via {channel}",
+                    goal=str(goal or "")[:200],
+                    received_at=sent_at,
+                )
+                await self._emit("agent.public_event", ev.to_dict())
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("dynamic context setup failed: %s", exc)
+                run_ctx = None
+        if dynamic is not None and dynamic.settings.conversation_mode != "off":
+            try:
+                workspace = dynamic.workspace(
+                    run_ctx.principal_id if run_ctx is not None else "owner",
+                    session_id,
+                )
+                workspace.record_user_turn(goal)
+                if is_correction_turn(goal):
+                    apply_workspace_correction(workspace, goal)
+                dynamic.save_workspace(workspace)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("conversation workspace setup failed: %s", exc)
         await self._emit(
             "agent.received",
             {
@@ -3340,9 +4245,35 @@ class WorklistOrchestrator:
             },
         )
         t_plan = time.perf_counter()
+        planning_events = [{"stage": "received", "ts": sent_at, "goal": goal[:400]}]
+        _public_stage_map = {"routing": "understanding", "context": "resolving", "planner": "planning"}
+
+        async def progress(stage, detail, **extra):
+            entry = {"stage": stage, "detail": detail, "ts": datetime.now(timezone.utc).isoformat(), **extra}
+            planning_events.append(entry)
+            await self._emit("agent.progress", {"run_id": run_id, "session_id": session_id, **entry})
+            mapped = _public_stage_map.get(str(stage))
+            if public_trace is not None and mapped:
+                try:
+                    pub = public_trace.publish(mapped, str(detail), stage_detail=str(stage), **{
+                        k: v for k, v in extra.items() if k in {"candidates", "requested_backend"}
+                    })
+                    await self._emit("agent.public_event", pub.to_dict())
+                except Exception:  # noqa: BLE001
+                    pass
+
+        await progress("routing", "Checking request type, available tools and channel permissions")
         self._last_plan_thinking = ""
         self._last_plan_source = ""
+        self._last_plan_reply = ""
+        self._last_plan_task_hint = ""
+        self._last_plan_menu = []
+        self._last_core_context_len = 0
+        self._last_history_count = 0
+        self._last_recalled_len = 0
+        plan_state: dict[str, Any] = {}
         intent, goal_summary, steps, backend_used, model_used, degraded = await self._plan(
+            progress=progress,
             goal=goal,
             session_id=session_id,
             backend=backend,
@@ -3351,9 +4282,18 @@ class WorklistOrchestrator:
             forbidden_tools=forbidden_tools,
             forbidden_prefixes=forbidden_prefixes,
             forbid_dangerous=forbid_dangerous,
+            state=plan_state,
         )
         plan_ms = round((time.perf_counter() - t_plan) * 1000.0, 1)
-        plan_thinking = str(getattr(self, "_last_plan_thinking", "") or "")
+        plan_thinking = str(plan_state.get("thinking", getattr(self, "_last_plan_thinking", "")) or "")
+        plan_direct_reply = str(plan_state.get("reply", getattr(self, "_last_plan_reply", "")) or "").strip()
+        plan_source = str(plan_state.get("source", getattr(self, "_last_plan_source", "")) or "router")
+        plan_task_hint = str(plan_state.get("task_hint", getattr(self, "_last_plan_task_hint", "")) or "")
+        plan_menu = list(plan_state.get("menu", getattr(self, "_last_plan_menu", [])) or [])
+        plan_core_ctx_len = int(plan_state.get("core_context_len", getattr(self, "_last_core_context_len", 0)) or 0)
+        plan_history_count = int(plan_state.get("history_count", getattr(self, "_last_history_count", 0)) or 0)
+        plan_recalled_len = int(plan_state.get("recalled_len", getattr(self, "_last_recalled_len", 0)) or 0)
+        steps = list(steps or [])
         run = WorklistRun(
             run_id=run_id,
             session_id=session_id,
@@ -3368,9 +4308,7 @@ class WorklistOrchestrator:
             degraded_reason=degraded,
             auto_approve_caution=bool(auto_approve_caution),
             approved_dangerous=bool(approved_dangerous),
-            delete_only_approval=(
-                self.delete_only_approval if delete_only_approval is None else bool(delete_only_approval)
-            ),
+            delete_only_approval=delete_only_value,
             forbidden_tools=tuple(forbidden_tools),
             forbidden_prefixes=tuple(forbidden_prefixes),
             forbid_dangerous=bool(forbid_dangerous),
@@ -3378,8 +4316,106 @@ class WorklistOrchestrator:
             max_replans=rolling_replans,
             sent_at=sent_at,
             history=resolved_history,
+            run_context=run_ctx.model_dump(mode="json") if run_ctx is not None else {},
         )
-        self._record_trace(run, "received", goal=goal[:400], session_id=session_id)
+        if plan_direct_reply and intent == "chat" and not steps:
+            run.blackboard["direct_reply"] = plan_direct_reply
+        run.blackboard["xray"] = {
+            "plan_ms": plan_ms,
+            "plan_source": plan_source,
+            "task_hint": plan_task_hint,
+            "tool_menu": plan_menu,
+            "core_context_chars": plan_core_ctx_len,
+            "history_turns": plan_history_count,
+            "recalled_chars": plan_recalled_len,
+            "single_pass_reply": bool(plan_direct_reply and intent == "chat" and not steps),
+        }
+        # D07 shadow intent extraction/comparison (never invokes a second plan or model call).
+        if dynamic is not None and dynamic.settings.intent_mode != "off":
+            try:
+                permitted = [
+                    str(item.get("name"))
+                    for item in self.catalog()
+                    if item.get("name")
+                    and self._is_tool_permitted(
+                        item,
+                        forbidden_tools=forbidden_tools,
+                        forbidden_prefixes=forbidden_prefixes,
+                        forbid_dangerous=forbid_dangerous,
+                    )
+                ]
+                extraction = dynamic.extract_shadow(
+                    goal,
+                    eligible=permitted,
+                    forbidden=list(forbidden_tools),
+                    forbid_dangerous=forbid_dangerous,
+                )
+                comparison = dynamic.intent_router.compare_with_legacy(
+                    extraction,
+                    legacy_intent=intent,
+                    legacy_steps=steps,
+                    legacy_source=plan_source,
+                )
+                run.intent_shadow = {
+                    "extraction": extraction.to_dict(),
+                    "comparison": comparison,
+                }
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("shadow intent extraction failed: %s", exc)
+        # D02/D04 server-attested strict goals for the core families.
+        goals: list[GoalSpec] = []
+        if dynamic is not None:
+            try:
+                goals = self._derive_goals_for_run(goal, steps)
+                if run_ctx is not None and goals and dynamic.settings.conversation_mode != "off":
+                    workspace = dynamic.workspace(run_ctx.principal_id, session_id)
+                    goals, ref_questions = resolve_goal_references(goals, workspace)
+                    if ref_questions:
+                        workspace.record_unresolved_question(ref_questions[0])
+                    workspace.set_active_goals(goals)
+                    dynamic.save_workspace(workspace)
+                if goals and dynamic.settings.planner_mode == "assist":
+                    steps = self._apply_planner_assist(
+                        goal,
+                        steps,
+                        goals,
+                        forbidden_tools=forbidden_tools,
+                        forbidden_prefixes=forbidden_prefixes,
+                        forbid_dangerous=forbid_dangerous,
+                    )
+                    run.steps = steps
+                run.goals = [g.model_dump(mode="json") for g in goals]
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("goal derivation failed: %s", exc)
+        run.trace.extend(planning_events)
+        if public_trace is not None:
+            try:
+                try:
+                    summary = goal_summary_for_trace(goals) if goals else str(goal_summary or goal)[:200]
+                    if summary and not any(
+                        str(e.get("stage")) == "understanding" for e in public_trace.to_dicts()
+                    ):
+                        public_trace.publish("understanding", f"Requested outcome: {summary}")
+                    tools_planned = [s.tool for s in run.steps]
+                    detail = (
+                        f"Planned {len(tools_planned)} step(s): {', '.join(tools_planned[:6])}"
+                        if tools_planned
+                        else f"Intent {intent}: no tool steps required"
+                    )
+                    public_trace.publish(
+                        "planning",
+                        detail,
+                        intent=intent,
+                        plan_source=plan_source,
+                        step_count=len(tools_planned),
+                        tools=tools_planned[:10],
+                        catalog_revision=str(getattr(dynamic.registry, "revision", "") if dynamic is not None else ""),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                run.public_events = public_trace.to_dicts()[-200:]
+            except Exception:  # noqa: BLE001
+                pass
         self._record_trace(
             run,
             "planned",
@@ -3480,9 +4516,11 @@ class WorklistOrchestrator:
         run = self.get_run(run_id)
         if run is None:
             raise KeyError(run_id)
-        self._cancelled_runs.add(run_id)
         if run.status in {"completed", "cancelled", "failed"}:
             return run
+        active = self._active_runs.get(run_id)
+        if active is not None and not active.done() and active is not asyncio.current_task():
+            active.cancel()
         for step in run.steps:
             if step.status in {"pending", "awaiting_approval", "running"}:
                 step.status = "skipped"

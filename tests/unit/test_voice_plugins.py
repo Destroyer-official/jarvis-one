@@ -74,3 +74,8 @@ def test_wake_word_start_reports_unavailable_without_model():
     assert result["status"] == "unavailable"
     assert result["wake_words"] == ["jarvis"]
     assert plugin.sensitivity == 0.7
+
+
+def test_kokoro_empty_audio_never_reports_playback():
+    result = asyncio.run(KokoroTTSPlugin()._tool_speak("hello"))
+    assert not result["available"] and not result["ok"] and result["reason"]

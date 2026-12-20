@@ -471,3 +471,15 @@ def test_profile_success_has_empty_errors(api, monkeypatch):
     assert prof["errors"] == {}
     assert prof["entities"] == []
     assert "_error" not in prof["core"]
+
+
+def test_transient_reading_keeps_chat_without_vector_work(api, monkeypatch):
+    monkeypatch.setattr(api, "episodic_vec", _BoomEpisodicVec())
+    monkeypatch.setattr(api, "archival", _BoomArchival())
+    sid = _session("transient")
+    api.remember(sid, "Internet speed", "Download: 12 Mbps",
+                 metadata={"source": "orchestrator", "skip_vector_index": True})
+    assert api.last_remember_result["errors"] == {}
+    assert set(api.last_remember_result["tiers_succeeded"]) == {"working", "episodic"}
+    assert api.recent_turns(sid)[-1]["assistant_response"] == "Download: 12 Mbps"
+    assert not api.recent_turns(sid + "-other")

@@ -8,6 +8,7 @@ low-latency, good quality for local voice output.
 from __future__ import annotations
 
 import asyncio
+import threading
 import logging
 import time
 from pathlib import Path
@@ -34,6 +35,8 @@ class KokoroTTSPlugin(TTSProvider):
 
     def __init__(self) -> None:
         self.pipeline = None
+        self._inference_lock = threading.Lock()
+        self._speech_lock = asyncio.Lock()
         self.model_path: Optional[str] = None
         self.voices_path: Optional[str] = None
         self.voice = "af_bella"  # default Kokoro voice
@@ -139,6 +142,13 @@ class KokoroTTSPlugin(TTSProvider):
     # ── TTSProvider interface ──────────────────────────────────────────
 
     async def synthesize(self, text: str, voice: Optional[str] = None) -> SynthesisResult:
+        def generate():
+            with self._inference_lock:
+                return self._synthesize_sync(text, voice)
+
+        return await asyncio.to_thread(generate)
+
+    def _synthesize_sync(self, text: str, voice: Optional[str]) -> SynthesisResult:
         if self.pipeline is None and self._ctx is not None:
             self._ensure_pipeline()
         if self.pipeline is None:
@@ -167,6 +177,7 @@ class KokoroTTSPlugin(TTSProvider):
                 duration_seconds=len(samples) / sr,
             )
         except Exception as exc:  # noqa: BLE001
+            self._load_error = str(exc)
             logger.error("Kokoro synthesis failed: %s", exc)
             return SynthesisResult(audio=np.array([], dtype=np.float32), sample_rate=SAMPLE_RATE)
 
@@ -177,41 +188,47 @@ class KokoroTTSPlugin(TTSProvider):
             yield await self.synthesize(text, voice=voice)
 
     async def speak(self, text: str, voice: Optional[str] = None) -> None:
-        result = await self.synthesize(text, voice=voice)
-        await self._play_audio(result.audio, result.sample_rate)
+        async with self._speech_lock:
+            self._stop_event.clear()
+            result = await self.synthesize(text, voice=voice)
+            if not len(result.audio):
+                raise RuntimeError(self._load_error or "Kokoro returned no audio")
+            if not self._stop_event.is_set():
+                await self._play_audio(result.audio, result.sample_rate)
 
     async def stop(self) -> None:
         self._stop_event.set()
-        self._playing = False
-
-    # ── playback ───────────────────────────────────────────────────────
+        if self._playing:
+            import sounddevice as sd
+            await asyncio.to_thread(sd.stop)
 
     async def _play_audio(self, samples: np.ndarray, sample_rate: int) -> None:
-        if len(samples) == 0:
-            return
+        import sounddevice as sd
+
+        def play():
+            if self._stop_event.is_set():
+                return
+            sd.play(samples, samplerate=sample_rate)
+            if self._stop_event.is_set():
+                sd.stop()
+            sd.wait()
+
+        self._playing = True
         try:
-            import sounddevice as sd
-
-            self._playing = True
-            self._stop_event.clear()
-
-            loop = asyncio.get_event_loop()
-
-            def _blocking_play():
-                sd.play(samples, samplerate=sample_rate)
-                sd.wait()
-
-            await loop.run_in_executor(None, _blocking_play)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Audio playback failed: %s", exc)
+            await asyncio.wait_for(asyncio.to_thread(play), timeout=len(samples) / sample_rate + 10)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
+            await self.stop()
+            raise
         finally:
             self._playing = False
-            self._stop_event.clear()
-
-    # ── Tool handlers ──────────────────────────────────────────────────
 
     async def _tool_speak(self, text: str, voice: Optional[str] = None) -> dict:
-        await self.speak(text, voice=voice)
+        try:
+            await self.speak(text, voice=voice)
+        except Exception as exc:
+            return {"available": False, "ok": False, "reason": str(exc) or type(exc).__name__}
+        if self._stop_event.is_set():
+            return {"status": "stopped", "ok": False, "reason": "Playback stopped"}
         return {"status": "spoken", "text": text[:100]}
 
     async def _tool_stop(self) -> dict:

@@ -482,3 +482,17 @@ def test_short_token_warns_at_startup_but_still_gates(monkeypatch, caplog):
         r.name == "jarvis_one.gateway" and r.levelno == logging.WARNING
         for r in caplog.records
     )
+
+
+def test_ws_browser_protocol_authentication(client, monkeypatch):
+    _set_token(monkeypatch)
+    path = "/api/ws/__events__"
+    protocols = ["jarvis.events", "jarvis.token." + TOKEN.encode().hex()]
+    with client.websocket_connect(path, subprotocols=protocols) as ws:
+        assert ws.accepted_subprotocol == "jarvis.events"
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong"
+    for bad in ("invalid", "00", "ff"):
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(path, subprotocols=["jarvis.events", "jarvis.token." + bad]):
+                pytest.fail("invalid browser credential accepted")

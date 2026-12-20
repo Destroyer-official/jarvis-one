@@ -15,7 +15,7 @@ except ImportError:
         DDGS = None
 from bs4 import BeautifulSoup
 import requests
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 try:
     from jarvis_one.core import config
@@ -52,16 +52,14 @@ class SearchAgent:
     Uses DuckDuckGo for search and BeautifulSoup4 for content extraction.
     """
     
-    def __init__(self, llm_agent=None, mock_mode: bool = False):
+    def __init__(self, llm_agent=None):
         """
         Initialize the Search Agent.
         
         Args:
             llm_agent: Optional LLMAgent instance for summarization (Thinker agent)
-            mock_mode: If True, use mock responses for testing (no actual network calls)
         """
         self.llm_agent = llm_agent
-        self.mock_mode = mock_mode
         
         # Load config with fallback defaults
         try:
@@ -104,58 +102,37 @@ class SearchAgent:
         
         logger.info(f"Searching web for: '{query}' (max {num_results} results)")
         
-        # Mock mode for testing
-        if self.mock_mode:
-            logger.debug("Mock mode: returning mock search results")
-            return [
-                SearchResult(
-                    title=f"Mock Result {i+1}",
-                    url=f"https://example.com/mock{i+1}",
-                    snippet=f"This is mock search result {i+1} for query: {query}"
-                )
-                for i in range(min(num_results, 3))
-            ]
-        
-        # UI feedback
-        ui = get_ui_feedback()
-        
+        results = []
+        seen = set()
+        if DDGS is not None:
+            # Some aggregators return opaque relative redirect paths. Only
+            # hand complete source URLs to the document retrieval layer.
+            for backend in ("auto", "bing", "yahoo", "google"):
+                try:
+                    rows = DDGS(timeout=8).text(query, backend=backend, max_results=num_results)
+                    for row in rows:
+                        url = str(row.get("href") or "").strip()
+                        parsed = urlparse(url)
+                        if parsed.scheme not in ("https", "http") or not parsed.hostname or url in seen:
+                            continue
+                        results.append(SearchResult(
+                            title=str(row.get("title") or ""), url=url, snippet=str(row.get("body") or ""),
+                        ))
+                        seen.add(url)
+                        if len(results) >= num_results:
+                            break
+                    if results:
+                        break
+                except Exception as exc:
+                    logger.warning("Search provider %s failed: %s", backend, exc)
+        if not results:
+            results = self._fallback_html_search(query, num_results)
         try:
-            # Use DuckDuckGo search
-            results = []
-            
-            if DDGS is None:
-                logger.warning("DDGS not available. Install with: pip install ddgs")
-                # Fallback: use requests to scrape DuckDuckGo HTML directly
-                return self._fallback_html_search(query, num_results)
-            
-            # Perform text search using DDGS with timeout
-            ddgs = DDGS(timeout=20)
-            search_results = list(ddgs.text(query, max_results=num_results))
-            
-            for result in search_results:
-                search_result = SearchResult(
-                    title=result.get("title", ""),
-                    url=result.get("href", ""),
-                    snippet=result.get("body", "")
-                )
-                results.append(search_result)
-                logger.debug(f"Found: {search_result.title}")
-            
-            logger.info(f"Found {len(results)} results")
-            
-            # UI feedback for search results
-            ui.web_search(query, len(results))
-            
-            return results
-                
-        except Exception as e:
-            logger.error(f"DDGS search failed: {e}, trying HTML fallback...")
-            try:
-                return self._fallback_html_search(query, num_results)
-            except Exception as e2:
-                logger.error(f"Fallback search also failed: {e2}")
-                raise Exception(f"Web search failed: {str(e)}")
-    
+            get_ui_feedback().web_search(query, len(results))
+        except Exception as exc:
+            logger.debug("Search feedback unavailable: %s", exc)
+        return results
+
     def _fallback_html_search(self, query: str, num_results: int = 5) -> List[SearchResult]:
         """Fallback search using requests + BeautifulSoup to scrape DuckDuckGo HTML."""
         results = []
@@ -173,9 +150,15 @@ class SearchAgent:
                 title_tag = result_div.select_one(".result__a")
                 snippet_tag = result_div.select_one(".result__snippet")
                 if title_tag:
+                    target = urljoin(resp.url, title_tag.get("href", ""))
+                    parsed = urlparse(target)
+                    if parsed.hostname and parsed.hostname.endswith(".duckduckgo.com"):
+                        target = parse_qs(parsed.query).get("uddg", [""])[0]
+                    if not target.startswith(("http://", "https://")):
+                        continue
                     results.append(SearchResult(
                         title=title_tag.get_text(strip=True),
-                        url=title_tag.get("href", ""),
+                        url=target,
                         snippet=snippet_tag.get_text(strip=True) if snippet_tag else ""
                     ))
             logger.info(f"HTML fallback found {len(results)} results")
@@ -197,11 +180,6 @@ class SearchAgent:
             Exception: If content extraction fails
         """
         logger.info(f"Extracting content from: {url}")
-        
-        # Mock mode for testing
-        if self.mock_mode:
-            logger.debug("Mock mode: returning mock content")
-            return f"Mock content extracted from {url}. This is a test content that would normally be scraped from the web page."
         
         try:
             # Validate URL

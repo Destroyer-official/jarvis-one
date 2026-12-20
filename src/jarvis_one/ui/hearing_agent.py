@@ -151,13 +151,8 @@ class HearingAgent:
         try:
             logger.info("Loading Silero VAD model...")
             
-            # Download and load Silero VAD from torch.hub
-            self.vad_model, utils = torch.hub.load(
-                repo_or_dir='snakers4/silero-vad',
-                model='silero_vad',
-                force_reload=False,
-                onnx=False
-            )
+            from jarvis_one.platform.silero import load_vad
+            self.vad_model, utils = load_vad()
             
             # Extract utility functions
             (self.get_speech_timestamps,

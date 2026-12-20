@@ -27,11 +27,21 @@ class ToolSpec:
     parameters: dict[str, Any] = field(default_factory=dict)
     safety: str = "safe"
     category: str = "general"
+    # Optional versioned capability descriptor (CapabilitySpec or mapping).
+    # When omitted, the capability registry uses its built-in descriptor table
+    # or marks the tool as an explicit legacy adapter with a visible reason.
+    capability: Any = None
 
     def __post_init__(self) -> None:
         if self.safety not in SAFETY_LEVELS:
             raise ValueError(
                 f"Invalid safety level {self.safety!r}; expected one of {SAFETY_LEVELS}"
+            )
+        if self.capability is not None and not isinstance(self.capability, dict) and not hasattr(
+            self.capability, "model_dump"
+        ):
+            raise TypeError(
+                "ToolSpec.capability must be a CapabilitySpec instance or a mapping"
             )
 
 

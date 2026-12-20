@@ -10,6 +10,12 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import os
+import subprocess
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 import json
 import shutil
 import sys
@@ -25,13 +31,78 @@ def load_manifest() -> dict[str, Any]:
     return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
 
-def _download_http(url: str, target: Path) -> None:
+def _verified(path: Path, spec: dict[str, Any]) -> bool:
+    if not path.is_file() or not path.stat().st_size:
+        return False
+    if not spec.get("sha256"):
+        return True
+    if spec.get("bytes") and path.stat().st_size != spec["bytes"]:
+        return False
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest() == spec["sha256"]
+
+
+def _download_ranges(spec: dict[str, Any], tmp: Path) -> None:
+    """Bound transfer memory and retry transient failures one byte range at a time."""
+    size = spec["bytes"]
+    chunk_size = 16 * 1024 * 1024
+    with tmp.open("wb") as out:
+        out.truncate(size)
+
+    def fetch(start: int) -> None:
+        end = min(start + chunk_size, size) - 1
+        request = urllib.request.Request(spec["url"], headers={
+            "User-Agent": "jarvis-one-setup/1.0", "Range": f"bytes={start}-{end}",
+        })
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response, tmp.open("r+b") as out:
+                    if response.headers.get("Content-Range") != f"bytes {start}-{end}/{size}":
+                        raise ValueError("Unexpected byte range from model server")
+                    out.seek(start)
+                    remaining = end - start + 1
+                    while remaining:
+                        block = response.read(min(remaining, 1024 * 1024))
+                        if not block:
+                            raise OSError("Incomplete model range")
+                        out.write(block)
+                        remaining -= len(block)
+                return
+            except OSError:
+                if attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
+
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        for index, _ in enumerate(workers.map(fetch, range(0, size, chunk_size)), 1):
+            if index % 8 == 0:
+                print(f"[PROGRESS] {index * chunk_size * 100 // size}%", flush=True)
+
+
+def _download_http(spec: dict[str, Any], target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(target.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "jarvis-one-setup/1.0"})
-    with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
-        shutil.copyfileobj(resp, out, length=1024 * 1024)
-    tmp.replace(target)
+    req = urllib.request.Request(spec["url"], headers={"User-Agent": "jarvis-one-setup/1.0"})
+    with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+        tmp = Path(stage) / "artifact"
+        if spec.get("sha256") and spec.get("bytes", 0) > 128 * 1024 * 1024:
+            _download_ranges(spec, tmp)
+        else:
+            with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
+                shutil.copyfileobj(resp, out, length=1024 * 1024)
+        if not _verified(tmp, spec):
+            raise ValueError(f"Download failed integrity check for {target.name}")
+        tmp.replace(target)
+
+
+def _ollama_present(model: str) -> bool:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as response:
+            return any(item.get("name") == model for item in json.load(response).get("models", []))
+    except (OSError, ValueError):
+        return False
 
 
 def _download_hf_file(repo_id: str, remote_path: str, target: Path) -> None:
@@ -58,14 +129,17 @@ def _download_hf_snapshot(repo_id: str, target_dir: Path) -> None:
 def _check_entry(entry: dict[str, Any]) -> tuple[bool, list[str]]:
     missing: list[str] = []
     source = entry["source"]
-    if source == "huggingface_snapshot":
+    if source == "ollama":
+        if not _ollama_present(entry["model"]):
+            missing.append(entry["model"])
+    elif source == "huggingface_snapshot":
         target_dir = REPO_ROOT / entry["local_dir"]
         if not target_dir.is_dir() or not any(target_dir.iterdir()):
             missing.append(entry["local_dir"])
     else:
         for f in entry.get("files") or []:
             p = REPO_ROOT / f["local"]
-            if not p.is_file() or p.stat().st_size == 0:
+            if not _verified(p, f):
                 missing.append(f["local"])
     return (not missing), missing
 
@@ -115,20 +189,30 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[DRY-RUN] {mid} ({src}) -> missing: {', '.join(missing)}")
             continue
         print(f"[FETCH] {mid} ({src}) ...")
-        if src == "huggingface_snapshot":
+        if src == "ollama":
+            subprocess.run(
+                ["ollama", "pull", entry["model"]], check=True, timeout=1800,
+                env={**os.environ, "OLLAMA_HOST": "127.0.0.1:11434"},
+            )
+        elif src == "huggingface_snapshot":
             _download_hf_snapshot(entry["repo_id"], REPO_ROOT / entry["local_dir"])
         elif src == "huggingface":
             for f in entry["files"]:
                 target = REPO_ROOT / f["local"]
-                if target.is_file() and target.stat().st_size > 0:
+                if _verified(target, f):
                     continue
                 _download_hf_file(entry["repo_id"], f["remote"], target)
         elif src == "http":
             for f in entry["files"]:
                 target = REPO_ROOT / f["local"]
-                if target.is_file() and target.stat().st_size > 0:
+                if _verified(target, f):
                     continue
-                _download_http(f["url"], target)
+                if target.exists() and target.stat().st_size:
+                    raise ValueError(f"Existing file failed verification: {target}")
+                _download_http(f, target)
+        verified, missing = _check_entry(entry)
+        if not verified:
+            raise RuntimeError(f"Installation incomplete: {missing}")
         print(f"[OK] {mid}")
     return 0
 

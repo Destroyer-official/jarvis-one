@@ -1,39 +1,52 @@
-import { useState } from 'react';
-import { ThreeCanvas } from './components/ThreeCanvas';
+import { lazy, Suspense, useState } from 'react';
 import { PaperCard } from './components/PaperCard';
-import { ProposalView } from './components/ProposalView';
-import { CAUSALPage } from './components/CAUSALPage';
 import { SynthesisViewer } from './components/SynthesisViewer';
-import { MOCK_PAPERS, type AGIPaper } from './lib/data';
+import { CATALOG, type AGIPaper } from './lib/data';
 import { motion, AnimatePresence } from 'framer-motion';
+
+const CAUSALPage = lazy(() => import('./components/CAUSALPage').then(m => ({ default: m.CAUSALPage })));
+const ProposalView = lazy(() => import('./components/ProposalView').then(m => ({ default: m.ProposalView })));
+const ThreeCanvas = lazy(() => import('./components/ThreeCanvas').then(m => ({ default: m.ThreeCanvas })));
 
 type AppView = 'grid' | 'proposal' | 'causal';
 
 function App() {
+  const [showBackground] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [view, setView] = useState<AppView>('grid');
+  const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(12);
+  const query = search.trim().toLowerCase();
+  const matches = CATALOG.filter(paper =>
+    !query || [paper.id, paper.title, paper.abstract, paper.year, ...paper.authors]
+      .join(' ').toLowerCase().includes(query)
+  );
   const [selectedPaper, setSelectedPaper] = useState<AGIPaper | null>(null);
   return (
     <div className="relative min-h-screen">
-      {view !== 'causal' && <ThreeCanvas />}
+      {showBackground && view !== 'causal' && (
+        <Suspense fallback={null}><ThreeCanvas /></Suspense>
+      )}
 
       {view === 'causal' ? (
-        <CAUSALPage />
+        <Suspense fallback={<p role="status">Loading architecture...</p>}>
+          <CAUSALPage onClose={() => setView('grid')} onRead={() => setView('proposal')} />
+        </Suspense>
       ) : (
         <main className="relative z-20 container mx-auto px-6 py-24">
           <motion.header 
             initial={{ opacity: 0, y: -50 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.8, ease: "easeOut" }}
-            className="mb-24 flex flex-col items-center text-center"
+            className="mb-10 flex flex-col items-center text-center"
           >
             <div className="inline-block glass-panel px-6 py-2 text-primary font-mono text-sm tracking-[0.2em] mb-8">
-              AUTHORITATIVE ANALYTICAL FRAMEWORK
+              JARVIS ONE / LOCAL LIBRARY
             </div>
-            <h1 className="text-6xl md:text-8xl font-black mb-6 tracking-tighter text-glow bg-clip-text text-transparent bg-gradient-to-br from-white via-blue-100 to-blue-900">
-              DETERMINISTIC AGI<br/>INFERENCE TERMINAL
+            <h1 className="text-5xl md:text-7xl font-black mb-6 tracking-tighter text-glow bg-clip-text text-transparent bg-gradient-to-br from-white via-blue-100 to-blue-900">
+              Research library
             </h1>
             <p className="max-w-2xl text-lg text-gray-400 font-mono mb-8">
-              Systematic survey of 2024-2026 Test-Time Scaling & Mathematical Proof Generation Architectures.
+              Browse the local research catalog and read the bundled papers. Catalog metrics are unverified.
             </p>
 
             <div className="flex flex-col sm:flex-row gap-4 justify-center">
@@ -65,6 +78,20 @@ function App() {
             </div>
           </motion.header>
 
+          {view === 'grid' && (
+            <div className="mb-8 flex flex-wrap items-center gap-4">
+              <input
+                aria-label="Search catalog"
+                type="search"
+                placeholder="Search titles, authors, years or IDs"
+                className="min-w-0 grow rounded-xl border border-white/20 bg-slate-950/70 px-5 py-4 text-white focus:border-blue-400"
+                value={search}
+                onChange={event => { setSearch(event.target.value); setLimit(12); }}
+              />
+              <span role="status" className="text-sm text-blue-200">{matches.length} records</span>
+              {query && <button onClick={() => setSearch('')} className="p-3 text-blue-200">Clear</button>}
+            </div>
+          )}
           <AnimatePresence mode="wait">
             {view === 'grid' ? (
               <motion.div 
@@ -75,7 +102,7 @@ function App() {
                 transition={{ duration: 0.4 }}
                 className="grid grid-cols-1 xl:grid-cols-2 gap-12"
               >
-                {MOCK_PAPERS.map((paper, index) => (
+                {matches.slice(0, limit).map((paper, index) => (
                    <PaperCard 
                      key={paper.id} 
                      paper={paper} 
@@ -85,9 +112,16 @@ function App() {
                 ))}
               </motion.div>
             ) : (
-               <ProposalView key="proposal" onClose={() => setView('grid')} />
+               <Suspense key="proposal" fallback={<p role="status">Loading research paper...</p>}>
+                 <ProposalView onClose={() => setView('grid')} />
+               </Suspense>
             )}
           </AnimatePresence>
+          {view === 'grid' && matches.length > limit && (
+            <button className="mx-auto mt-10 block rounded-full border border-blue-300/40 px-8 py-3 hover:bg-blue-800/30" onClick={() => setLimit(limit + 12)}>
+              Show more records
+            </button>
+          )}
         </main>
       )}
 

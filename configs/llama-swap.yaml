@@ -2,7 +2,8 @@
 # Runs strictly on loopback 127.0.0.1:8080 (pass `-listen 127.0.0.1:8080`).
 # Uses existing GGUF weights in place without duplicating files.
 
-healthCheckTimeout: 60
+# Cold Vulkan loads on shared GPU memory can exceed one minute.
+healthCheckTimeout: 120
 
 macros:
   "vulkan-base": >-
@@ -43,7 +44,7 @@ models:
             enable_thinking: true
 
   gguf-brain:
-    ttl: 300
+    ttl: 0
     aliases:
       - gguf-local
     cmd: >-
@@ -57,7 +58,7 @@ models:
             enable_thinking: false
         gguf-brain:
           chat_template_kwargs:
-            enable_thinking: false
+            enable_thinking: true
 
   vision_vlm:
     ttl: 180
@@ -85,7 +86,7 @@ hooks:
   on_startup:
     preload:
       - gguf-fast
-      - gguf-lfm
+      - gguf-brain
 
 matrix:
   vars:
@@ -98,13 +99,14 @@ matrix:
     r: reranker
   evict_costs:
     e: 60
+    b: 55
     f: 50
-    l: 40
+    l: 20
     r: 10
     v: 5
     c: 5
-    b: 5
   sets:
+    brain_chat: "e & f & b"
     fast_vision: "e & f & l & v"
     heavy_work: "e & f & (c | b)"
-    rag_rerank: "e & f & l & r"
+    rag_rerank: "e & f & b & r"

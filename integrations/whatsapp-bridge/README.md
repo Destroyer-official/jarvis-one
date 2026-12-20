@@ -176,7 +176,7 @@ Payload POSTed to the gateway:
  "forwarded":false,"quoted":false,"group":false}
 ```
 
-Gateway POST timeout is 5 s, single attempt (no retry loop; dedup makes a
+Gateway POST timeout defaults to 120 s, single attempt (no retry loop; dedup makes a
 WhatsApp redelivery safe). Response `reply` is sent back in 4000-char slices.
 
 ## Control server (`127.0.0.1` only)
@@ -229,11 +229,7 @@ calls get HTTP 401.
 
 ## Reconnect, circuit breaker, shutdown
 
-- Exponential backoff 1 s → 60 s cap with jitter; attempt counter resets on
-  a successful `open`.
-- **Circuit breaker:** 10 failed reconnects within 10 minutes ⇒ reconnects
-  stop entirely, logged loudly. Fix the cause and restart the bridge
-  manually (also reduces WhatsApp ban risk from logout storms).
+- Ten failures in ten minutes pause reconnects. If every failure is a 408 network timeout and gateway authentication has not failed, the bridge makes one probe after 15 minutes. A failed probe or mixed failures require manual restart.
 - `loggedOut` (401) ⇒ no reconnect; follow the revoke/re-pair steps above.
 - `SIGINT`/`SIGTERM` close the socket and control server gracefully.
 
