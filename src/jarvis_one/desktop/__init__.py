@@ -14,4 +14,9 @@ from __future__ import annotations
 __all__ = [
     "win32_actuation",
     "screen_overlay",
+    "privacy_guard",
+    "uia_delta",
+    "live_vision_bus",
+    "stream_executor",
+    "preact_fsm",
 ]

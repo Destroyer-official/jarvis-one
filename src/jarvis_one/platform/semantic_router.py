@@ -114,6 +114,48 @@ class SemanticRouter:
         self._entries: dict[str, RouteEntry] = {}
         self._lexical_vecs: dict[str, list[float]] = {}
         self._dense_vecs: dict[str, list[float]] = {}
+        self._preact_store: Any = None
+
+    def sync_preact_fsms(self, fsm_dir: Any = None) -> int:
+        """Index compiled PreAct state machines (`skills/gui_fsm/*.json`) into Layer 0."""
+        try:
+            from jarvis_one.desktop.preact_fsm import PreActStore  # noqa: PLC0415
+
+            store = PreActStore(fsm_dir=fsm_dir)
+            self._preact_store = store
+            count = 0
+            for fsm in store.list_fsms():
+                self.register(
+                    RouteEntry(
+                        name=fsm.slug,
+                        description=f"PreAct compiled GUI FSM: {fsm.name} ({fsm.goal_pattern})",
+                        kind="preact_fsm",
+                        category="automation",
+                        examples=tuple(fsm.examples or [fsm.goal_pattern]),
+                        metadata={"goal_pattern": fsm.goal_pattern, "slot_names": list(fsm.slot_names), "llm_calls": 0},
+                    )
+                )
+                count += 1
+            return count
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def match_preact_fsm(self, query: str) -> Optional[dict[str, Any]]:
+        """Layer 0 zero-LLM PreAct FSM match returning `{fsm, slots, llm_calls: 0}` or None."""
+        store = self._preact_store
+        if store is None:
+            try:
+                from jarvis_one.desktop.preact_fsm import PreActStore  # noqa: PLC0415
+
+                store = PreActStore()
+                self._preact_store = store
+            except Exception:  # noqa: BLE001
+                return None
+        hit = store.match_goal(query)
+        if hit is None:
+            return None
+        fsm, slots = hit
+        return {"fsm": fsm, "slots": slots, "slug": fsm.slug, "llm_calls": 0}
 
     def register(self, entry: RouteEntry) -> None:
         key = f"{entry.kind}:{entry.name}"

@@ -362,6 +362,15 @@ class SleepTimeCompute:
         with self._connect() as conn:
             conn.execute("PRAGMA optimize")
 
+        # 5. GUI-HARVEST recurring failure scan during idle maintenance (zero GPU cost)
+        gui_harvest_report: dict[str, Any] = {}
+        try:
+            from .critic_harness import HarnessEvolver  # noqa: PLC0415
+
+            gui_harvest_report = HarnessEvolver().propose_gui_harvest_updates(min_occurrences=2)
+        except Exception:  # noqa: BLE001
+            gui_harvest_report = {}
+
         return {
             "ok": True,
             "brief_id": saved["id"],
@@ -372,4 +381,5 @@ class SleepTimeCompute:
             "timeline_pruned": timeline_pruned,
             "audit_rotated": audit_rotated,
             "decay": decay_res,
+            "gui_harvest": gui_harvest_report,
         }

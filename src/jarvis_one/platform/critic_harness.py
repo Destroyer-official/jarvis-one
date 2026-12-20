@@ -63,6 +63,7 @@ class GroundedCritic:
                     recommendation TEXT NOT NULL,
                     stage TEXT DEFAULT 'symbolic',
                     recovered INTEGER DEFAULT 0,
+                    gui_evidence_json TEXT DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS harness_configs (
@@ -91,6 +92,10 @@ class GroundedCritic:
                 );
                 """
             )
+            # Safe additive migration for existing DBs created before GUI-HARVEST
+            cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(critic_events)").fetchall()}
+            if "gui_evidence_json" not in cols:
+                conn.execute("ALTER TABLE critic_events ADD COLUMN gui_evidence_json TEXT DEFAULT '{}'")
 
     def log_atif_trace(
         self,
@@ -170,6 +175,77 @@ class GroundedCritic:
             "recommendation": rec,
             "stage": "symbolic",
             "created_at": now,
+        }
+
+    def log_gui_failure(
+        self,
+        *,
+        fsm_slug: str,
+        state_id: str,
+        predicate: Optional[dict[str, Any]] = None,
+        reason: str = "",
+        uia_delta: str = "",
+        failure_crop_path: str = "",
+        run_id: str = "",
+    ) -> dict[str, Any]:
+        """GUI-HARVEST: log structured GUI predicate/action failure evidence into critic_events."""
+        evidence = {
+            "fsm_slug": str(fsm_slug or ""),
+            "state_id": str(state_id or ""),
+            "predicate": dict(predicate or {}),
+            "uia_delta": str(uia_delta or "")[:400],
+            "failure_crop_path": str(failure_crop_path or ""),
+        }
+        err = f"gui_harvest[{fsm_slug}:{state_id}] {reason}"[:500]
+        rec = "Refresh UIA snapshot/VisualSkill crop or recompile PreAct state predicate via stream_executor."
+        now = _now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO critic_events (run_id, tool, failure_class, error, recommendation, stage, recovered, gui_evidence_json, created_at) "
+                "VALUES (?, ?, 'gui_predicate_mismatch', ?, ?, 'gui_harvest', 0, ?, ?)",
+                (str(run_id or ""), f"preact:{fsm_slug}", err, rec, json.dumps(evidence, default=str), now),
+            )
+            cid = int(cur.lastrowid or 0)
+        return {"id": cid, "fsm_slug": fsm_slug, "state_id": state_id, "reason": reason, "evidence": evidence, "created_at": now}
+
+    def gui_harvest_summary(self, *, min_occurrences: int = 2, limit: int = 50) -> dict[str, Any]:
+        """Aggregate recurring GUI-HARVEST failure patterns for idle maintenance."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, tool, error, gui_evidence_json, created_at FROM critic_events "
+                "WHERE stage = 'gui_harvest' OR failure_class = 'gui_predicate_mismatch' "
+                "ORDER BY id DESC LIMIT ?",
+                (max(1, min(int(limit), 200)),),
+            ).fetchall()
+        counts: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            try:
+                ev = json.loads(str(r["gui_evidence_json"] or "{}"))
+            except Exception:  # noqa: BLE001
+                ev = {}
+            key = f"{ev.get('fsm_slug', r['tool'])}:{ev.get('state_id', 'unknown')}"
+            entry = counts.setdefault(
+                key,
+                {
+                    "pattern": key,
+                    "fsm_slug": str(ev.get("fsm_slug") or ""),
+                    "state_id": str(ev.get("state_id") or ""),
+                    "count": 0,
+                    "sample_error": str(r["error"] or "")[:200],
+                    "sample_crop": str(ev.get("failure_crop_path") or ""),
+                    "last_seen": str(r["created_at"] or ""),
+                },
+            )
+            entry["count"] += 1
+        recurring = sorted(
+            (v for v in counts.values() if v["count"] >= max(1, int(min_occurrences))),
+            key=lambda x: x["count"],
+            reverse=True,
+        )
+        return {
+            "total_gui_failures": len(rows),
+            "unique_patterns": len(counts),
+            "recurring": recurring,
         }
 
     async def diagnose_with_fallback_llm(
@@ -612,4 +688,56 @@ class HarnessEvolver:
             "config": best_cfg,
             "metrics": metrics_payload,
             "reason": reason,
+        }
+
+    def propose_gui_harvest_updates(
+        self,
+        *,
+        min_occurrences: int = 2,
+        verify_pytest_cmd: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """Identify recurring GUI-HARVEST patterns and emit test-gated FSM/harness proposals.
+
+        Any applied code/FSM mutation must be guarded by frozen `pytest` + git checkpoint
+        rollback (`git rev-parse HEAD` / `git checkout -- <path>`).
+        """
+        import subprocess  # noqa: PLC0415
+
+        summary = self.critic.gui_harvest_summary(min_occurrences=min_occurrences)
+        proposals: list[dict[str, Any]] = []
+        for pat in summary.get("recurring") or []:
+            proposals.append(
+                {
+                    "fsm_slug": pat["fsm_slug"],
+                    "state_id": pat["state_id"],
+                    "count": pat["count"],
+                    "action": "refresh_predicate_or_visual_crop",
+                    "reason": pat["sample_error"],
+                    "sample_crop": pat["sample_crop"],
+                    "requires_pytest_gate": True,
+                }
+            )
+        checkpoint_sha = ""
+        try:
+            cp = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5)
+            if cp.returncode == 0:
+                checkpoint_sha = cp.stdout.strip()
+        except Exception:  # noqa: BLE001
+            checkpoint_sha = ""
+
+        pytest_ok: Optional[bool] = None
+        if verify_pytest_cmd:
+            try:
+                pr = subprocess.run(verify_pytest_cmd, capture_output=True, text=True, timeout=60)
+                pytest_ok = pr.returncode == 0
+            except Exception:  # noqa: BLE001
+                pytest_ok = False
+
+        return {
+            "ok": True,
+            "git_checkpoint": checkpoint_sha,
+            "pytest_gate_passed": pytest_ok,
+            "rollback_ready": bool(checkpoint_sha),
+            "summary": summary,
+            "proposals": proposals,
         }
