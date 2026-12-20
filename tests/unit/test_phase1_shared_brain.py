@@ -250,8 +250,14 @@ def test_http_mcp_security_cross_ai_sync_and_concurrent_writers(tmp_path: Path):
         "brain_pc_search",
         "brain_code_search",
         "brain_status",
+        "desktop_observe",
+        "desktop_run_task",
+        "desktop_act",
+        "desktop_point",
+        "desktop_set_mode",
+        "desktop_stop",
     ]
-    assert len(BRAIN_TOOL_DEFINITIONS) == 7
+    assert len(BRAIN_TOOL_DEFINITIONS) == 13
 
     # 5. Cross-AI write (vscode) -> recalled by WorklistOrchestrator -> superseded (jarvis-hud) -> vscode sees only updated fact
     r_w1 = client.post(
