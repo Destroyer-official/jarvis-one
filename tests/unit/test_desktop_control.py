@@ -6,9 +6,13 @@ short-circuits every input path before it reaches pyautogui/pywin32.
 
 from __future__ import annotations
 
+import os
+import sys
+
 import pytest
 
-pytest.importorskip("pyautogui")
+if sys.platform != "win32" and not os.environ.get("DISPLAY"):
+    pytest.skip("headless environment without DISPLAY", allow_module_level=True)
 
 from jarvis_one.skills.desktop_control import DesktopControlModule, WindowInfo
 
