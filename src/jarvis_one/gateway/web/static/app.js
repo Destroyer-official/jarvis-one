@@ -236,6 +236,7 @@ function switchView(name) {
     loadBriefAndSkills();
     loadGepaStatus();
     loadBiomimeticStatus();
+    loadBiomimeticGraph();
   } else if (name === "plugins") {
     loadPlugins();
     loadSchedules();
@@ -1291,16 +1292,244 @@ async function loadBiomimeticStatus() {
   const box = $("#bio-status-box");
   if (!box) return;
   try {
-    const [bio, har] = await Promise.all([
+    const [bio, har, card] = await Promise.all([
       api("/api/biomimetic/status"),
       api("/api/harness/status").catch(() => null),
+      api("/api/metacognition/scorecard").catch(() => null),
     ]);
     const net = bio?.active_by_network || {};
     const cfg = har?.active || {};
     const errs = Object.entries(har?.critic?.counts_by_class || {}).map(([k, v]) => `${k}:${v}`).join(", ") || "none";
-    box.textContent = `Nets: world=${net.world ?? 0} exp=${net.experience ?? 0} obs=${net.observation ?? 0} opn=${net.opinion ?? 0}\nEdges: ${bio?.edges_total ?? 0} | Superseded: ${bio?.superseded_total ?? 0} | Gate: ${bio?.gate_threshold ?? 0.25}\nHarness: v=${cfg.vector_w ?? 0.55} bm25=${cfg.bm25_w ?? 0.25} g=${cfg.graph_w ?? 0.2} (k=${cfg.top_k ?? 8}) score=${Number(cfg.score || 0).toFixed(3)}\nCritic: ${errs}`;
+    const scLine = card
+      ? `\nScorecard: pass=${(Number(card.first_try_pass_rate || 0) * 100).toFixed(0)}% retries=${Number(card.avg_retries_per_task || 0).toFixed(2)} skills=${(Number(card.learned_skill_hit_rate || 0) * 100).toFixed(0)}% cite=${(Number(card.external_citation_usage || 0) * 100).toFixed(0)}% p50=${card.e2e_latency_p50_ms ?? 0}ms locked=${card.immutable_paths_locked ?? 0}`
+      : "";
+    box.textContent = `Nets: world=${net.world ?? 0} exp=${net.experience ?? 0} obs=${net.observation ?? 0} opn=${net.opinion ?? 0}\nEdges: ${bio?.edges_total ?? 0} | Triples: ${bio?.triples_active ?? 0} | Superseded: ${bio?.superseded_total ?? 0} | Gate: ${bio?.gate_threshold ?? 0.25}\nHarness: v=${cfg.vector_w ?? 0.55} bm25=${cfg.bm25_w ?? 0.25} g=${cfg.graph_w ?? 0.2} (k=${cfg.top_k ?? 8}) score=${Number(cfg.score || 0).toFixed(3)}\nCritic: ${errs}${scLine}`;
   } catch (err) {
     box.textContent = `Biomimetic error: ${err.message}`;
+  }
+}
+
+const BIO_NET_COLORS = {
+  world: "#38e8ff",
+  experience: "#34d399",
+  observation: "#fbbf24",
+  opinion: "#c084fc",
+};
+
+const bioGraphState = {
+  nodes: [],
+  edges: [],
+  selectedId: null,
+  hoverId: null,
+  bound: false,
+};
+
+function layoutBioGraph(nodes, edges, w, h) {
+  const cx = w / 2;
+  const cy = h / 2;
+  const count = nodes.length;
+  const byId = new Map();
+  const positioned = nodes.map((n, i) => {
+    const angle = (2 * Math.PI * i) / Math.max(1, count);
+    const radius = Math.min(w, h) * (0.28 + 0.08 * ((i % 3) - 1));
+    const p = {
+      ...n,
+      x: cx + Math.cos(angle) * radius,
+      y: cy + Math.sin(angle) * radius,
+      vx: 0,
+      vy: 0,
+      r: 4.5 + Math.max(0, Math.min(1, Number(n.importance || 0.5))) * 5.0,
+    };
+    byId.set(p.id, p);
+    return p;
+  });
+
+  const links = [];
+  for (const e of edges) {
+    const a = byId.get(e.src_id);
+    const b = byId.get(e.dst_id);
+    if (a && b && a !== b) links.push({ a, b, type: e.edge_type, weight: Number(e.weight || 1) });
+  }
+
+  // Deterministic offline force settling (no CDN, zero idle CPU loop).
+  const iters = count > 90 ? 35 : 65;
+  for (let step = 0; step < iters; step++) {
+    for (let i = 0; i < count; i++) {
+      const a = positioned[i];
+      for (let j = i + 1; j < count; j++) {
+        const b = positioned[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const d2 = dx * dx + dy * dy + 16;
+        const force = 520 / d2;
+        const fx = dx * force;
+        const fy = dy * force;
+        a.vx -= fx;
+        a.vy -= fy;
+        b.vx += fx;
+        b.vy += fy;
+      }
+    }
+    for (const l of links) {
+      const dx = l.b.x - l.a.x;
+      const dy = l.b.y - l.a.y;
+      const d = Math.hypot(dx, dy) || 1;
+      const pull = (d - 46) * 0.04;
+      const fx = (dx / d) * pull;
+      const fy = (dy / d) * pull;
+      l.a.vx += fx;
+      l.a.vy += fy;
+      l.b.vx -= fx;
+      l.b.vy -= fy;
+    }
+    for (const p of positioned) {
+      p.vx = (p.vx + (cx - p.x) * 0.015) * 0.82;
+      p.vy = (p.vy + (cy - p.y) * 0.015) * 0.82;
+      p.x = Math.max(p.r + 10, Math.min(w - p.r - 10, p.x + p.vx));
+      p.y = Math.max(p.r + 10, Math.min(h - p.r - 10, p.y + p.vy));
+    }
+  }
+  return { positioned, links };
+}
+
+function drawBioGraph() {
+  const canvas = $("#bio-graph-canvas");
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(260, Math.round(rect.width || canvas.width || 520));
+  const h = Math.max(180, Math.round(rect.height || 220));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  if (!bioGraphState.nodes.length) {
+    ctx.fillStyle = "rgba(180, 215, 240, 0.55)";
+    ctx.font = "11px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("No biomimetic nodes yet — save a fact or click Plot.", w / 2, h / 2);
+    return;
+  }
+
+  for (const e of bioGraphState.edges) {
+    const active =
+      bioGraphState.hoverId != null &&
+      (e.a.id === bioGraphState.hoverId || e.b.id === bioGraphState.hoverId);
+    ctx.strokeStyle = active ? "rgba(56, 232, 255, 0.72)" : "rgba(148, 195, 230, 0.24)";
+    ctx.lineWidth = active ? 1.5 : 1;
+    ctx.beginPath();
+    ctx.moveTo(e.a.x, e.a.y);
+    ctx.lineTo(e.b.x, e.b.y);
+    ctx.stroke();
+  }
+
+  const focusId = bioGraphState.hoverId ?? bioGraphState.selectedId;
+  for (const n of bioGraphState.nodes) {
+    const color = BIO_NET_COLORS[n.network] || "#94a3b8";
+    const isFocus = n.id === focusId;
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, isFocus ? n.r + 2.2 : n.r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.globalAlpha = focusId == null || isFocus ? 0.92 : 0.45;
+    ctx.fill();
+    if (isFocus) {
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = "#f8fafc";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // Crisp short labels for highest-importance or focused nodes.
+  const labels = bioGraphState.nodes.slice(0, 10);
+  ctx.font = "10px monospace";
+  ctx.textAlign = "left";
+  for (const n of labels) {
+    if (n.id === focusId) continue;
+    ctx.fillStyle = "rgba(220, 240, 255, 0.75)";
+    ctx.fillText(String(n.label || "").slice(0, 18), n.x + n.r + 4, n.y + 3);
+  }
+  const focused = bioGraphState.nodes.find((n) => n.id === focusId);
+  if (focused) {
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillText(String(focused.label || "").slice(0, 28), focused.x + focused.r + 6, focused.y + 3);
+  }
+}
+
+function updateBioGraphDetail(n) {
+  const detail = $("#bio-graph-detail");
+  if (!detail) return;
+  if (!n) {
+    detail.textContent = `${bioGraphState.nodes.length} active node(s) · ${bioGraphState.edges.length} edge(s) — hover or click any node to inspect.`;
+    return;
+  }
+  detail.textContent = `[${n.network} | ring ${n.trust_ring} | ${n.wing}] ${n.label} (imp=${n.importance}, conf=${n.confidence}): ${n.content}`;
+}
+
+function bindBioGraphEvents() {
+  if (bioGraphState.bound) return;
+  const canvas = $("#bio-graph-canvas");
+  if (!canvas) return;
+  bioGraphState.bound = true;
+
+  const hitTest = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const y = ev.clientY - rect.top;
+    for (let i = bioGraphState.nodes.length - 1; i >= 0; i--) {
+      const n = bioGraphState.nodes[i];
+      if (Math.hypot(x - n.x, y - n.y) <= n.r + 5) return n;
+    }
+    return null;
+  };
+
+  canvas.addEventListener("mousemove", (ev) => {
+    const hit = hitTest(ev);
+    const nextId = hit ? hit.id : null;
+    if (nextId !== bioGraphState.hoverId) {
+      bioGraphState.hoverId = nextId;
+      drawBioGraph();
+      updateBioGraphDetail(hit || bioGraphState.nodes.find((n) => n.id === bioGraphState.selectedId) || null);
+    }
+  });
+  canvas.addEventListener("mouseleave", () => {
+    if (bioGraphState.hoverId != null) {
+      bioGraphState.hoverId = null;
+      drawBioGraph();
+      updateBioGraphDetail(bioGraphState.nodes.find((n) => n.id === bioGraphState.selectedId) || null);
+    }
+  });
+  canvas.addEventListener("click", (ev) => {
+    const hit = hitTest(ev);
+    bioGraphState.selectedId = hit ? hit.id : null;
+    drawBioGraph();
+    updateBioGraphDetail(hit);
+  });
+}
+
+async function loadBiomimeticGraph() {
+  const canvas = $("#bio-graph-canvas");
+  if (!canvas) return;
+  bindBioGraphEvents();
+  try {
+    const data = await api("/api/biomimetic/graph?max_nodes=80&max_edges=160");
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(260, Math.round(rect.width || canvas.width || 520));
+    const h = Math.max(180, Math.round(rect.height || 220));
+    const { positioned, links } = layoutBioGraph(data?.nodes || [], data?.edges || [], w, h);
+    bioGraphState.nodes = positioned;
+    bioGraphState.edges = links;
+    drawBioGraph();
+    updateBioGraphDetail(null);
+  } catch (err) {
+    const detail = $("#bio-graph-detail");
+    if (detail) detail.textContent = `Graph unavailable: ${err.message}`;
   }
 }
 
@@ -2114,13 +2343,14 @@ function bindUI() {
       if (box) box.textContent = `GEPA eval error: ${err.message}`;
     }
   });
+  $("#bio-graph-refresh-btn")?.addEventListener("click", () => { loadBiomimeticGraph(); });
   $("#bio-decay-btn")?.addEventListener("click", async () => {
     const box = $("#bio-status-box");
     if (box) box.textContent = "Running biomimetic decay & consolidation…";
     try {
       const res = await api("/api/biomimetic/consolidate", { method: "POST", body: JSON.stringify({}) });
       showAlert(`Consolidated: decayed=${res?.decayed ?? 0}, pruned=${res?.pruned ?? 0}`, "ok");
-      await loadBiomimeticStatus();
+      await Promise.all([loadBiomimeticStatus(), loadBiomimeticGraph()]);
     } catch (err) {
       if (box) box.textContent = `Consolidate error: ${err.message}`;
     }

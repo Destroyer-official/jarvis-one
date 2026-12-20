@@ -187,3 +187,47 @@ def test_forge_immutable_guard_atif_wiring_evolve_blocks_and_routes(tmp_path: Pa
     assert "/api/knowledge/ingest" in route_paths
     assert "/api/sleep/consolidate" in route_paths
 
+
+def test_phase4_closed_loop_experience_audit_worklist_mining_and_skill_lock(tmp_path: Path):
+    import sqlite3
+
+    # 1. Experience node distillation + audit log rotation
+    bio = BiomimeticMemory(db_path=tmp_path / "bio.sqlite")
+    bio.retain(
+        "fixed chroma lock via single owner mcp",
+        network="experience", entity="chromadb", slot="lock_fix",
+        trust_ring=1, bypass_gate=True,
+    )
+    audit_db = tmp_path / "audit.sqlite"
+    acon = sqlite3.connect(str(audit_db))
+    acon.execute("CREATE TABLE audit_events (id INTEGER PRIMARY KEY AUTOINCREMENT, msg TEXT)")
+    acon.executemany("INSERT INTO audit_events (msg) VALUES (?)", [(f"row-{i}",) for i in range(150)])
+    acon.commit()
+    acon.close()
+
+    sc = SleepTimeCompute(db_path=tmp_path / "wb.sqlite")
+    res = sc.consolidate_and_maintain(biomimetic=bio, audit_db=audit_db, max_audit_rows=100)
+    assert res["ok"] is True
+    assert res["audit_rotated"] == 50
+    assert "fixed chroma lock" in sc.get_latest()["brief"]
+
+    # 2. worklists.sqlite failed execution_audit rows mined into GEPA cases
+    wl_db = tmp_path / "worklists.sqlite"
+    wcon = sqlite3.connect(str(wl_db))
+    wcon.execute("CREATE TABLE execution_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT, status TEXT, error TEXT)")
+    wcon.execute("INSERT INTO execution_audit (tool, status, error) VALUES ('system.shell', 'failed', 'timeout exceeded 30s')")
+    wcon.commit()
+    wcon.close()
+    ev = HarnessEvolver(db_path=tmp_path / "critic.sqlite")
+    mined = ev.mine_gepa_cases(limit=10, worklists_db=wl_db)
+    assert any(m["source"] == "worklists_sqlite" and m["tool"] == "system.shell" for m in mined)
+
+    # 3. SkillLoop refuses immutable targets
+    sl = SkillLoop(skills_dir=tmp_path / "skills", db_path=tmp_path / "skills.sqlite")
+    blk = sl.gepa_evolve_hints(
+        [{"tool": "x", "lesson": "y"}],
+        hints_file=Path("src/jarvis_one/platform/delete_guard.py"),
+    )
+    assert blk["ok"] is False and blk.get("blocked") is True
+
+

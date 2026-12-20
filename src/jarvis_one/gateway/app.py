@@ -456,6 +456,33 @@ async def lifespan(app: FastAPI):
             timeline_task = asyncio.create_task(timeline_inst.run_loop())
         except Exception as exc:  # noqa: BLE001
             logger.debug("ActivityTimeline init skipped: %s", exc)
+        # Idle 6-layer Sleep-Time maintenance loop (default every 30 min, zero GPU cost).
+        sleep_task = None
+        try:
+            orch_cfg = settings.get("orchestrator") if isinstance(settings.get("orchestrator"), dict) else {}
+            sleep_interval_s = max(60.0, float(orch_cfg.get("sleep_interval_s", 1800.0)))
+
+            async def _idle_sleep_loop():
+                while True:
+                    await asyncio.sleep(sleep_interval_s)
+                    try:
+                        sc_ref = getattr(orchestrator, "sleep_compute", None)
+                        bio_ref = getattr(orchestrator, "biomimetic", None) or getattr(memory, "biomimetic", None)
+                        if sc_ref is not None:
+                            await asyncio.to_thread(
+                                sc_ref.consolidate_and_maintain,
+                                memory,
+                                timeline=timeline_inst,
+                                biomimetic=bio_ref,
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("Idle sleep consolidation skipped: %s", exc)
+
+            sleep_task = asyncio.create_task(_idle_sleep_loop())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Idle sleep loop skipped: %s", exc)
+    else:
+        sleep_task = None
 
     logger.info(
         "Gateway started: integrated=%s modules=%d/%d plugins_discovered=%d "
@@ -472,6 +499,8 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    if sleep_task is not None:
+        sleep_task.cancel()
     if timeline_inst is not None:
         timeline_inst.stop()
     if timeline_task is not None:

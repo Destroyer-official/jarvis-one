@@ -264,8 +264,19 @@ class SkillLoop:
         hints_file: Optional[Path] = None,
         gate_fn: Optional[Callable[[], tuple[bool, str]]] = None,
     ) -> dict[str, Any]:
-        """Offline reflective hint evolution gated strictly by `gate_fn` with auto-rollback."""
+        """Offline reflective hint evolution gated strictly by `gate_fn` with immutable lock, WikiSkill log & auto-rollback."""
+        from .critic_harness import append_wikiskill_log, is_immutable_path
+
         target = Path(hints_file) if hints_file else (DATA_DIR / "memory" / "gepa_hints.json")
+        if is_immutable_path(str(target)):
+            return {
+                "ok": False,
+                "updated": False,
+                "blocked": True,
+                "rolled_back": False,
+                "gate_detail": f"immutable path locked: {target}",
+                "hints": [],
+            }
         target.parent.mkdir(parents=True, exist_ok=True)
         prev_text: Optional[str] = target.read_text(encoding="utf-8") if target.is_file() else None
 
@@ -312,6 +323,16 @@ class SkillLoop:
                 "VALUES (?, ?, ?, ?, ?)",
                 (f"{len(lessons[:20])} reflective hints", int(gate_passed), int(rolled_back), gate_detail[:300], payload["updated_at"]),
             )
+        try:
+            append_wikiskill_log(
+                target=str(target.name),
+                mutation=f"{len(lessons[:20])} reflective hints",
+                score_delta=0.0 if not rolled_back else -0.001,
+                accepted=gate_passed,
+                reason=gate_detail,
+            )
+        except Exception:  # noqa: BLE001
+            pass
         return {
             "ok": gate_passed,
             "updated": gate_passed,

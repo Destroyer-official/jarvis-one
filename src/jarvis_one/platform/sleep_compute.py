@@ -222,17 +222,20 @@ class SleepTimeCompute:
         *,
         timeline: Any = None,
         biomimetic: Any = None,
+        audit_db: Optional[Path] = None,
+        max_audit_rows: int = 5000,
     ) -> dict[str, Any]:
-        """6-layer idle Sleep-Time maintenance: ACE deltas, HGP triples, Foresight expiry, decay, PRAGMA optimize."""
+        """6-layer idle Sleep-Time maintenance: experience+timeline ACE deltas, HGP triples, Foresight expiry, decay, audit rotation & PRAGMA optimize."""
         bio = biomimetic or (getattr(memory, "biomimetic", None) if memory is not None else None)
         deltas: list[str] = []
         triples_added = 0
         links_added = 0
         expired_count = 0
+        audit_rotated = 0
         decay_res: dict[str, Any] = {}
         timeline_pruned = 0
 
-        # 1. Distill recent semantic facts & timeline activity into ACE deltas + HGP triples
+        # 1a. Distill recent semantic facts into ACE deltas + HGP triples
         if memory is not None:
             sem = getattr(memory, "semantic", None)
             if sem is not None and hasattr(sem, "get_facts"):
@@ -251,6 +254,28 @@ class SleepTimeCompute:
                                 triples_added += 1
                 except Exception:  # noqa: BLE001
                     pass
+
+        # 1b. Distill recent biomimetic experience nodes (Ring 0/1 only — never Ring 3 external)
+        if bio is not None:
+            try:
+                with bio._connect() as conn:
+                    exp_rows = conn.execute(
+                        "SELECT entity, slot, content FROM nodes "
+                        "WHERE network = 'experience' AND superseded_at IS NULL AND quarantined = 0 AND trust_ring <= 1 "
+                        "ORDER BY id DESC LIMIT 6"
+                    ).fetchall()
+                for er in exp_rows:
+                    txt = str(er["content"] or "").strip()[:120]
+                    if txt:
+                        deltas.append(f"- [exp] {txt}")
+                        ent = str(er["entity"] or "").strip()
+                        slt = str(er["slot"] or "").strip()
+                        if ent and slt and hasattr(bio, "add_triple"):
+                            tr = bio.add_triple(ent, slt.upper(), txt, wing="global_user", source_agent="sleep_compute", trust_ring=1)
+                            if tr.get("ok") and not tr.get("deduplicated") and not tr.get("blocked"):
+                                triples_added += 1
+            except Exception:  # noqa: BLE001
+                pass
 
         if timeline is not None and hasattr(timeline, "search"):
             try:
@@ -316,7 +341,24 @@ class SleepTimeCompute:
         merged_brief = self.merge_working_brief_deltas(latest.get("brief", ""), deltas)
         saved = self.save_brief(merged_brief, source_mode="sleep_ace_delta", fact_count=len(deltas))
 
-        # 4. Run PRAGMA optimize on working_brief DB
+        # 4. Safe audit log rotation (keep newest max_audit_rows) & PRAGMA optimize
+        target_audit = Path(audit_db) if audit_db else (DATA_DIR / "logs" / "audit.sqlite")
+        if target_audit.is_file():
+            try:
+                acon = sqlite3.connect(str(target_audit), timeout=10.0)
+                acon.execute("PRAGMA journal_mode=WAL")
+                acon.execute("PRAGMA busy_timeout=5000")
+                cur = acon.execute(
+                    "DELETE FROM audit_events WHERE id NOT IN (SELECT id FROM audit_events ORDER BY id DESC LIMIT ?)",
+                    (max(100, int(max_audit_rows)),),
+                )
+                audit_rotated = int(cur.rowcount or 0)
+                acon.commit()
+                acon.execute("PRAGMA optimize")
+                acon.close()
+            except Exception:  # noqa: BLE001
+                pass
+
         with self._connect() as conn:
             conn.execute("PRAGMA optimize")
 
@@ -328,5 +370,6 @@ class SleepTimeCompute:
             "links_added": links_added,
             "foresight_expired": expired_count,
             "timeline_pruned": timeline_pruned,
+            "audit_rotated": audit_rotated,
             "decay": decay_res,
         }

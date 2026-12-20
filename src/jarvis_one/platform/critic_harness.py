@@ -366,9 +366,10 @@ class HarnessEvolver:
             d["metrics"] = {}
         return d
 
-    def mine_gepa_cases(self, *, limit: int = 25) -> list[dict[str, Any]]:
-        """Auto-mine real failed critic_events into structured GEPA regression cases."""
-        events = self.critic.history(limit=max(1, min(int(limit or 25), 100))).get("events") or []
+    def mine_gepa_cases(self, *, limit: int = 25, worklists_db: Optional[Path] = None) -> list[dict[str, Any]]:
+        """Auto-mine real failed critic_events AND worklists execution_audit rows into GEPA regression cases."""
+        cap = max(1, min(int(limit or 25), 100))
+        events = self.critic.history(limit=cap).get("events") or []
         mined: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for ev in events:
@@ -389,6 +390,38 @@ class HarnessEvolver:
                     "recovered": bool(ev.get("recovered")),
                 }
             )
+        wdb = Path(worklists_db) if worklists_db else (DATA_DIR / "worklists" / "worklists.sqlite")
+        if wdb.is_file() and len(mined) < cap:
+            try:
+                conn = sqlite3.connect(str(wdb), timeout=5.0)
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    "SELECT id, tool, error FROM execution_audit WHERE status = 'failed' AND error != '' ORDER BY id DESC LIMIT ?",
+                    (cap,),
+                ).fetchall()
+                conn.close()
+                for r in rows:
+                    tool = str(r["tool"] or "").strip()
+                    err = str(r["error"] or "")[:180]
+                    key = (tool, err[:40].lower())
+                    if not tool or key in seen:
+                        continue
+                    seen.add(key)
+                    mined.append(
+                        {
+                            "id": f"wl-{r['id']}",
+                            "source": "worklists_sqlite",
+                            "tool": tool,
+                            "failure_class": "execution_failure",
+                            "error_excerpt": err,
+                            "expected_fix": "Verify tool arguments/preconditions before retry.",
+                            "recovered": False,
+                        }
+                    )
+                    if len(mined) >= cap:
+                        break
+            except Exception:  # noqa: BLE001
+                pass
         return mined
 
     def metacognitive_scorecard(self, runs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -473,14 +506,23 @@ class HarnessEvolver:
         semantic_router: Any = None,
         orchestrator: Any = None,
         label: str = "idle-evolve",
+        log_path: Optional[Path] = None,
     ) -> dict[str, Any]:
-        """Evaluate bounded retrieval fusion candidates against fixed GEPA metrics."""
-        from .gepa_evaluator import GEPAEvaluator
+        """Evaluate bounded retrieval fusion candidates using paired canonical+holdout GEPA metrics, 0.001 rollback guard, and WikiSkill ledger."""
+        from .gepa_evaluator import CANONICAL_CASES, GEPAEvaluator, HOLDOUT_CASES
 
-        gepa = GEPAEvaluator().evaluate(semantic_router=semantic_router, orchestrator=orchestrator, label=label)
+        evaluator = GEPAEvaluator()
+        gepa = evaluator.evaluate(semantic_router=semantic_router, orchestrator=orchestrator, label=label, cases=CANONICAL_CASES)
+        holdout = evaluator.evaluate(semantic_router=semantic_router, orchestrator=orchestrator, label=f"{label}-holdout", cases=HOLDOUT_CASES)
         critic_counts = self.critic.history(limit=100).get("counts_by_class") or {}
         current = self.active_config()
         base_score = float(current.get("score") or 0.0)
+        base_cfg = {
+            "vector_w": float(current.get("vector_w", 0.55)),
+            "bm25_w": float(current.get("bm25_w", 0.25)),
+            "graph_w": float(current.get("graph_w", 0.20)),
+            "top_k": int(current.get("top_k", 8)),
+        }
 
         candidates = [
             {"vector_w": 0.55, "bm25_w": 0.25, "graph_w": 0.20, "top_k": 8},
@@ -489,20 +531,59 @@ class HarnessEvolver:
             {"vector_w": 0.40, "bm25_w": 0.38, "graph_w": 0.22, "top_k": 10},
         ]
         scored = [
-            (self._score_candidate(cfg=c, gepa_metrics=gepa, critic_counts=critic_counts), c)
+            (
+                0.7 * self._score_candidate(cfg=c, gepa_metrics=gepa, critic_counts=critic_counts)
+                + 0.3 * self._score_candidate(cfg=c, gepa_metrics=holdout, critic_counts=critic_counts),
+                c,
+            )
             for c in candidates
         ]
         scored.sort(key=lambda item: item[0], reverse=True)
-        best_score, best_cfg = scored[0]
-        promoted = best_score > base_score or current.get("label") == "default"
+        best_score, best_cfg = round(scored[0][0], 5), scored[0][1]
+
+        base_pair = [
+            self._score_candidate(cfg=base_cfg, gepa_metrics=gepa, critic_counts=critic_counts),
+            self._score_candidate(cfg=base_cfg, gepa_metrics=holdout, critic_counts=critic_counts),
+        ]
+        cand_pair = [
+            self._score_candidate(cfg=best_cfg, gepa_metrics=gepa, critic_counts=critic_counts),
+            self._score_candidate(cfg=best_cfg, gepa_metrics=holdout, critic_counts=critic_counts),
+        ]
+        paired = evaluate_paired_evolve_block(baseline_scores=base_pair, candidate_scores=cand_pair, min_gain=0.0)
+        guard = check_regression_rollback_guard(
+            baseline_score=base_score if current.get("label") != "default" else 0.0,
+            candidate_score=best_score,
+            max_drop=0.001,
+            tag_name="" if current.get("label") == "default" else "",
+        )
+        promoted = (current.get("label") == "default") or (
+            bool(guard["promoted"]) and bool(paired["accepted"]) and best_score > base_score
+        )
+        reason = (
+            "initial promotion"
+            if current.get("label") == "default"
+            else ("paired gain verified & no holdout regression" if promoted else f"no improvement or regression (delta={guard['delta']:+.5f})")
+        )
+        append_wikiskill_log(
+            target="critic_harness#retrieval_fusion",
+            mutation=f"weights={best_cfg}",
+            score_delta=float(best_score - base_score),
+            accepted=promoted,
+            reason=reason,
+            log_path=log_path,
+        )
         now = _now_iso()
         metrics_payload = {
             "route_top1_acc": gepa["route_top1_acc"],
             "route_top3_acc": gepa["route_top3_acc"],
             "fast_path_acc": gepa["fast_path_acc"],
             "menu_recall": gepa["menu_recall"],
+            "holdout_top1_acc": holdout["route_top1_acc"],
+            "holdout_top3_acc": holdout["route_top3_acc"],
             "est_menu_tokens": gepa["est_menu_tokens"],
             "critic_counts": critic_counts,
+            "paired": paired,
+            "guard": guard,
         }
         with self._connect() as conn:
             conn.execute(
@@ -530,4 +611,5 @@ class HarnessEvolver:
             "previous_score": base_score,
             "config": best_cfg,
             "metrics": metrics_payload,
+            "reason": reason,
         }
