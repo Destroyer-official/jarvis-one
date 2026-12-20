@@ -72,14 +72,20 @@ def _decode(data: bytearray, limit: int) -> str:
 
 
 def run_command(argv, *, timeout, cwd, cancel=None, output_limit=8000,
-                capture_output=True, text=True, shell=False):
+                capture_output=True, text=True, shell=False, env=None):
     if shell or not (capture_output and text):
         raise ValueError("Expected a captured text argv command")
     if cancel is not None and cancel.is_set():
         raise subprocess.TimeoutExpired(argv, timeout)
     windows = os.name == "nt"
+    if env is None:
+        from .credential_broker import minimal_worker_env
+
+        child_env = minimal_worker_env(os.environ)
+    else:
+        child_env = dict(env)
     proc = subprocess.Popen(
-        argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        argv, cwd=cwd, env=child_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, bufsize=0, start_new_session=not windows,
         creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
     )

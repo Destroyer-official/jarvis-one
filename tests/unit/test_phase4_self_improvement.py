@@ -141,3 +141,49 @@ def test_skill_crystallization_writes_verifier_py(tmp_path: Path):
     assert ok is True
     bad, _ = mod.verify({"status": "failed", "steps": [{"tool": "system.shell"}]})
     assert bad is False
+
+
+def test_forge_immutable_guard_atif_wiring_evolve_blocks_and_routes(tmp_path: Path):
+    from jarvis_one.platform import plugin_forge
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, WorklistRun, WorklistStep
+    from jarvis_one.gateway import routes
+
+    # 1. plugin_forge refuses immutable targets (including test_phase1_shared_brain.py)
+    fake_plugins = tmp_path / "src" / "jarvis_one" / "platform"
+    fake_plugins.mkdir(parents=True)
+    locked_dir = fake_plugins / "delete_guard"
+    locked_dir.mkdir()
+    (locked_dir / "plugin.py").write_text("# locked", encoding="utf-8")
+    assert plugin_forge._check_immutable_target(Path("src/jarvis_one/platform/delete_guard.py")) is not None
+    assert plugin_forge._check_immutable_target(Path("tests/unit/test_phase1_shared_brain.py")) is not None
+    assert plugin_forge._check_immutable_target(tmp_path / "custom_plugin" / "plugin.py") is None
+
+    # 2. orchestrator.py has balanced EVOLVE-BLOCK markers
+    orch_src = Path("src/jarvis_one/platform/orchestrator.py").read_text(encoding="utf-8")
+    starts = orch_src.count("# EVOLVE-BLOCK-START:")
+    ends = orch_src.count("# EVOLVE-BLOCK-END:")
+    assert starts >= 2 and starts == ends
+    assert "# EVOLVE-BLOCK-START: planner_rules" in orch_src
+    assert "# EVOLVE-BLOCK-START: retrieval_limits" in orch_src
+
+    # 3. _record_execution_audit() automatically writes an immutable ATIF trace
+    orch = WorklistOrchestrator(memory=None, settings={}, checkpoint_dir=tmp_path / "wl")
+    run = WorklistRun(run_id="atif-r1", session_id="s1", goal="check echo")
+    step = WorklistStep(
+        id=1, title="Echo", tool="system.shell", arguments={"command": "echo hi"},
+        status="done", result={"returncode": 0, "stdout": "hi"}, duration_ms=11.2,
+    )
+    orch._record_execution_audit(run, step)
+    traces = orch.critic.list_atif_traces(run_id="atif-r1")
+    assert len(traces) == 1
+    assert traces[0]["tool"] == "system.shell"
+    assert traces[0]["exit_code"] == 0
+    assert traces[0]["verifier_result"] == "pass"
+
+    # 4. New gateway routes are registered
+    route_paths = {getattr(r, "path", "") for r in routes.router.routes}
+    assert "/api/knowledge/status" in route_paths
+    assert "/api/knowledge/search" in route_paths
+    assert "/api/knowledge/ingest" in route_paths
+    assert "/api/sleep/consolidate" in route_paths
+

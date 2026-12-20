@@ -67,9 +67,11 @@ logger = logging.getLogger("jarvis_one.platform.orchestrator")
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
 _MAX_RUNS = 100
+# EVOLVE-BLOCK-START: retrieval_limits
 _DEFAULT_MAX_STEPS = 40
 _MAX_ALLOWED_STEPS = 250
 _DEFAULT_TOOL_MENU_LIMIT = 8
+# EVOLVE-BLOCK-END: retrieval_limits
 
 PLAN_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -758,6 +760,42 @@ class WorklistOrchestrator:
             logger.debug("worklist sqlite init failed: %s", exc)
 
     def _record_execution_audit(self, run: WorklistRun, step: WorklistStep) -> None:
+        critic = getattr(self, "critic", None)
+        if critic is not None and hasattr(critic, "log_atif_trace"):
+            try:
+                exit_code: Optional[int] = None
+                obs = ""
+                if isinstance(step.result, Mapping):
+                    rc = step.result.get("returncode", step.result.get("exit_code"))
+                    if rc is not None:
+                        try:
+                            exit_code = int(rc)
+                        except (TypeError, ValueError):
+                            exit_code = None
+                    obs = str(
+                        step.result.get("error")
+                        or step.result.get("stdout")
+                        or step.result.get("message")
+                        or step.result.get("status")
+                        or ""
+                    )[:360]
+                elif step.result is not None:
+                    obs = str(step.result)[:360]
+                if step.error and not obs:
+                    obs = str(step.error)[:360]
+                verifier_res = "pass" if step.status == "done" else ("fail" if step.status == "failed" else str(step.status))
+                critic.log_atif_trace(
+                    run_id=run.run_id,
+                    step_id=int(step.id),
+                    observation=obs,
+                    tool=step.tool,
+                    arguments=dict(step.arguments or {}),
+                    latency_ms=float(step.duration_ms or 0.0),
+                    exit_code=exit_code,
+                    verifier_result=verifier_res,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("ATIF trace insert failed: %s", exc)
         if self._sqlite_path is None:
             return
         try:
@@ -2182,6 +2220,7 @@ class WorklistOrchestrator:
             if t.get("name") not in _PINNED_UNIVERSAL_TOOLS
         ]
         # Static Token-0 system prefix (BYTE-IDENTICAL across turns for llama-server -cram cache reuse)
+        # EVOLVE-BLOCK-START: planner_rules
         system = (
             "You are JARVIS ONE, an autonomous local Windows PC task planner & assistant. "
             "Output ONLY valid JSON: "
@@ -2197,6 +2236,7 @@ class WorklistOrchestrator:
             "available. Ping measures latency only. If evidence is missing, inspect or report the limitation.\n"
             "7. Confidence-Calibrated Reflection: include confidence (0.0-1.0); if an action is ambiguous or confidence <= 0.5, inspect read-only first or ask a brief clarification in reply instead of firing speculative tools."
         )
+        # EVOLVE-BLOCK-END: planner_rules
         if pinned_lines:
             system += "\n\nCore Tools:\n" + "\n".join(pinned_lines)
         # Strict KV-cache order: Extra Tools -> Semi-static Core Context -> Dynamic tail + User Request

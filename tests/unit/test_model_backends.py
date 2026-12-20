@@ -254,4 +254,4 @@ def test_default_settings_omit_dead_ollama_stub():
     router = ModelRouter(settings)
     assert "ollama" not in reg.names
     assert "ollama" not in router.preference
-    assert router.default == "gguf-fast"
+    assert router.default == "gguf-local"

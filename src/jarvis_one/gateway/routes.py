@@ -2613,6 +2613,20 @@ async def run_sleep_compute(use_llm: bool = False):
     return sc.compile_deterministic(mem)
 
 
+@router.post("/api/sleep/consolidate")
+async def run_sleep_consolidate():
+    """Run 6-layer idle Sleep-Time consolidation (ACE deltas, HGP triples, Foresight expiry, decay, PRAGMA optimize)."""
+    from jarvis_one.platform.activity_timeline import ActivityTimeline
+    from jarvis_one.platform.sleep_compute import SleepTimeCompute
+
+    orch = _state.get("orchestrator")
+    sc = getattr(orch, "sleep_compute", None) or SleepTimeCompute()
+    mem = _state.get("memory")
+    tl = _state.get("activity_timeline") or ActivityTimeline()
+    bio = getattr(orch, "biomimetic", None) or (getattr(mem, "biomimetic", None) if mem is not None else None)
+    return await asyncio.to_thread(sc.consolidate_and_maintain, mem, timeline=tl, biomimetic=bio)
+
+
 @router.get("/api/skills")
 async def list_learned_skills(include_archived: bool = False):
     from jarvis_one.platform.skill_loop import SkillLoop
@@ -2872,3 +2886,51 @@ async def metacognition_scorecard():
     ev = getattr(orch, "harness", None) or HarnessEvolver()
     runs = orch.list_runs(limit=100) if (orch is not None and hasattr(orch, "list_runs")) else []
     return ev.metacognitive_scorecard(runs)
+
+
+def _get_knowledge_ingestor():
+    from jarvis_one.platform.knowledge_ingestor import KnowledgeIngestor
+
+    ing = _state.get("knowledge_ingestor")
+    if ing is None:
+        ing = KnowledgeIngestor(memory=_state.get("memory"))
+        _state["knowledge_ingestor"] = ing
+    return ing
+
+
+@router.get("/api/knowledge/status")
+async def knowledge_status():
+    """Return Ring-3 external knowledge store stats (`external_sources.sqlite`)."""
+    ing = _get_knowledge_ingestor()
+    return await asyncio.to_thread(ing.stats)
+
+
+@router.get("/api/knowledge/search")
+async def knowledge_search(q: str = "", limit: int = Query(8, ge=1, le=50)):
+    """Search clean cited Ring-3 external knowledge chunks (wrapped in untrusted delimiters)."""
+    ing = _get_knowledge_ingestor()
+    chunks = await asyncio.to_thread(ing.search_chunks, q, limit=limit)
+    return {"ok": True, "query": q, "count": len(chunks), "results": chunks}
+
+
+class KnowledgeIngestRequest(BaseModel):
+    url: Optional[str] = None
+    feed_url: Optional[str] = None
+    github_repo: Optional[str] = None
+    local_path: Optional[str] = None
+    limit: int = Field(5, ge=1, le=20)
+
+
+@router.post("/api/knowledge/ingest")
+async def knowledge_ingest(req: KnowledgeIngestRequest):
+    """Ingest a Ring-3 web URL, RSS/arXiv feed, GitHub release, or local document safely."""
+    ing = _get_knowledge_ingestor()
+    if req.url:
+        return await asyncio.to_thread(ing.ingest_url, req.url)
+    if req.feed_url:
+        return await asyncio.to_thread(ing.ingest_feed, req.feed_url, limit=req.limit)
+    if req.github_repo:
+        return await asyncio.to_thread(ing.ingest_github_release, req.github_repo)
+    if req.local_path:
+        return await asyncio.to_thread(ing.ingest_local_file, req.local_path)
+    raise HTTPException(status_code=400, detail="Provide one of: url, feed_url, github_repo, local_path")

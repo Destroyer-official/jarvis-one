@@ -811,6 +811,16 @@ def run_regression_gate(
     return {"ok": True, "returncode": 0, "output": output, "git_commit": git_commit}
 
 
+def _check_immutable_target(target_path: Path) -> Optional[str]:
+    """Refuse self-evolution edits against locked safety/benchmark paths."""
+    from .critic_harness import is_immutable_path
+
+    raw = str(target_path).replace("\\", "/")
+    if is_immutable_path(raw):
+        return f"target path is immutable and locked from self-evolution: {target_path}"
+    return None
+
+
 def upgrade_plugin(
     name: str,
     *,
@@ -836,6 +846,9 @@ def upgrade_plugin(
 
     package_dir = Path(plugins_dir) / name
     plugin_py = package_dir / "plugin.py"
+    locked_reason = _check_immutable_target(plugin_py)
+    if locked_reason:
+        return {"ok": False, "name": name, "rolled_back": False, "blocked": True, "reason": locked_reason}
     if not package_dir.is_dir() or not plugin_py.is_file():
         return {
             "ok": False,
@@ -856,6 +869,10 @@ def upgrade_plugin(
 
     readme_path = package_dir / "README.md"
     test_path = (Path(tests_dir) / f"test_{name}_plugin.py") if tests_dir is not None else None
+    if test_path is not None:
+        locked_test = _check_immutable_target(test_path)
+        if locked_test:
+            return {"ok": False, "name": name, "rolled_back": False, "blocked": True, "reason": locked_test}
     prev_plugin_code = plugin_py.read_text(encoding="utf-8")
     prev_readme = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else None
     prev_test = test_path.read_text(encoding="utf-8") if (test_path is not None and test_path.is_file()) else None
@@ -945,12 +962,17 @@ def remove_plugin(
     if not ok_name:
         return {"ok": False, "reason": reason}
     package_dir = Path(plugins_dir) / name
+    locked_reason = _check_immutable_target(package_dir / "plugin.py")
+    if locked_reason:
+        return {"ok": False, "name": name, "blocked": True, "reason": locked_reason}
     removed: list[str] = []
     if package_dir.is_dir():
         shutil.rmtree(package_dir)
         removed.append(str(package_dir))
     if tests_dir is not None:
         for candidate in sorted(Path(tests_dir).glob(f"test_{name}*.py")):
+            if _check_immutable_target(candidate):
+                continue
             candidate.unlink()
             removed.append(str(candidate))
     config_result: dict[str, Any] = {}
@@ -1053,3 +1075,20 @@ def write_smoke_test(plugin_name: str, tests_dir: Path) -> dict[str, Any]:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(render_smoke_test(plugin_name), encoding="utf-8")
     return {"ok": True, "existed": False, "path": str(target)}
+
+
+# ── D13 Autonomous Gap Diagnosis & Atomic Promotion Helpers ──────────────────
+
+
+def create_promotion_registry():
+    """Return a D13 promotion registry pre-loaded with all protected BUILTIN_PLUGINS."""
+    from jarvis_one.platform.dynamic.gap_pipeline import CapabilityPromotionRegistry
+
+    return CapabilityPromotionRegistry(protected_builtins=BUILTIN_PLUGINS)
+
+
+def diagnose_capability_gap(**kwargs: Any) -> dict[str, Any]:
+    """Classify a missing capability/evidence gap using the D13 7-class taxonomy."""
+    from jarvis_one.platform.dynamic.gap_pipeline import classify_capability_gap
+
+    return classify_capability_gap(**kwargs).to_dict()
