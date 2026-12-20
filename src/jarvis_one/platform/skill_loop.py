@@ -62,9 +62,10 @@ class SkillLoop:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _init_db(self) -> None:
@@ -132,6 +133,24 @@ class SkillLoop:
             hf.write_text(helper_code.strip() + "\n", encoding="utf-8")
             helper_path = str(hf)
 
+        # Auto-synthesize deterministic post-condition verifier script for crystallized skills.
+        verifier_file = sdir / "verifier.py"
+        expected_chain = json.dumps(chain)
+        verifier_file.write_text(
+            f'"""Auto-synthesized deterministic post-condition verifier for skill `{slug}`."""\n'
+            f"EXPECTED_TOOLS = {expected_chain}\n\n"
+            "def verify(run_dict):\n"
+            '    status = str((run_dict or {}).get("status") or "")\n'
+            '    steps = list((run_dict or {}).get("steps") or [])\n'
+            '    tools = [str(s.get("tool") or "") for s in steps]\n'
+            '    if status != "completed":\n'
+            '        return False, f"expected completed, got {status}"\n'
+            "    if EXPECTED_TOOLS and not any(t in tools for t in EXPECTED_TOOLS):\n"
+            '        return False, f"missing expected tool from {EXPECTED_TOOLS}"\n'
+            '    return True, "ok"\n',
+            encoding="utf-8",
+        )
+
         with self._connect() as conn:
             conn.execute(
                 """
@@ -152,6 +171,7 @@ class SkillLoop:
             "slug": slug,
             "skill_md": str(skill_file),
             "helper_py": helper_path,
+            "verifier_py": str(verifier_file),
             "tool_chain": chain,
         }
 

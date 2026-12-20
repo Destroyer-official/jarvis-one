@@ -1,0 +1,143 @@
+"""Phase 4 verification tests: Sleep-Time ACE consolidation, ATIF, WikiSkill, paired EVOLVE-BLOCK, immutable locks & verifier synthesis."""
+
+from __future__ import annotations
+
+import importlib.util
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from jarvis_one.platform.activity_timeline import ActivityTimeline
+from jarvis_one.platform.biomimetic_memory import BiomimeticMemory
+from jarvis_one.platform.critic_harness import (
+    GroundedCritic,
+    HarnessEvolver,
+    append_wikiskill_log,
+    check_regression_rollback_guard,
+    evaluate_paired_evolve_block,
+    is_immutable_path,
+)
+from jarvis_one.platform.gepa_evaluator import HOLDOUT_CASES
+from jarvis_one.platform.memory_api import MemoryAPI
+from jarvis_one.platform.skill_loop import SkillLoop
+from jarvis_one.platform.sleep_compute import SleepTimeCompute
+
+
+def test_sleep_compute_ace_delta_and_consolidation(tmp_path: Path):
+    mem = MemoryAPI(
+        {
+            "memory": {
+                "persist_directory": str(tmp_path / "mem"),
+                "allow_model_download": False,
+                "rerank_enabled": False,
+            }
+        }
+    )
+    mem.semantic.add_fact("personal", "user_name", "Shantanu")
+    bio: BiomimeticMemory = mem.biomimetic
+    bio.retain("note A", network="experience", entity="proj_x", slot="s1", bypass_gate=True)
+    bio.retain("note B", network="experience", entity="proj_x", slot="s2", bypass_gate=True)
+    expired_iso = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    bio.add_triple("user", "TEMP_FLAG", "old", wing="global_user", valid_until=expired_iso, trust_ring=0)
+
+    tl = ActivityTimeline(db_path=tmp_path / "tl.sqlite", enabled=True)
+    tl.record_event(process="Code.exe", title="jarvis-one", snippet="coding")
+
+    sc = SleepTimeCompute(db_path=tmp_path / "wb.sqlite")
+    sc.save_brief("<working_brief>\n- [existing] keep_me: always\n</working_brief>")
+    res = sc.consolidate_and_maintain(mem, timeline=tl, biomimetic=bio)
+    assert res["ok"] is True
+    assert res["foresight_expired"] >= 1
+    assert res["triples_added"] >= 1
+    assert res["links_added"] >= 1
+
+    latest = sc.get_latest()["brief"]
+    # ACE delta preserved existing bullet without lossy overwrite
+    assert "keep_me: always" in latest
+    assert "Shantanu" in latest
+    assert "Code.exe" in latest
+
+
+def test_atif_traces_wikiskill_paired_eval_and_rollback_guard(tmp_path: Path):
+    db = tmp_path / "critic.sqlite"
+    critic = GroundedCritic(db_path=db)
+    tid = critic.log_atif_trace(
+        run_id="r1",
+        step_id=1,
+        observation="checked port",
+        tool="system.shell",
+        arguments={"command": "echo ok"},
+        latency_ms=12.5,
+        exit_code=0,
+        verifier_result="pass",
+    )
+    assert tid > 0
+    traces = critic.list_atif_traces(run_id="r1")
+    assert len(traces) == 1 and traces[0]["verifier_result"] == "pass"
+
+    log_path = append_wikiskill_log(
+        target="planner_prompt",
+        mutation="shorten rule 4",
+        score_delta=-0.015,
+        accepted=False,
+        reason="regressed holdout tool recall",
+        log_path=tmp_path / "wikiskill_log.md",
+    )
+    assert "REJECTED" in log_path.read_text(encoding="utf-8")
+
+    paired_win = evaluate_paired_evolve_block(baseline_scores=[0.70, 0.72, 0.68], candidate_scores=[0.75, 0.74, 0.69])
+    assert paired_win["accepted"] is True and paired_win["delta"] > 0.001
+
+    paired_loss = evaluate_paired_evolve_block(baseline_scores=[0.80, 0.80], candidate_scores=[0.79, 0.80])
+    assert paired_loss["accepted"] is False
+
+    # Strict 0.001 rollback guard
+    rb = check_regression_rollback_guard(baseline_score=0.900, candidate_score=0.898)
+    assert rb["rollback_required"] is True and rb["promoted"] is False
+    ok_g = check_regression_rollback_guard(baseline_score=0.900, candidate_score=0.905)
+    assert ok_g["rollback_required"] is False and ok_g["promoted"] is True
+
+    # Immutable safety locks
+    for locked in (
+        "src/jarvis_one/platform/delete_guard.py",
+        "src/jarvis_one/platform/plugin_forge.py",
+        "src/jarvis_one/platform/injection_guard.py",
+        "src/jarvis_one/platform/biomimetic_memory.py",
+        "src/jarvis_one/platform/brain_mcp_server.py",
+        "src/jarvis_one/platform/gepa_evaluator.py",
+    ):
+        assert is_immutable_path(locked) is True
+    assert is_immutable_path("skills/learned/demo/SKILL.md") is False
+    assert len(HOLDOUT_CASES) >= 4
+
+    # Scorecard includes external citation usage
+    ev = HarnessEvolver(db_path=db)
+    card = ev.metacognitive_scorecard(
+        [
+            {"status": "completed", "steps": [{"tool": "research.deep_run"}], "final_answer": "See https://arxiv.org/abs/1"},
+            {"status": "completed", "steps": [{"tool": "skill:demo", "repair_attempted": True}], "final_answer": "done"},
+        ]
+    )
+    assert card["external_citation_usage"] == 0.5
+    assert card["learned_skill_hit_rate"] == 0.5
+    assert card["first_try_pass_rate"] == 0.5
+
+
+def test_skill_crystallization_writes_verifier_py(tmp_path: Path):
+    sl = SkillLoop(skills_dir=tmp_path / "learned", db_path=tmp_path / "skills.sqlite")
+    res = sl.crystallize(
+        "Check local llama health",
+        "Check llama-swap health endpoint and list active models",
+        instructions="Query http://127.0.0.1:8080/running",
+        tool_chain=["system.shell"],
+    )
+    assert res["ok"] is True
+    vpath = Path(res["verifier_py"])
+    assert vpath.is_file()
+    spec = importlib.util.spec_from_file_location("verifier", vpath)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    ok, _ = mod.verify({"status": "completed", "steps": [{"tool": "system.shell"}]})
+    assert ok is True
+    bad, _ = mod.verify({"status": "failed", "steps": [{"tool": "system.shell"}]})
+    assert bad is False

@@ -2861,3 +2861,14 @@ async def activity_timeline_toggle(enabled: bool = True):
         tl = ActivityTimeline(enabled=enabled)
         _state["activity_timeline"] = tl
     return tl.set_enabled(enabled)
+
+
+@router.get("/api/metacognition/scorecard")
+async def metacognition_scorecard():
+    """Return 2nd-order weekly metacognitive scorecard (pass rate, retries, Critic classes, skill hits, citations)."""
+    from jarvis_one.platform.critic_harness import HarnessEvolver
+
+    orch = _state.get("orchestrator")
+    ev = getattr(orch, "harness", None) or HarnessEvolver()
+    runs = orch.list_runs(limit=100) if (orch is not None and hasattr(orch, "list_runs")) else []
+    return ev.metacognitive_scorecard(runs)

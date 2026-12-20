@@ -30,9 +30,10 @@ class SleepTimeCompute:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _init_db(self) -> None:
@@ -186,3 +187,146 @@ class SleepTimeCompute:
         except Exception:  # noqa: BLE001
             pass
         return base
+
+    @staticmethod
+    def merge_working_brief_deltas(existing_brief: str, delta_lines: list[str], *, max_chars: int = 1800) -> str:
+        """ACE pattern: merge new delta bullets into `<working_brief>` without lossy full rewrites."""
+        raw = str(existing_brief or "").strip()
+        kept: list[str] = []
+        seen: set[str] = set()
+        for line in raw.splitlines():
+            s = line.strip()
+            if not s or s in {"<working_brief>", "</working_brief>"}:
+                continue
+            key = s.lower()
+            if key not in seen:
+                seen.add(key)
+                kept.append(s)
+        for d in delta_lines:
+            s = str(d or "").strip()
+            if not s:
+                continue
+            bullet = s if s.startswith(("-", "Facts:", "Verified Skills:", "Lessons", "Activity:", "Triples:", "Overrides:")) else f"- {s}"
+            key = bullet.lower()
+            if key not in seen:
+                seen.add(key)
+                kept.append(bullet)
+        body = "\n".join(kept)
+        if len(body) > max_chars - 40:
+            body = body[-(max_chars - 40):]
+        return f"<working_brief>\n{body}\n</working_brief>"
+
+    def consolidate_and_maintain(
+        self,
+        memory: Any = None,
+        *,
+        timeline: Any = None,
+        biomimetic: Any = None,
+    ) -> dict[str, Any]:
+        """6-layer idle Sleep-Time maintenance: ACE deltas, HGP triples, Foresight expiry, decay, PRAGMA optimize."""
+        bio = biomimetic or (getattr(memory, "biomimetic", None) if memory is not None else None)
+        deltas: list[str] = []
+        triples_added = 0
+        links_added = 0
+        expired_count = 0
+        decay_res: dict[str, Any] = {}
+        timeline_pruned = 0
+
+        # 1. Distill recent semantic facts & timeline activity into ACE deltas + HGP triples
+        if memory is not None:
+            sem = getattr(memory, "semantic", None)
+            if sem is not None and hasattr(sem, "get_facts"):
+                try:
+                    for f in list(sem.get_facts() or [])[:12]:
+                        cat = str(f.get("category") or "general")
+                        k = str(f.get("key") or "").strip()
+                        v = str(f.get("value") or "").strip()
+                        if not (k and v):
+                            continue
+                        deltas.append(f"- [{cat}] {k}: {v[:120]}")
+                        if bio is not None and hasattr(bio, "add_triple"):
+                            subj = "user" if cat.lower() in {"personal", "user", "identity", "preference"} else cat
+                            tr = bio.add_triple(subj, k.upper(), v, wing="global_user", source_agent="sleep_compute", trust_ring=1)
+                            if tr.get("ok") and not tr.get("deduplicated") and not tr.get("blocked"):
+                                triples_added += 1
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if timeline is not None and hasattr(timeline, "search"):
+            try:
+                recent_ev = timeline.search("", limit=10)
+                seen_procs: list[str] = []
+                for ev in recent_ev:
+                    proc = str(ev.get("process") or "").strip()
+                    if proc and proc not in seen_procs:
+                        seen_procs.append(proc)
+                if seen_procs:
+                    deltas.append(f"- Activity: recent apps={', '.join(seen_procs[:5])}")
+                if hasattr(timeline, "prune_old"):
+                    timeline_pruned = int((timeline.prune_old() or {}).get("pruned") or 0)
+            except Exception:  # noqa: BLE001
+                pass
+
+        # 2. Two-stage consolidation: reinforce co-occurring active nodes, expire Foresight, apply decay
+        if bio is not None:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            try:
+                with bio._connect() as conn:
+                    # Expire past valid_until Foresight rows safely (soft supersede)
+                    cur_n = conn.execute(
+                        "UPDATE nodes SET superseded_at = ? WHERE superseded_at IS NULL AND valid_until IS NOT NULL AND valid_until <= ?",
+                        (now_iso, now_iso),
+                    )
+                    cur_t = conn.execute(
+                        "UPDATE triples SET superseded_at = ? WHERE superseded_at IS NULL AND valid_until IS NOT NULL AND valid_until <= ?",
+                        (now_iso, now_iso),
+                    )
+                    expired_count = int(cur_n.rowcount or 0) + int(cur_t.rowcount or 0)
+
+                    # Add associative links between newest active nodes sharing an entity
+                    active_nodes = conn.execute(
+                        "SELECT id, entity FROM nodes WHERE superseded_at IS NULL AND quarantined = 0 AND entity != '' ORDER BY id DESC LIMIT 40"
+                    ).fetchall()
+                    by_ent: dict[str, list[int]] = {}
+                    for r in active_nodes:
+                        by_ent.setdefault(str(r["entity"]).lower(), []).append(int(r["id"]))
+                    for _ent, ids in by_ent.items():
+                        if len(ids) >= 2:
+                            a, b = ids[0], ids[1]
+                            exists = conn.execute(
+                                "SELECT 1 FROM edges WHERE (src_id = ? AND dst_id = ?) OR (src_id = ? AND dst_id = ?) LIMIT 1",
+                                (a, b, b, a),
+                            ).fetchone()
+                            if exists is None:
+                                conn.execute(
+                                    "INSERT INTO edges (src_id, dst_id, edge_type, weight, note, created_at) VALUES (?, ?, 'semantic', 0.8, 'sleep_consolidate', ?)",
+                                    (a, b, now_iso),
+                                )
+                                links_added += 1
+                    conn.execute("PRAGMA optimize")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                decay_res = bio.apply_decay()
+            except Exception:  # noqa: BLE001
+                decay_res = {}
+
+        # 3. Save merged ACE <working_brief> delta
+        latest = self.get_latest()
+        merged_brief = self.merge_working_brief_deltas(latest.get("brief", ""), deltas)
+        saved = self.save_brief(merged_brief, source_mode="sleep_ace_delta", fact_count=len(deltas))
+
+        # 4. Run PRAGMA optimize on working_brief DB
+        with self._connect() as conn:
+            conn.execute("PRAGMA optimize")
+
+        return {
+            "ok": True,
+            "brief_id": saved["id"],
+            "deltas_merged": len(deltas),
+            "triples_added": triples_added,
+            "links_added": links_added,
+            "foresight_expired": expired_count,
+            "timeline_pruned": timeline_pruned,
+            "decay": decay_res,
+        }

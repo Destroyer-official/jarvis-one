@@ -44,9 +44,10 @@ class GroundedCritic:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _init_db(self) -> None:
@@ -76,8 +77,62 @@ class GroundedCritic:
                     metrics_json TEXT DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS atif_traces (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL,
+                    step_id INTEGER NOT NULL,
+                    observation TEXT DEFAULT '',
+                    tool TEXT NOT NULL,
+                    arguments_json TEXT DEFAULT '{}',
+                    latency_ms REAL DEFAULT 0.0,
+                    exit_code INTEGER,
+                    verifier_result TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
+
+    def log_atif_trace(
+        self,
+        *,
+        run_id: str,
+        step_id: int,
+        observation: str = "",
+        tool: str,
+        arguments: Optional[dict[str, Any]] = None,
+        latency_ms: float = 0.0,
+        exit_code: Optional[int] = None,
+        verifier_result: str = "",
+    ) -> int:
+        """Record one immutable ATIF step-level execution trace."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO atif_traces (run_id, step_id, observation, tool, arguments_json, latency_ms, exit_code, verifier_result, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(run_id or ""),
+                    int(step_id),
+                    str(observation or "")[:400],
+                    str(tool or ""),
+                    json.dumps(arguments or {}, default=str)[:600],
+                    float(latency_ms or 0.0),
+                    exit_code,
+                    str(verifier_result or "")[:200],
+                    _now_iso(),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_atif_traces(self, *, run_id: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        cap = max(1, min(int(limit or 50), 200))
+        with self._connect() as conn:
+            if run_id:
+                rows = conn.execute("SELECT * FROM atif_traces WHERE run_id = ? ORDER BY id ASC LIMIT ?", (run_id, cap)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM atif_traces ORDER BY id DESC LIMIT ?", (cap,)).fetchall()
+        return [dict(r) for r in rows]
 
     def diagnose_symbolic(
         self,
@@ -180,7 +235,14 @@ class GroundedCritic:
 IMMUTABLE_SELF_EVOLVE_PATHS: tuple[str, ...] = (
     "src/jarvis_one/platform/delete_guard.py",
     "src/jarvis_one/platform/plugin_forge.py",
+    "src/jarvis_one/platform/injection_guard.py",
+    "src/jarvis_one/platform/biomimetic_memory.py",
+    "src/jarvis_one/platform/brain_mcp_server.py",
+    "src/jarvis_one/platform/credential_broker.py",
+    "src/jarvis_one/platform/gepa_evaluator.py",
     "tests/unit/test_orchestrator_and_routing.py",
+    "tests/unit/test_phase1_shared_brain.py",
+    "tests/unit/test_phase3_knowledge_security.py",
     "tests/integration/test_gateway_contract.py",
     "configs/jarvis.yaml",
 )
@@ -189,6 +251,89 @@ IMMUTABLE_SELF_EVOLVE_PATHS: tuple[str, ...] = (
 def is_immutable_path(path: str) -> bool:
     norm = str(path or "").replace("\\", "/").lstrip("./").lower()
     return any(norm == p.lower() or norm.endswith("/" + p.lower()) for p in IMMUTABLE_SELF_EVOLVE_PATHS)
+
+
+def append_wikiskill_log(
+    *,
+    target: str,
+    mutation: str,
+    score_delta: float,
+    accepted: bool,
+    reason: str = "",
+    log_path: Optional[Path] = None,
+) -> Path:
+    """Append-only anti-amnesia evolution ledger (`data/evolution/wikiskill_log.md`)."""
+    out = Path(log_path) if log_path else (DATA_DIR / "evolution" / "wikiskill_log.md")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not out.is_file():
+        out.write_text("# WikiSkill Evolution Ledger (Append-Only)\n\n", encoding="utf-8")
+    verdict = "ACCEPTED" if accepted else "REJECTED"
+    line = (
+        f"- `{_now_iso()}` | **{verdict}** | target=`{target}` | delta=`{score_delta:+.4f}` | "
+        f"mutation={mutation[:160]} | reason={reason[:200]}\n"
+    )
+    with out.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+    return out
+
+
+def evaluate_paired_evolve_block(
+    *,
+    baseline_scores: list[float],
+    candidate_scores: list[float],
+    min_gain: float = 0.001,
+) -> dict[str, Any]:
+    """Paired side-by-side EVOLVE-BLOCK evaluation cancelling 4B stochastic noise."""
+    n = min(len(baseline_scores), len(candidate_scores))
+    if n == 0:
+        return {"ok": False, "accepted": False, "delta": 0.0, "reason": "no paired samples"}
+    diffs = [float(candidate_scores[i]) - float(baseline_scores[i]) for i in range(n)]
+    mean_delta = sum(diffs) / n
+    wins = sum(1 for d in diffs if d > 0)
+    losses = sum(1 for d in diffs if d < 0)
+    accepted = mean_delta >= float(min_gain) and losses <= wins
+    return {
+        "ok": True,
+        "paired_n": n,
+        "mean_baseline": round(sum(baseline_scores[:n]) / n, 5),
+        "mean_candidate": round(sum(candidate_scores[:n]) / n, 5),
+        "delta": round(mean_delta, 5),
+        "wins": wins,
+        "losses": losses,
+        "accepted": accepted,
+    }
+
+
+def check_regression_rollback_guard(
+    *,
+    baseline_score: float,
+    candidate_score: float,
+    max_drop: float = 0.001,
+    tag_name: str = "",
+) -> dict[str, Any]:
+    """Strict 0.001 regression gate + optional Git checkpoint tag recording."""
+    delta = float(candidate_score) - float(baseline_score)
+    rollback_required = delta <= -abs(float(max_drop))
+    result: dict[str, Any] = {
+        "baseline_score": round(float(baseline_score), 5),
+        "candidate_score": round(float(candidate_score), 5),
+        "delta": round(delta, 5),
+        "promoted": not rollback_required,
+        "rollback_required": rollback_required,
+        "git_tag": "",
+    }
+    if not rollback_required and tag_name:
+        import re as _re
+        import subprocess
+
+        safe_tag = _re.sub(r"[^a-zA-Z0-9._\-]", "-", str(tag_name))[:64]
+        try:
+            proc = subprocess.run(["git", "tag", "-f", safe_tag], capture_output=True, text=True, timeout=5, check=False)
+            if proc.returncode == 0:
+                result["git_tag"] = safe_tag
+        except Exception:  # noqa: BLE001
+            pass
+    return result
 
 
 class HarnessEvolver:
@@ -201,9 +346,10 @@ class HarnessEvolver:
         self.critic = GroundedCritic(db_path=self.db_path)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def active_config(self) -> dict[str, Any]:
@@ -253,6 +399,7 @@ class HarnessEvolver:
         first_try_passed = 0
         total_repairs = 0
         skill_hits = 0
+        external_citations = 0
         latencies_ms: list[float] = []
         for r in run_rows:
             status = str(r.get("status") or "")
@@ -266,6 +413,8 @@ class HarnessEvolver:
                     first_try_passed += 1
             if any(str(s.get("tool") or "").startswith("skill:") for s in steps) or "skill" in str(r.get("goal_summary") or "").lower():
                 skill_hits += 1
+            if "source_url" in str(r) or "http://" in str(r.get("final_answer") or "") or "https://" in str(r.get("final_answer") or ""):
+                external_citations += 1
             try:
                 if r.get("sent_at") and r.get("replied_at"):
                     t0 = datetime.fromisoformat(str(r["sent_at"]).replace("Z", "+00:00"))
@@ -285,6 +434,7 @@ class HarnessEvolver:
             "first_try_pass_rate": round(first_try_passed / total_runs, 4) if total_runs else 0.0,
             "avg_retries_per_task": round(total_repairs / total_runs, 4) if total_runs else 0.0,
             "learned_skill_hit_rate": round(skill_hits / total_runs, 4) if total_runs else 0.0,
+            "external_citation_usage": round(external_citations / total_runs, 4) if total_runs else 0.0,
             "e2e_latency_p50_ms": p50,
             "e2e_latency_p95_ms": p95,
             "top_critic_classes": dict(

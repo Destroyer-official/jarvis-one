@@ -44,6 +44,14 @@ CANONICAL_CASES: tuple[EvalCase, ...] = (
     EvalCase("web-research", "search the internet for python 3.13 release notes", "research", "research.", False),
 )
 
+# Unseen holdout split (never mined into training hints; guards against overfitting).
+HOLDOUT_CASES: tuple[EvalCase, ...] = (
+    EvalCase("holdout-disks", "check my disk space", "system", "system.disks", True),
+    EvalCase("holdout-vol", "set volume to 40%", "system", "system.volume_set", True),
+    EvalCase("holdout-info", "show system info", "system", "system.info", True),
+    EvalCase("holdout-lock", "lock my computer", "system", "system.power", True),
+)
+
 
 def _dominates(a: dict[str, float], b: dict[str, float]) -> bool:
     """True when candidate `a` Pareto-dominates `b` (higher acc, lower lat & tokens)."""
@@ -71,9 +79,10 @@ class GEPAEvaluator:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _init_db(self) -> None:
