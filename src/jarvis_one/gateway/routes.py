@@ -2829,3 +2829,35 @@ async def harness_evolve(label: str = "manual-evolve"):
     sr = getattr(orch, "semantic_router", None)
     ev = getattr(orch, "harness", None) or HarnessEvolver()
     return ev.evolve_step(semantic_router=sr, orchestrator=orch, label=str(label or "manual-evolve"))
+
+
+@router.get("/api/manifest")
+async def system_manifest_status(refresh: bool = False):
+    """Return live Computer Digital Twin (`system_manifest.sqlite`)."""
+    from jarvis_one.platform.system_manifest import SystemManifest
+
+    manifest = _state.get("system_manifest") or SystemManifest()
+    if refresh:
+        await asyncio.to_thread(manifest.refresh, include_apps=True, include_git=True)
+    return {**manifest.snapshot(), "brief": manifest.format_brief()}
+
+
+@router.get("/api/timeline")
+async def activity_timeline_search(q: str = "", limit: int = Query(15, ge=1, le=100)):
+    """Search opt-in privacy-filtered local activity timeline (`activity_timeline.sqlite`)."""
+    from jarvis_one.platform.activity_timeline import ActivityTimeline
+
+    tl = _state.get("activity_timeline") or ActivityTimeline()
+    return {**tl.stats(), "results": tl.search(q, limit=limit)}
+
+
+@router.post("/api/timeline/toggle")
+async def activity_timeline_toggle(enabled: bool = True):
+    """Toggle local activity timeline capture from the HUD."""
+    from jarvis_one.platform.activity_timeline import ActivityTimeline
+
+    tl = _state.get("activity_timeline")
+    if tl is None:
+        tl = ActivityTimeline(enabled=enabled)
+        _state["activity_timeline"] = tl
+    return tl.set_enabled(enabled)

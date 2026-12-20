@@ -2,8 +2,8 @@
 # Runs strictly on loopback 127.0.0.1:8080 (pass `-listen 127.0.0.1:8080`).
 # Uses existing GGUF weights in place without duplicating files.
 
-# Cold Vulkan loads on shared GPU memory can exceed one minute.
-healthCheckTimeout: 120
+# Cold Vulkan loads on shared GPU memory can exceed two minutes when RAM is tight.
+healthCheckTimeout: 180
 
 macros:
   "vulkan-base": >-
@@ -50,7 +50,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      -c 6144 -cram 2048 -ctk q8_0 -ctv q8_0 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16
+      -c 6144 -cram 1024 -ctk q8_0 -ctv q8_0 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16
     filters:
       setParamsByID:
         gguf-local:

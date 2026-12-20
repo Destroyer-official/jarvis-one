@@ -43,6 +43,9 @@ safety:
 
 orchestrator:
   delete_only_approval: true
+  activity_timeline_enabled: true
+  activity_timeline_interval_s: 20
+  activity_timeline_retention_days: 14
 
 gateway:
   host: 127.0.0.1
@@ -97,16 +100,16 @@ security_burp:
 
 model_backends:
   enabled: false           # enable to expose models.generate
-  default: gguf-fast
+  default: gguf-local      # Qwen3.5-4B (thinking OFF, ttl=0) — eliminates 1B <-> 4B thrash
   smart_routing: true      # route by task category/complexity across small local models
   max_loaded_ggufs: auto   # keep 2 small GGUFs resident across shared GPU when >=4 GiB RAM free, else 1
   n_gpu_layers: -1         # offload all GGUF layers to GPU when Vulkan/CUDA/Metal is available
   fallbacks:
-    - gguf-fast
-    - gguf-lfm
     - gguf-local
     - gguf-brain
     - gguf-coder
+    - gguf-lfm
+    - gguf-fast
     - gguf-thinker
   legacy:
     # Consolidated 4-LLM Dec 2026 Roster (5.76 GB total on disk; 6 logical slots share 4 GGUFs cleanly):

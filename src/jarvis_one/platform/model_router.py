@@ -54,6 +54,7 @@ class ModelRouter:
         "reasoning": ("gguf-brain", "gguf-thinker", "gguf-local", "gguf-lfm"),
         "research": ("gguf-brain", "gguf-local", "gguf-thinker", "gguf-lfm"),
         "tool_calling": ("gguf-local", "gguf-brain", "gguf-lfm", "gguf-coder"),
+        "chat": ("gguf-local", "gguf-brain", "gguf-lfm", "gguf-fast"),
         "creative": ("gguf-local", "gguf-brain", "gguf-lfm"),
         "summary": ("gguf-local", "gguf-lfm", "gguf-brain", "gguf-fast"),
         "simple": ("gguf-fast", "gguf-local", "gguf-lfm", "gguf-brain"),
@@ -72,7 +73,7 @@ class ModelRouter:
             self.settings, models=None, include_kernel=False
         )
         cfg = dict(settings.get("model_backends") or {})
-        self.default = str(cfg.get("default") or "gguf-fast")
+        self.default = str(cfg.get("default") or "gguf-local")
         fallbacks = [str(name) for name in (cfg.get("fallbacks") or []) if name]
         self.preference = _dedupe([self.default, *fallbacks, *self.registry.names])
         self.smart_routing = bool(cfg.get("smart_routing", False))

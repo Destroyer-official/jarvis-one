@@ -9,6 +9,7 @@ and FinalSystemIntegration so web, CLI, and voice share one brain.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -230,6 +231,14 @@ _PROACTIVE_EVENT_TOPICS = (
 async def lifespan(app: FastAPI):
     settings = load_settings()
     ensure_runtime_dirs()
+    # Enforce PER_MONITOR_AWARE_V2 DPI scaling on Windows at gateway startup.
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:  # noqa: BLE001
+            pass
     # Bound stale screenshot growth on unattended 24/7 deployments (keep newest 200).
     try:
         shot_dir = DATA_DIR / "screenshots"
@@ -421,6 +430,33 @@ async def lifespan(app: FastAPI):
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not start embedded Brain MCP server: %s", exc)
 
+    # Digital Twin (system_manifest.sqlite) & opt-in Activity Timeline (activity_timeline.sqlite)
+    timeline_inst = None
+    timeline_task = None
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from jarvis_one.platform.system_manifest import SystemManifest
+
+            manifest = SystemManifest()
+            _state["system_manifest"] = manifest
+            asyncio.create_task(asyncio.to_thread(manifest.refresh, include_apps=True, include_git=True))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("SystemManifest init skipped: %s", exc)
+        try:
+            from jarvis_one.platform.activity_timeline import ActivityTimeline
+
+            orch_cfg = settings.get("orchestrator") if isinstance(settings.get("orchestrator"), dict) else {}
+            timeline_inst = ActivityTimeline(
+                enabled=bool(orch_cfg.get("activity_timeline_enabled", True)),
+                interval_seconds=float(orch_cfg.get("activity_timeline_interval_s", 20.0)),
+                retention_days=int(orch_cfg.get("activity_timeline_retention_days", 14)),
+            )
+            _state["activity_timeline"] = timeline_inst
+            timeline_inst.prune_old()
+            timeline_task = asyncio.create_task(timeline_inst.run_loop())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("ActivityTimeline init skipped: %s", exc)
+
     logger.info(
         "Gateway started: integrated=%s modules=%d/%d plugins_discovered=%d "
         "proactive_started=%s auth=%s trusted_hosts=%d",
@@ -436,6 +472,10 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    if timeline_inst is not None:
+        timeline_inst.stop()
+    if timeline_task is not None:
+        timeline_task.cancel()
     if mcp_server_inst is not None:
         mcp_server_inst.should_exit = True
     if mcp_task is not None:

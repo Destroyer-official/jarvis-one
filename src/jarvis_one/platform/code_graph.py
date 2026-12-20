@@ -59,9 +59,10 @@ class CodeGraph:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     def _init_db(self) -> None:
@@ -228,6 +229,38 @@ class CodeGraph:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def search_symbols(self, query: str, *, limit: int = 15) -> list[dict[str, Any]]:
+        """Search code symbols preferring native `codebase-memory-mcp` (0.13.0) with SQLite AST fallback."""
+        q = str(query or "").strip()
+        if not q:
+            return []
+        cap = max(1, min(int(limit or 15), 100))
+        backends = detect_pc_search_backends()
+        cbm_bin = backends.get("codebase_memory_mcp")
+        if cbm_bin and os.environ.get("JARVIS_USE_CBM_CLI", "1") == "1":
+            try:
+                proc = subprocess.run(
+                    [cbm_bin, "search", q, "--limit", str(cap), "--json"],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=3.0,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    import json
+
+                    parsed = json.loads(proc.stdout)
+                    items = parsed if isinstance(parsed, list) else (parsed.get("results") or parsed.get("symbols") or [])
+                    if isinstance(items, list) and items:
+                        return [
+                            {**row, "engine": "codebase_memory_mcp"} if isinstance(row, dict) else {"value": str(row), "engine": "codebase_memory_mcp"}
+                            for row in items[:cap]
+                        ]
+            except Exception:  # noqa: BLE001 - honest fallback to SQLite AST graph
+                pass
+        return [{**row, "engine": "sqlite_ast"} for row in self.search_graph(q, limit=cap)]
+
     def trace_path(self, symbol_name: str, *, limit: int = 20) -> dict[str, Any]:
         name = str(symbol_name or "").strip()
         cap = max(1, min(int(limit or 20), 100))
@@ -319,21 +352,26 @@ def pc_search(
     file_engine = "system_ops_walk"
 
     if backends["everything_cli"] and q and folder in {".", "", "all", "pc"}:
-        try:
-            proc = subprocess.run(
-                [backends["everything_cli"], "-n", str(max(1, min(int(limit or 20), 100))), q],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                file_engine = "everything_cli"
-                for line in proc.stdout.splitlines():
-                    p = line.strip()
-                    if p:
-                        files.append({"name": Path(p).name, "path": p})
-        except Exception:  # noqa: BLE001
+        cap = str(max(1, min(int(limit or 20), 100)))
+        for extra_args in ((), ("-instance", "1.5a")):
+            try:
+                proc = subprocess.run(
+                    [backends["everything_cli"], *extra_args, "-n", cap, q],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    file_engine = "everything_cli_1.5a" if extra_args else "everything_cli"
+                    for line in proc.stdout.splitlines():
+                        p = line.strip()
+                        if p:
+                            files.append({"name": Path(p).name, "path": p})
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        if not files:
             file_engine = "system_ops_walk"
 
     if not files:

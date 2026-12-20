@@ -702,8 +702,11 @@ class WorklistOrchestrator:
             skills_dir=(self.checkpoint_dir / "learned_skills") if isolated else None,
             db_path=(self.checkpoint_dir / "skills_curator.sqlite") if isolated else None,
         )
-        self.biomimetic = BiomimeticMemory(
-            db_path=(self.checkpoint_dir / "biomimetic.sqlite") if isolated else None
+        mem_bio = getattr(self.memory, "biomimetic", None) if self.memory is not None else None
+        self.biomimetic = (
+            mem_bio
+            if mem_bio is not None
+            else BiomimeticMemory(db_path=(self.checkpoint_dir / "biomimetic.sqlite") if isolated else None)
         )
         critic_db = (self.checkpoint_dir / "critic_harness.sqlite") if isolated else None
         self.critic = GroundedCritic(db_path=critic_db)
@@ -1864,8 +1867,8 @@ class WorklistOrchestrator:
         return not bool(wa_cfg.get("owner_full_control", False))
 
     def _core_context_block(self, session_id: str) -> str:
-        """Semi-static <=250-token Core Profile (normalized keys + <working_brief>)."""
-        if self._is_external_whatsapp_session(session_id):
+        """Semi-static <=250-token Core Profile (normalized Ring-0 facts/triples + <working_brief> + ACTIVE OVERRIDES)."""
+        if self._is_external_whatsapp_session(session_id) or self._is_external_contact_session(session_id):
             return ""
         lines: list[str] = []
         if self.memory is not None:
@@ -1886,15 +1889,40 @@ class WorklistOrchestrator:
                                 lines.append(f"- {k_label}: {v_txt}")
                 except Exception:  # noqa: BLE001
                     pass
+        bio = getattr(self, "biomimetic", None) or (getattr(self.memory, "biomimetic", None) if self.memory is not None else None)
+        if bio is not None:
+            if hasattr(bio, "query_triples"):
+                try:
+                    triples = bio.query_triples(wings=["global_user"], max_trust_ring=0, limit=6)
+                    if triples:
+                        lines.append("Core Triples:")
+                        for tr in triples[:6]:
+                            lines.append(f"- ({tr['subject']}, {tr['predicate']}, {tr['object']})")
+                except Exception:  # noqa: BLE001
+                    pass
+            if hasattr(bio, "active_overrides"):
+                try:
+                    overrides = bio.active_overrides(wing="global_user", limit=6)
+                    if overrides:
+                        lines.append("ACTIVE OVERRIDES (never act on superseded values):")
+                        for ov in overrides[:6]:
+                            kind = str(ov.get("kind") or "")
+                            ts = str(ov.get("timestamp") or "")[:19]
+                            if "superseded" in kind:
+                                lines.append(f"- [SUPERSEDED {ts}] {ov.get('label')}: old={ov.get('old_value') or ov.get('value')}")
+                            else:
+                                lines.append(f"- [ACTIVE UNTIL {str(ov.get('valid_until') or '')[:19]}] {ov.get('label')}={ov.get('value')}")
+                except Exception:  # noqa: BLE001
+                    pass
         sc = getattr(self, "sleep_compute", None)
         if sc is not None:
             try:
                 latest = sc.get_latest()
                 if latest.get("available") and latest.get("brief"):
-                    lines.append(str(latest["brief"])[:450])
+                    lines.append(str(latest["brief"])[:400])
             except Exception:  # noqa: BLE001
                 pass
-        return "\n".join(lines)[:950]
+        return "\n".join(lines)[:1100]
 
     def _last_run_summary_block(self, session_id: str, *, exclude_run_id: str = "") -> str:
         """Dynamic tail block: last 1 run outcome + active foreground window (keeps prefix cached)."""
@@ -2166,7 +2194,8 @@ class WorklistOrchestrator:
             "5. Never emit Unix-only commands (cat/grep/rm). Use ONLY exact tool names and argument keys from Available Tools.\n"
             "6. Plan through the requested observable result. Opening a page or starting an app alone "
             "does not verify its contents. For download throughput use system.download_speed when "
-            "available. Ping measures latency only. If evidence is missing, inspect or report the limitation."
+            "available. Ping measures latency only. If evidence is missing, inspect or report the limitation.\n"
+            "7. Confidence-Calibrated Reflection: include confidence (0.0-1.0); if an action is ambiguous or confidence <= 0.5, inspect read-only first or ask a brief clarification in reply instead of firing speculative tools."
         )
         if pinned_lines:
             system += "\n\nCore Tools:\n" + "\n".join(pinned_lines)
@@ -2495,6 +2524,7 @@ class WorklistOrchestrator:
                 ),
                 "goal_summary": {"type": "string"},
                 "reply": {"type": "string"},
+                "confidence": {"type": "number"},
                 "steps": {
                     "type": "array",
                     "minItems": 1 if (_ACTION_HINT_RE.search(goal) and allowed_names) else 0,
