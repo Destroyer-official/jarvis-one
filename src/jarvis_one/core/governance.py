@@ -44,6 +44,7 @@ class GovernanceEngine:
     def _init_db(self):
         try:
             conn = sqlite3.connect(self._db_path)
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS audit_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,

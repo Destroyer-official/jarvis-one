@@ -1245,6 +1245,103 @@ def test_invalid_or_empty_action_plan_is_reported_as_degraded(tmp_path):
     assert empty[5] == "Planner returned no executable steps"
 
 
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "clean it up",
+        "clean up",
+        "tidy this up",
+        "clear everything",
+        "clear all files",
+        "clean up files",
+        "clean my computer",
+    ],
+)
+def test_ambiguous_cleanup_is_clarified_before_planning(tmp_path, goal):
+    class _Models:
+        calls = 0
+
+        async def generate(self, *args, **kwargs):
+            self.calls += 1
+            return {
+                "backend": "stub",
+                "model": "small",
+                "parsed": {
+                    "intent": "action",
+                    "goal_summary": "cleanup",
+                    "steps": [{"title": "Cleanup", "tool": "system.shell", "arguments": {"command": "Remove-Item *"}}],
+                },
+            }
+
+    models = _Models()
+    orch = WorklistOrchestrator(settings={}, models=models, checkpoint_dir=tmp_path)
+    state = {}
+    plan = asyncio.run(
+        orch._plan(
+            goal=goal,
+            session_id="ambiguous-cleanup",
+            backend="stub",
+            max_steps=4,
+            state=state,
+        )
+    )
+
+    assert plan[0] == "chat"
+    assert plan[2] == []
+    assert models.calls == 0
+    assert state["source"] == "clarification"
+    assert state["confidence"] == 0.0
+    assert "name the file, folder, or app" in state["reply"]
+
+
+def test_cleanup_with_explicit_path_reaches_planner(tmp_path):
+    class _Models:
+        calls = 0
+
+        async def generate(self, *args, **kwargs):
+            self.calls += 1
+            parsed = {
+                "intent": "action",
+                "goal_summary": "Remove the named file",
+                "steps": [{
+                    "title": "Remove the named file",
+                    "tool": "system.file_trash",
+                    "arguments": {"path": r"C:\Temp\old.tmp"},
+                }],
+            }
+            return {"backend": "stub", "model": "small", "parsed": parsed}
+
+    models = _Models()
+    orch = WorklistOrchestrator(settings={}, models=models, checkpoint_dir=tmp_path)
+    menu = [{
+        "name": "system.file_trash",
+        "description": "Move a named file to the recycle bin",
+        "safety": "dangerous",
+        "parameters": {"required": ["path"]},
+    }]
+    orch.catalog = lambda: menu  # type: ignore[method-assign]
+    orch.select_tool_menu = lambda *args, **kwargs: menu  # type: ignore[method-assign]
+    orch._core_context_block = lambda *_: ""  # type: ignore[method-assign]
+    orch._recent_history_messages = lambda *args, **kwargs: []  # type: ignore[method-assign]
+    orch._recall_context = lambda *_: ""  # type: ignore[method-assign]
+    orch._last_run_summary_block = lambda *_: ""  # type: ignore[method-assign]
+
+    plan = asyncio.run(
+        orch._plan(
+            goal=r"Clean up C:\Temp\old.tmp",
+            session_id="explicit-cleanup",
+            backend="stub",
+            max_steps=4,
+        )
+    )
+
+    assert models.calls == 1
+    assert plan[0] == "action"
+    assert [(step.tool, step.arguments["path"]) for step in plan[2]] == [
+        ("system.file_trash", r"C:\Temp\old.tmp")
+    ]
+
+
 def test_orchestrator_memory_and_graph_tools(tmp_path):
     from types import SimpleNamespace
     from jarvis_one.memory.knowledge_graph import KnowledgeGraph

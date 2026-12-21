@@ -121,6 +121,7 @@ class StatePersistence:
     def _init_db(self):
         """Initialize SQLite database for state persistence."""
         conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
         cursor = conn.cursor()
 
         cursor.execute('''

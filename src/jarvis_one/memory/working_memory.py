@@ -75,6 +75,7 @@ class WorkingMemory:
     def _init_db(self):
         """Initialize SQLite for persistence."""
         conn = sqlite3.connect(self._db_path)
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute('''
             CREATE TABLE IF NOT EXISTS working_items (
                 key TEXT PRIMARY KEY,

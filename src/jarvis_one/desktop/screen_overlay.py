@@ -134,6 +134,74 @@ COMPANION_STATES: dict[str, tuple[tuple[int, int, int], str]] = {
 }
 
 
+def _companion_draw_commands(
+    shape: str, x: int, y: int, radius: int
+) -> list[tuple[str, tuple[Any, ...]]]:
+    """Return Win32 drawing primitives for each companion marker shape."""
+    r = max(1, int(radius))
+    if shape == "ring":
+        return [("ellipse_outline", (x - r, y - r, x + r, y + r))]
+    if shape == "diamond":
+        return [("polygon", ((x, y - r), (x + r, y), (x, y + r), (x - r, y)))]
+    if shape == "arrow":
+        return [
+            (
+                "polygon",
+                (
+                    (x, y - r),
+                    (x + r, y),
+                    (x + r // 2, y),
+                    (x + r // 2, y + r),
+                    (x - r // 2, y + r),
+                    (x - r // 2, y),
+                    (x - r, y),
+                ),
+            )
+        ]
+    if shape == "bars":
+        return [
+            ("rectangle", (x - 6, y - 7, x - 2, y + 7)),
+            ("rectangle", (x + 2, y - 7, x + 6, y + 7)),
+        ]
+    if shape == "dashed":
+        angles = (
+            0,
+            math.pi / 4,
+            math.pi / 2,
+            3 * math.pi / 4,
+            math.pi,
+            5 * math.pi / 4,
+            3 * math.pi / 2,
+            7 * math.pi / 4,
+        )
+        return [
+            (
+                "line",
+                (
+                    (int(x + r * math.cos(angle)), int(y + r * math.sin(angle))),
+                    (int(x + (r - 3) * math.cos(angle)), int(y + (r - 3) * math.sin(angle))),
+                ),
+            )
+            for angle in angles
+        ]
+    if shape == "star":
+        points = tuple(
+            (
+                int(x + (r if i % 2 == 0 else r * 0.45) * math.cos(-math.pi / 2 + i * math.pi / 5)),
+                int(y + (r if i % 2 == 0 else r * 0.45) * math.sin(-math.pi / 2 + i * math.pi / 5)),
+            )
+            for i in range(10)
+        )
+        return [("polygon", points)]
+    if shape == "check":
+        return [
+            ("ellipse", (x - r, y - r, x + r, y + r)),
+            ("line", ((x - 5, y), (x - 1, y + 4))),
+            ("line", ((x - 1, y + 4), (x + 6, y - 5))),
+        ]
+    return [("ellipse", (x - r, y - r, x + r, y + r))]
+
+
 @dataclass
 class OverlayState:
     status_text: str = "Ready"
@@ -719,13 +787,22 @@ class ScreenOverlay:
                 cp = win32gui.CreatePen(win32con.PS_SOLID, 2, c_col)
                 o_br = win32gui.SelectObject(mem_dc, cb)
                 o_pn = win32gui.SelectObject(mem_dc, cp)
-                if c_shape == "diamond":
-                    win32gui.Polygon(mem_dc, [(mx, my - r), (mx + r, my), (mx, my + r), (mx - r, my)])
-                elif c_shape == "bars":
-                    win32gui.Rectangle(mem_dc, mx - 6, my - 7, mx - 2, my + 7)
-                    win32gui.Rectangle(mem_dc, mx + 2, my - 7, mx + 6, my + 7)
-                else:
-                    win32gui.Ellipse(mem_dc, mx - r, my - r, mx + r, my + r)
+                for command, args in _companion_draw_commands(c_shape, mx, my, r):
+                    if command == "ellipse":
+                        win32gui.Ellipse(mem_dc, *args)
+                    elif command == "ellipse_outline":
+                        hollow_brush = win32gui.GetStockObject(win32con.HOLLOW_BRUSH)
+                        previous_brush = win32gui.SelectObject(mem_dc, hollow_brush)
+                        win32gui.Ellipse(mem_dc, *args)
+                        win32gui.SelectObject(mem_dc, previous_brush)
+                    elif command == "rectangle":
+                        win32gui.Rectangle(mem_dc, *args)
+                    elif command == "polygon":
+                        win32gui.Polygon(mem_dc, args)
+                    elif command == "line":
+                        start, end = args
+                        win32gui.MoveToEx(mem_dc, *start)
+                        win32gui.LineTo(mem_dc, *end)
                 win32gui.SelectObject(mem_dc, o_br)
                 win32gui.SelectObject(mem_dc, o_pn)
                 win32gui.DeleteObject(cb)

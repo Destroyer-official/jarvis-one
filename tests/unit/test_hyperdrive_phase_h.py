@@ -57,6 +57,10 @@ def test_agentheal_all_5_barriers_retry_cap_pivot_and_pause() -> None:
     # (b) Login / 2FA wall
     b_log = detect_barrier(content="<form>Sign in to continue <input name='password'></form>")
     assert b_log.detected is True and b_log.barrier_type == "login_wall"
+    b_password = detect_barrier(content="<input type='password'>Sign in")
+    assert b_password.detected is True and b_password.barrier_type == "login_wall"
+    b_password_variation = detect_barrier(content='<INPUT autocomplete="current-password" TYPE = "password">Sign in')
+    assert b_password_variation.detected is True and b_password_variation.barrier_type == "login_wall"
 
     # (c) HTTP 403 block
     b_403 = detect_barrier(http_status=403)

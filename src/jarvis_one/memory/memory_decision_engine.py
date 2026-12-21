@@ -70,6 +70,7 @@ class MemoryDecisionEngine:
     def _init_db(self):
         """Initialize the structured fact database."""
         conn = sqlite3.connect(self._db_path)
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute('''
             CREATE TABLE IF NOT EXISTS facts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

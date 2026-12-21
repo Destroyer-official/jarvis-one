@@ -10,6 +10,7 @@ def load_config(config_file="config.json"):
 def init_db(db_path, sql_file="init_db.sql"):
     """Initialize the SQLite database using the provided SQL schema."""
     conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA journal_mode=WAL")
     with open(sql_file, "r") as f:
         sql = f.read()
     conn.executescript(sql)

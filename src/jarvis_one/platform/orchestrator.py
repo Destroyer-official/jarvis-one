@@ -2326,6 +2326,8 @@ class WorklistOrchestrator:
             "and reopen/parse that output to verify it. Never pass a directory as a file-write target."
             "\n10. Database Rule: inspect the schema before changing a database; use a transaction and preserve a recoverable copy for repairs; "
             "quarantine records rather than dropping them when requested; run the requested integrity checks and verify the resulting report."
+            "\n11. Unknown-CLI Rule: inspect an undocumented command's --help or usage before invoking it; use only discovered arguments, "
+            "capture the actual output, and preserve exact output in the requested artifact when asked."
         )
         # EVOLVE-BLOCK-END: planner_rules
         if pinned_lines:
@@ -2491,6 +2493,20 @@ class WorklistOrchestrator:
             return "research"
         return "tool_calling"
 
+    @staticmethod
+    def _ambiguous_cleanup_goal(goal: str) -> bool:
+        """Recognize cleanup requests that name no concrete target."""
+        text = " ".join(str(goal or "").strip().lower().split()).rstrip(".!?")
+        return bool(re.fullmatch(
+            r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:just\s+)?"
+            r"(?:clean|tidy|clear)(?:\s+(?:up|out))?"
+            r"(?:\s+(?:it|this|that|them|these|those|everything|"
+            r"all(?:\s+(?:of\s+it|files?|folders?))?|"
+            r"(?:(?:the|my)\s+)?(?:files?|folders?|computer|pc|system|desktop|drive)))?"
+            r"(?:\s+(?:up|out))?",
+            text,
+        ))
+
     async def _plan(
         self,
         *,
@@ -2511,6 +2527,11 @@ class WorklistOrchestrator:
             plan_state.update(fields)
             for key, value in fields.items():
                 setattr(self, f"_last_plan_{key}", value)
+
+        if self._ambiguous_cleanup_goal(goal):
+            reply = "What would you like me to clean up? Please name the file, folder, or app; I won't take action until the target is clear."
+            set_plan(thinking="", source="clarification", reply=reply, confidence=0.0)
+            return "chat", goal, [], "deterministic", None, None
 
         software = _software_request(goal)
         if software:
@@ -3580,8 +3601,14 @@ class WorklistOrchestrator:
                             return f"post-check failed: write target is a directory, not a file ({raw_path})"
                         if not p.is_file():
                             return f"post-check failed: written file not found on disk ({raw_path})"
-                except OSError:
-                    pass
+                        if p.suffix.lower() == ".json":
+                            try:
+                                with p.open("r", encoding="utf-8-sig") as file:
+                                    json.load(file)
+                            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                                return f"post-check failed: written JSON is unreadable or invalid ({raw_path}): {exc}"
+                except OSError as exc:
+                    return f"post-check failed: could not inspect write target ({raw_path}): {exc}"
         if step.tool == "system.mkdir":
             raw_path = str(result.get("path") or (step.arguments or {}).get("path") or "").strip()
             if raw_path and result.get("ok") is not False:
@@ -3836,6 +3863,82 @@ class WorklistOrchestrator:
             and re.search(r"(?:^|(?:and|then|to|please)\s+)(?:measure|verify|summari[sz]e|extract|read|compare|test|inspect|report)\s",
                           re.sub(r"https?://\S+", "", run.goal), re.I)
         )
+
+    @staticmethod
+    def _requested_output_files(goal: str) -> list[str]:
+        """Find named file deliverables following the last explicit output action."""
+        actions = list(re.finditer(
+            r"\b(?:write|save|create|generate|produce|export|render|deliver|prepare|make|build|draft|compile|compose)\b",
+            goal,
+            re.I,
+        ))
+        if not actions:
+            return []
+        output_text = goal[actions[-1].end():]
+        paths = re.findall(
+            r"(?<![\w])(?:[A-Za-z]:[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.[A-Za-z0-9]{1,10}(?![\w])",
+            output_text,
+        )
+        return list(dict.fromkeys(paths))
+
+    @classmethod
+    def _missing_requested_output_files(cls, run: WorklistRun) -> list[str]:
+        """Require observable, non-empty file-operation evidence for named deliverables."""
+        requested = cls._requested_output_files(run.goal)
+        if not requested:
+            return []
+
+        missing: list[str] = []
+        for expected in requested:
+            expected_norm = expected.replace("\\", "/").casefold().rstrip("/")
+            expected_name = expected_norm.rsplit("/", 1)[-1]
+            verified = False
+            for step in run.steps:
+                if step.status != "done" or step.error:
+                    continue
+                args = step.arguments or {}
+                if not isinstance(step.result, Mapping) or step.result.get("ok") is not True:
+                    continue
+                result = step.result
+                if step.tool in {"system.file_write", "system.file_patch"}:
+                    path_keys = ("path",)
+                elif step.tool in {"system.file_copy", "system.file_move"}:
+                    path_keys = ("dst",)
+                else:
+                    continue
+
+                actual = str(result.get("path") or next(
+                    (args.get(key) for key in path_keys if args.get(key)), ""
+                )).strip()
+                if not actual:
+                    continue
+                actual_norm = actual.replace("\\", "/").casefold().rstrip("/")
+                if actual_norm.rsplit("/", 1)[-1] != expected_name:
+                    continue
+                if ("/" in expected_norm or ":" in expected_norm) and actual_norm != expected_norm:
+                    continue
+                try:
+                    path = Path(actual)
+                    if path.is_file() and path.stat().st_size > 0:
+                        if step.tool == "system.file_write":
+                            content = args.get("content")
+                            if not isinstance(content, str) or not content.strip():
+                                continue
+                            written = path.read_text(
+                                encoding=str(args.get("encoding") or "utf-8"),
+                            )
+                            if args.get("append"):
+                                if not written.endswith(content):
+                                    continue
+                            elif written != content:
+                                continue
+                        verified = True
+                        break
+                except (OSError, UnicodeError, LookupError):
+                    continue
+            if not verified:
+                missing.append(expected)
+        return missing
 
     async def _maybe_plan_followup(
         self,
@@ -4298,7 +4401,8 @@ class WorklistOrchestrator:
         await self._emit("agent.progress", {"run_id": run.run_id, "session_id": run.session_id,
                                            **run.trace[-1]})
         inspected_only = self._inspection_only_close(run)
-        incomplete = inspected_only or self._needs_observation(run)
+        missing_outputs = self._missing_requested_output_files(run)
+        incomplete = inspected_only or self._needs_observation(run) or bool(missing_outputs)
         software = _software_request(run.goal)
         if software:
             step = run.steps[0] if run.steps else None
@@ -4320,6 +4424,13 @@ class WorklistOrchestrator:
                 run.errors.append(run.final_answer)
         elif inspected_only:
             run.final_answer = "I checked the running applications. I could not verify that the requested application closed."
+            run.errors.append(run.final_answer)
+        elif missing_outputs:
+            run.final_answer = (
+                "I could not verify the requested output file(s): "
+                + ", ".join(missing_outputs)
+                + "."
+            )
             run.errors.append(run.final_answer)
         elif incomplete:
             run.final_answer = "The target opened, but I could not verify the requested result."

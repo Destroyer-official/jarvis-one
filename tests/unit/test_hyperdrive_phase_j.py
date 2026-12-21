@@ -15,7 +15,11 @@ from fake_desktop import FakeDesktopHarness  # type: ignore[import-not-found]
 from jarvis_one.desktop.instant_grammar import InstantDesktopGrammar
 from jarvis_one.desktop.micro_decider import MicroDecider
 from jarvis_one.desktop.privacy_guard import PrivacyBlinder
-from jarvis_one.desktop.screen_overlay import COMPANION_STATES, ScreenOverlay
+from jarvis_one.desktop.screen_overlay import (
+    COMPANION_STATES,
+    ScreenOverlay,
+    _companion_draw_commands,
+)
 from jarvis_one.desktop.six_clocks import SixClockProfiler, format_clocks_table
 from jarvis_one.platform.brain_mcp_server import BRAIN_TOOL_DEFINITIONS, SingleOwnerBrainMCP
 
@@ -106,12 +110,27 @@ def test_micro_decider_deterministic_and_gguf_fast_fallback() -> None:
     assert d_amb.source == "gguf-fast" and d_amb.answer is True
 
 
-def test_companion_marker_all_7_states() -> None:
+def test_companion_marker_all_supported_states() -> None:
     ov = ScreenOverlay()
-    for st in ("idle", "listening", "thinking", "working", "paused", "dry_run", "guide", "done"):
+    for st in COMPANION_STATES:
         info = ov.set_companion(st, 0.3, 0.4)
         assert info["state"] == st
         assert st in COMPANION_STATES
+
+
+def test_companion_visual_states_use_distinct_marker_geometry() -> None:
+    shapes = {state: shape for state, (_color, shape) in COMPANION_STATES.items()}
+    commands = {
+        state: _companion_draw_commands(shape, 100, 100, 10)
+        for state, shape in shapes.items()
+    }
+
+    assert len({repr(command_list) for command_list in commands.values()}) == len(COMPANION_STATES)
+    assert [command for command, _args in commands["listening"]] == ["ellipse_outline"]
+    assert [command for command, _args in commands["working"]] == ["polygon"]
+    assert [command for command, _args in commands["dry_run"]] == ["line"] * 8
+    assert [command for command, _args in commands["guide"]] == ["polygon"]
+    assert [command for command, _args in commands["done"]] == ["ellipse", "line", "line"]
 
 
 def test_brain_mcp_exposes_6_desktop_tools_end_to_end() -> None:

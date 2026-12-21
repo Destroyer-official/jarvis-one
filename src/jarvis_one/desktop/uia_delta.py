@@ -17,6 +17,7 @@ import os
 import threading
 import time
 import uuid
+from collections import deque
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from typing import Any, Optional, Sequence
@@ -565,36 +566,44 @@ class UIADeltaTracker:
                     deadline = time.monotonic() + self.timeout_s
                     # Bounded BFS via ControlViewWalker stops immediately at max_controls (<=80)
                     # instead of scanning entire Chromium/UWP trees via FindAll.
-                    queue: list[tuple[ctypes.c_void_p, int]] = []
+                    queue: deque[tuple[ctypes.c_void_p, int]] = deque()
+                    max_nodes = max(self.max_controls * 6, 480)
                     first = _walker_first_child(walker, root) if walker.value else ctypes.c_void_p()
-                    while first.value:
+                    while first.value and len(queue) < max_nodes:
                         queue.append((first, 1))
                         nxt = _walker_next_sibling(walker, first)
                         first = nxt
                     idx = 0
-                    max_nodes = max(self.max_controls * 6, 480)
                     visited = 0
                     while queue:
-                        el, depth = queue.pop(0)
+                        el, depth = queue.popleft()
                         visited += 1
                         idx += 1
                         try:
                             if len(controls) >= self.max_controls or visited > max_nodes or time.monotonic() > deadline:
                                 continue
-                            # Enqueue children up to bounded depth so BFS finds top-level controls first
-                            if depth < 18 and walker.value and (visited + len(queue)) < max_nodes:
-                                ch = _walker_first_child(walker, el)
-                                while ch.value and len(queue) < max_nodes:
-                                    queue.append((ch, depth + 1))
-                                    ch = _walker_next_sibling(walker, ch)
                             ctype_id = _uia_get_int(el, 21, 0)
                             if ctype_id not in INTERACTIVE_TYPES:
+                                # Containers must still expose descendants, but skip expensive
+                                # name/value/pattern property reads for non-interactive nodes.
+                                if depth < 18 and walker.value and (visited + len(queue)) < max_nodes:
+                                    ch = _walker_first_child(walker, el)
+                                    while ch.value and len(queue) < max_nodes:
+                                        queue.append((ch, depth + 1))
+                                        ch = _walker_next_sibling(walker, ch)
                                 continue
                             if _uia_get_int(el, 38, 0):  # IsOffscreen
                                 continue
                             rect = _uia_get_rect(el)
                             if rect[2] <= rect[0] or rect[3] <= rect[1]:
                                 continue
+                            # Enqueue descendants only after the element has passed cheap
+                            # type/offscreen/geometry filters.
+                            if depth < 18 and walker.value and (visited + len(queue)) < max_nodes:
+                                ch = _walker_first_child(walker, el)
+                                while ch.value and len(queue) < max_nodes:
+                                    queue.append((ch, depth + 1))
+                                    ch = _walker_next_sibling(walker, ch)
                             name = _uia_get_str(el, 23).strip()
                             aid = _uia_get_str(el, 29).strip()
                             if not name and not aid:

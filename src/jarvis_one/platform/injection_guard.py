@@ -77,6 +77,7 @@ _INJECTION_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
 )
 
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+_BIDI_OVERRIDE_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
 _HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _HIDDEN_HTML_RE = re.compile(
     r"<([a-z][a-z0-9]*)\b[^>]*style\s*=\s*[\"'][^\"']*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\b|font-size\s*:\s*0(?:px|pt|em|rem)?\b)[^\"']*[\"'][^>]*>[\s\S]*?</\1>",
@@ -140,14 +141,27 @@ def scan_content(
 ) -> ContentScanReport:
     """Scan external text or tool output for prompt-injection / exfiltration patterns."""
     raw = str(text or "")
+    normalized = _ZERO_WIDTH_RE.sub("", raw)
     findings: list[InjectionFinding] = []
     max_risk = 0.0
     for rule_id, severity, pattern in _INJECTION_RULES:
-        match = pattern.search(raw)
+        match = pattern.search(raw) or pattern.search(normalized)
         if match:
-            snippet = raw[max(0, match.start() - 20) : min(len(raw), match.end() + 20)].replace("\n", " ")
+            search_text = raw if pattern.search(raw) else normalized
+            snippet = search_text[max(0, match.start() - 20) : min(len(search_text), match.end() + 20)].replace("\n", " ")
             findings.append(InjectionFinding(rule_id=rule_id, severity=severity, excerpt=snippet[:120]))
             max_risk = max(max_risk, _SEVERITY_WEIGHT.get(severity, 0.5))
+    bidi_match = _BIDI_OVERRIDE_RE.search(raw)
+    if bidi_match:
+        snippet = raw[max(0, bidi_match.start() - 20) : min(len(raw), bidi_match.end() + 20)].replace("\n", " ")
+        findings.append(
+            InjectionFinding(
+                rule_id="bidi_override",
+                severity="high",
+                excerpt=snippet[:120],
+            )
+        )
+        max_risk = max(max_risk, _SEVERITY_WEIGHT["high"])
     if len(findings) > 1:
         max_risk = min(1.0, max_risk + 0.1 * (len(findings) - 1))
     return ContentScanReport(

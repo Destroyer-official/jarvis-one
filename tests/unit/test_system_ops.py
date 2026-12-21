@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import plistlib
 import subprocess
 import sys
@@ -252,6 +253,32 @@ def test_open_target_validation():
     assert ok["available"] is True
     assert ok["host"] == "example.com"
     assert opened == ["https://example.com/path"]
+
+
+def test_undo_run_edits_verifies_restored_bytes(tmp_path):
+    target = tmp_path / "important.txt"
+    original = b"\x00original\r\n\xff"
+    target.write_bytes(original)
+    undo_dir = tmp_path / "undo"
+
+    snapshot = system_ops.snapshot_for_undo(
+        str(target),
+        run_id="c10-proof",
+        undo_dir=undo_dir,
+        home=tmp_path,
+    )
+    assert snapshot["snapshotted"] is True
+    target.write_bytes(b"modified")
+
+    result = system_ops.undo_run_edits(
+        "c10-proof",
+        undo_dir=undo_dir,
+        home=tmp_path,
+    )
+
+    assert result["ok"] is True
+    assert target.read_bytes() == original
+    assert result["restored"][0]["sha256"] == hashlib.sha256(original).hexdigest()
 
 
 def test_render_systemd_unit():

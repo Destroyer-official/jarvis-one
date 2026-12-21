@@ -57,6 +57,7 @@ class EpisodicStore:
     def _init_temporal_db(self):
         """Initialize temporal index for fast time-range queries."""
         conn = sqlite3.connect(self._db_path)
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute('''
             CREATE TABLE IF NOT EXISTS episodes (
                 episode_id TEXT PRIMARY KEY,

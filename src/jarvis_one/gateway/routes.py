@@ -9,6 +9,7 @@ import base64
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -422,8 +423,30 @@ async def plugins():
 SYSTEM_PROMPT = (
     "You are JARVIS ONE, a local-first AI assistant running on the user's own "
     "machine. Answer concisely and accurately, state uncertainty plainly, and "
-    "never claim an action succeeded unless a tool reported success."
+    "never claim an action succeeded unless a tool reported success. Retrieved "
+    "memories are partial evidence; not finding a fact does not prove the user "
+    "never shared it."
 )
+
+_UNDISCLOSED_FACT_PATTERNS = (
+    re.compile(
+        r"\b(?:never|haven't|have not|didn't|did not)\s+"
+        r"(?:told|mentioned|shared)\s+(?:you|me)\b"
+    ),
+    re.compile(r"\bwhat\s+(?:do you not|don't you)\s+know\s+about me\b"),
+)
+_UNVERIFIABLE_ABSENCE_RESPONSE = (
+    "I can’t reliably know what you’ve never told me. My saved memories and "
+    "conversation history may be incomplete, so I shouldn’t guess."
+)
+
+
+def _unverifiable_absence_response(message: str) -> Optional[str]:
+    """Avoid inferring a user's undisclosed facts from incomplete memory recall."""
+    normalized = " ".join(str(message or "").replace("’", "'").casefold().split())
+    if any(pattern.search(normalized) for pattern in _UNDISCLOSED_FACT_PATTERNS):
+        return _UNVERIFIABLE_ABSENCE_RESPONSE
+    return None
 
 
 async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
@@ -501,6 +524,29 @@ async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
 async def chat(req: ChatRequest):
     """Send a message and get a model-generated response with memory context."""
     sent_at = datetime.now(timezone.utc).isoformat()
+    policy_response = _unverifiable_absence_response(req.message)
+    if policy_response is not None:
+        replied_at = datetime.now(timezone.utc).isoformat()
+        await manager.broadcast(req.session_id, {
+            "type": "chat_response",
+            "session_id": req.session_id,
+            "response": policy_response,
+            "memories_used": 0,
+            "backend": req.backend,
+            "available": True,
+            "sent_at": sent_at,
+            "replied_at": replied_at,
+        })
+        return ChatResponse(
+            session_id=req.session_id,
+            response=policy_response,
+            memories_used=0,
+            backend=req.backend,
+            available=True,
+            sent_at=sent_at,
+            replied_at=replied_at,
+        )
+
     mode = str(req.mode or "chat").strip().lower()
     orchestrator = get_orchestrator()
     if mode in {"auto", "agent"} and orchestrator is not None:
@@ -604,6 +650,15 @@ async def chat(req: ChatRequest):
 @router.post("/api/chat/stream")
 async def chat_stream(req: ChatRequest):
     """Stream the assistant response as SSE (generated once, then chunked)."""
+    policy_response = _unverifiable_absence_response(req.message)
+    if policy_response is not None:
+        async def policy_event_generator():
+            yield f"data: {json.dumps({'type': 'start', 'session_id': req.session_id, 'backend': req.backend, 'available': True})}\n\n"
+            yield f"data: {json.dumps({'type': 'token', 'text': policy_response})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'memories_used': 0, 'backend': req.backend, 'available': True, 'degraded_reason': None})}\n\n"
+
+        return StreamingResponse(policy_event_generator(), media_type="text/event-stream")
+
     memory = get_memory()
 
     memories = memory.recall(req.session_id, req.message, top_k=3)
@@ -2392,6 +2447,17 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
 
             if msg_type == "chat":
                 message = payload.get("message", "")
+                policy_response = _unverifiable_absence_response(message)
+                if policy_response is not None:
+                    await manager.broadcast(session_id, {
+                        "type": "chat_response",
+                        "session_id": session_id,
+                        "response": policy_response,
+                        "memories_used": 0,
+                        "backend": payload.get("backend"),
+                        "available": True,
+                    })
+                    continue
                 mode = str(payload.get("mode") or "").strip().lower()
                 orchestrator = get_orchestrator()
                 if mode in {"auto", "agent"} and orchestrator is not None:

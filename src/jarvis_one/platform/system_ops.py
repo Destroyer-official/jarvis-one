@@ -13,6 +13,7 @@ they can be unit-tested without touching the host.
 from __future__ import annotations
 
 import base64
+import hashlib
 import getpass
 import json
 import locale
@@ -3499,7 +3500,9 @@ def snapshot_for_undo(
         try:
             size = resolved.stat().st_size
             if size <= _MAX_UNDO_BYTES:
-                entry["content_b64"] = base64.b64encode(resolved.read_bytes()).decode("ascii")
+                content = resolved.read_bytes()
+                entry["content_b64"] = base64.b64encode(content).decode("ascii")
+                entry["content_sha256"] = hashlib.sha256(content).hexdigest()
             else:
                 entry["too_large"] = True
         except OSError as exc:
@@ -3540,10 +3543,22 @@ def undo_run_edits(
             b64 = rec.get("content_b64")
             if isinstance(b64, str):
                 try:
+                    original = base64.b64decode(b64, validate=True)
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(base64.b64decode(b64))
-                    restored.append({"path": str(target), "action": "restored"})
-                except OSError as exc:
+                    target.write_bytes(original)
+                    actual = hashlib.sha256(target.read_bytes()).hexdigest()
+                    expected = str(rec.get("content_sha256") or "")
+                    if expected and actual != expected:
+                        errors.append(f"{target}: restored checksum mismatch")
+                    else:
+                        restored.append(
+                            {
+                                "path": str(target),
+                                "action": "restored",
+                                "sha256": actual,
+                            }
+                        )
+                except (OSError, ValueError) as exc:
                     errors.append(f"{target}: {exc}")
             else:
                 errors.append(f"{target}: original snapshot omitted (too large or unreadable)")

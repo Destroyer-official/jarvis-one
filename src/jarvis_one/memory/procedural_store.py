@@ -49,6 +49,7 @@ class ProceduralStore:
     def _init_db(self):
         """Initialize skill metadata database."""
         conn = sqlite3.connect(self._db_path)
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute('''
             CREATE TABLE IF NOT EXISTS skills (
                 skill_name TEXT PRIMARY KEY,

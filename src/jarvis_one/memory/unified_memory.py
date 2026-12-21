@@ -138,6 +138,7 @@ class UnifiedMemory:
     def _init_recall_db(self):
         """Initializes SQLite database keeping track of the last N conversation turns."""
         self.conn = sqlite3.connect(self.recall_db_path, check_same_thread=False)
+        self.conn.execute("PRAGMA journal_mode=WAL")
         self.cursor = self.conn.cursor()
         self.cursor.execute('''
             CREATE TABLE IF NOT EXISTS recent_turns (

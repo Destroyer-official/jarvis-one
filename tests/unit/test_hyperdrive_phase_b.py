@@ -8,10 +8,12 @@ import time
 import numpy as np
 import pytest
 
+import jarvis_one.desktop.live_vision_bus as live_vision_bus
 from jarvis_one.desktop.live_vision_bus import (
     LiveVisionBus,
     compute_dirty_rect,
     crop_for_vision,
+    dxcam_region_from_bounds,
 )
 from jarvis_one.desktop.privacy_guard import (
     PrivacyBlinder,
@@ -47,6 +49,21 @@ def test_privacy_blinder_blocks_sensitive_windows_and_protects_vscode() -> None:
     assert blinder.is_walk_protected("Code.exe", explicitly_targeted=False) is True
     assert blinder.is_walk_protected("Code.exe", explicitly_targeted=True) is False
     assert blinder.is_walk_protected("notepad.exe", explicitly_targeted=False) is False
+
+
+def test_privacy_config_adds_rules_without_removing_sensitive_defaults(tmp_path) -> None:
+    scope = tmp_path / "security_scope.yaml"
+    scope.write_text(
+        "privacy_blinder:\n"
+        "  blocked_title_substrings:\n"
+        "    - custom confidential app\n",
+        encoding="utf-8",
+    )
+    blinder = PrivacyBlinder(scope_path=scope)
+
+    assert blinder.check_window("Chase Bank - Login", "browser.exe").blocked is True
+    assert blinder.check_window("Custom confidential app", "custom.exe").blocked is True
+    assert blinder.check_window("Public documentation", "browser.exe").blocked is False
 
 
 def test_ring3_untrusted_screen_data_framing_and_injection_scan() -> None:
@@ -104,7 +121,33 @@ def test_uia_delta_compact_under_100_tokens_and_code_exe_guard() -> None:
         assert "protected_process" in vs.skipped_reason
 
 
-def test_dirty_rect_speed_crop_cap_and_privacy_redaction_bus() -> None:
+def test_dxcam_backend_uses_virtual_desktop_region(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded: dict[str, object] = {}
+
+    class _FakeDxcam:
+        @staticmethod
+        def create(*, output_color: str = "BGR", region=None):
+            recorded["output_color"] = output_color
+            recorded["region"] = region
+            return object()
+
+    monkeypatch.setitem(sys.modules, "dxcam", _FakeDxcam)
+    monkeypatch.setattr(live_vision_bus, "IS_WINDOWS", True)
+    monkeypatch.setattr(live_vision_bus, "ensure_dpi_awareness", lambda: None)
+    monkeypatch.setattr(live_vision_bus, "get_virtual_screen_bounds", lambda: (-1920, -100, 1920, 1080))
+
+    bus = LiveVisionBus()
+    assert bus._init_backend() == "dxcam_dxgi"
+    assert recorded == {
+        "output_color": "BGR",
+        "region": (-1920, -100, 0, 980),
+    }
+
+
+def test_dxcam_region_conversion_and_dirty_rect_speed_crop_cap() -> None:
+    assert dxcam_region_from_bounds((-1920, -100, 1920, 1080)) == (-1920, -100, 0, 980)
+    assert dxcam_region_from_bounds((0, 0, 0, 0)) == (0, 0, 1, 1)
+
     f1 = np.zeros((1080, 1920, 3), dtype=np.uint8)
     f2 = f1.copy()
     # Change a 200x100 region

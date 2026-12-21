@@ -327,8 +327,15 @@ def check_uipi_target(
     self_elevated: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Detect Windows UIPI elevation mismatch BEFORE silently dropping SendInput/UIA calls."""
+    if not hwnd:
+        return {
+            "blocked": True,
+            "reason": "invalid_hwnd",
+            "hwnd": 0,
+            "message": "A valid target window handle is required before input can be sent.",
+        }
     if target_elevated is None or self_elevated is None:
-        if not IS_WINDOWS or not hwnd:
+        if not IS_WINDOWS:
             return {"blocked": False, "reason": ""}
         from .background_driver import get_window_pid, is_current_process_elevated, is_process_elevated  # noqa: PLC0415
 

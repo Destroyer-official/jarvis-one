@@ -133,20 +133,30 @@ class PrivacyBlinder:
         self.enabled = bool(cfg.get("enabled", True)) if enabled is None else bool(enabled)
         self.only_app = str(only_app or "").strip().lower()
 
-        procs = blocked_processes if blocked_processes is not None else cfg.get("blocked_processes", DEFAULT_BLOCKED_PROCESSES)
-        titles = (
+        configured_procs = (
+            blocked_processes
+            if blocked_processes is not None
+            else cfg.get("blocked_processes", ())
+        )
+        configured_titles = (
             blocked_title_substrings
             if blocked_title_substrings is not None
-            else cfg.get("blocked_title_substrings", DEFAULT_BLOCKED_TITLE_SUBSTRINGS)
+            else cfg.get("blocked_title_substrings", ())
         )
+        procs = (*DEFAULT_BLOCKED_PROCESSES, *configured_procs)
+        titles = (*DEFAULT_BLOCKED_TITLE_SUBSTRINGS, *configured_titles)
         walk_procs = (
             protected_walk_processes
             if protected_walk_processes is not None
             else cfg.get("protected_walk_processes", DEFAULT_PROTECTED_WALK_PROCESSES)
         )
 
-        self.blocked_processes: tuple[str, ...] = tuple(str(p).strip().lower() for p in procs if str(p).strip())
-        self.blocked_title_substrings: tuple[str, ...] = tuple(str(t).strip().lower() for t in titles if str(t).strip())
+        self.blocked_processes: tuple[str, ...] = tuple(dict.fromkeys(
+            str(p).strip().lower() for p in procs if str(p).strip()
+        ))
+        self.blocked_title_substrings: tuple[str, ...] = tuple(dict.fromkeys(
+            str(t).strip().lower() for t in titles if str(t).strip()
+        ))
         self.protected_walk_processes: tuple[str, ...] = tuple(str(p).strip().lower() for p in walk_procs if str(p).strip())
 
     def check_window(self, title: str, process_name: str = "") -> PrivacyDecision:

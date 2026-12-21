@@ -32,6 +32,12 @@ from .win32_actuation import ensure_dpi_awareness, get_virtual_screen_bounds
 IS_WINDOWS = os.name == "nt"
 
 
+def dxcam_region_from_bounds(bounds: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """Convert (left, top, width, height) to dxcam's (left, top, right, bottom) region."""
+    left, top, width, height = bounds
+    return (int(left), int(top), int(left + max(1, width)), int(top + max(1, height)))
+
+
 @dataclass
 class DirtyRect:
     changed: bool
@@ -221,7 +227,12 @@ class LiveVisionBus:
         try:
             import dxcam  # type: ignore[import-not-found]  # noqa: PLC0415
 
-            self._dxcam_cam = dxcam.create(output_color="BGR")
+            region = dxcam_region_from_bounds(self._bounds)
+            try:
+                self._dxcam_cam = dxcam.create(output_color="BGR", region=region)
+            except TypeError:
+                # Compatibility with dxcam releases that predate the region argument.
+                self._dxcam_cam = dxcam.create(output_color="BGR")
             if self._dxcam_cam is not None:
                 return "dxcam_dxgi"
         except Exception:  # noqa: BLE001

@@ -45,6 +45,10 @@ def test_multi_monitor_negative_virtual_screen_coords() -> None:
 
 
 def test_uipi_mismatch_and_pre_action_3s_cancellable_countdown() -> None:
+    invalid_target = check_uipi_target(0)
+    assert invalid_target["blocked"] is True
+    assert invalid_target["reason"] == "invalid_hwnd"
+
     uipi = check_uipi_target(999, target_elevated=True, self_elevated=False)
     assert uipi["blocked"] is True and uipi["reason"] == "uipi_blocked"
 

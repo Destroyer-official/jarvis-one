@@ -191,6 +191,7 @@ class ExecutionTracer:
         """Initialize SQLite database for trace persistence."""
         try:
             conn = sqlite3.connect(self._db_path, check_same_thread=False)
+            conn.execute("PRAGMA journal_mode=WAL")
             cursor = conn.cursor()
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS traces (

@@ -25,7 +25,8 @@ _CAPTCHA_RE = re.compile(
 )
 _LOGIN_RE = re.compile(
     r"(?i)(?:sign\s+in\s+to\s+continue|log\s+in\s+required|two-factor\s+authentication|"
-    r"enter\s+(?:your\s+)?(?:verification|2fa|mfa|otp)\s+code|authentication\s+required|name=[\"']password[\"'])"
+    r"enter\s+(?:your\s+)?(?:verification|2fa|mfa|otp)\s+code|authentication\s+required|"
+    r"<input\b[^>]*\btype\s*=\s*[\"']?password\b|name=[\"']password[\"'])"
 )
 _PAYWALL_RE = re.compile(
     r"(?i)(?:subscribe\s+to\s+continue\s+reading|members-only\s+story|paywall|create\s+a\s+free\s+account\s+to\s+read)"

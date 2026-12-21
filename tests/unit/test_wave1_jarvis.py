@@ -159,6 +159,12 @@ def test_step_preconditions_and_post_outcome_verifier(tmp_path: Path):
     directory.mkdir()
     directory_step = WorklistStep(id=5, title="write", tool="system.file_write", arguments={"path": str(directory), "content": "hi"})
     assert "directory" in (orch._verify_step_outcome(directory_step, {"ok": True, "path": str(directory)}) or "")
+    invalid_json = tmp_path / "active_state.json"
+    invalid_json.write_text("{", encoding="utf-8")
+    json_step = WorklistStep(id=6, title="write", tool="system.file_write", arguments={"path": str(invalid_json), "content": "{"})
+    assert "JSON is unreadable or invalid" in (
+        orch._verify_step_outcome(json_step, {"ok": True, "path": str(invalid_json)}) or ""
+    )
 
 
 def test_missing_required_args_block_every_tool_before_invocation(tmp_path: Path):
@@ -199,6 +205,102 @@ def test_missing_required_args_block_every_tool_before_invocation(tmp_path: Path
     assert invoked == []
     assert result.status == "failed"
     assert "content" in (result.steps[0].error or "")
+
+
+def test_requested_report_files_gate_completion_and_require_nonempty_disk_evidence(tmp_path: Path):
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    async def execute(goal: str, steps: list[WorklistStep]) -> tuple[Any, list[str]]:
+        synthesized: list[str] = []
+        orch = WorklistOrchestrator(checkpoint_dir=tmp_path / "ck")
+        orch.catalog = lambda: [
+            {"name": step.tool, "parameters": {"required": []}, "safety": "safe"}
+            for step in steps
+        ]  # type: ignore[method-assign]
+
+        async def invoke(tool_name, args, *, approved, run=None, backend=None):
+            if tool_name == "system.file_write":
+                path = Path(args["path"])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(str(args.get("content") or ""), encoding="utf-8")
+                return {"ok": True, "path": str(path)}
+            return {"ok": True, "facts": [{"value": "stale recalled claim"}]}
+
+        async def no_followup(run, *, backend):
+            return []
+
+        async def synthesize(run, *, backend):
+            synthesized.append("called")
+            return "The report is complete."
+
+        orch._invoke_step_with_timeout = invoke  # type: ignore[method-assign]
+        orch._maybe_plan_followup = no_followup  # type: ignore[method-assign]
+        orch._synthesize = synthesize  # type: ignore[method-assign]
+        run = WorklistRun("report-run", "test", goal, steps=steps)
+        return await orch._execute_steps(run, backend=None, persist_memory=False), synthesized
+
+    goal = "Use multiple sources to prepare a report and save report.html and report.md."
+    missing, synthesized = asyncio.run(
+        execute(
+            goal,
+            [WorklistStep(id=1, title="Recall old fact", tool="memory.recall", arguments={"query": "source"})],
+        )
+    )
+    assert missing.status == "failed"
+    assert "report.html" in missing.final_answer and "report.md" in missing.final_answer
+    assert synthesized == []
+
+    completed, synthesized = asyncio.run(
+        execute(
+            goal,
+            [
+                WorklistStep(
+                    id=index,
+                    title="Write report",
+                    tool="system.file_write",
+                    arguments={"path": str(tmp_path / filename), "content": "<p>Verified output</p>"},
+                )
+                for index, filename in enumerate(("report.html", "report.md"), start=1)
+            ],
+        )
+    )
+    assert completed.status == "completed"
+    assert synthesized == ["called"]
+
+    unchanged_output = tmp_path / "report.html"
+    no_op_run = WorklistRun(
+        "no-op-report",
+        "test",
+        goal,
+        steps=[
+            WorklistStep(
+                id=1,
+                title="Write report",
+                tool="system.file_write",
+                arguments={"path": str(unchanged_output), "content": "<p>Not the disk content</p>"},
+                status="done",
+                result={"ok": True, "path": str(unchanged_output)},
+            ),
+        ],
+    )
+    verifier = WorklistOrchestrator(checkpoint_dir=tmp_path / "verify")
+    assert verifier._missing_requested_output_files(no_op_run) == ["report.html", "report.md"]
+
+    empty, _ = asyncio.run(
+        execute(
+            goal,
+            [
+                WorklistStep(
+                    id=index,
+                    title="Write report",
+                    tool="system.file_write",
+                    arguments={"path": str(tmp_path / filename), "content": ""},
+                )
+                for index, filename in enumerate(("report.html", "report.md"), start=1)
+            ],
+        )
+    )
+    assert empty.status == "failed"
 
 
 def test_subworker_delegation_scopes_tools_and_validates_role(tmp_path: Path):
@@ -337,6 +439,7 @@ def test_real_brain_core_context_pinned_tools_and_app_resolver(tmp_path: Path):
     assert "Explicit-Path Rule" in s1
     assert "File-Processing Rule" in s1
     assert "Database Rule" in s1
+    assert "Unknown-CLI Rule" in s1
     assert "User Name: Shantanu" in p1
 
     # 6) Last Run Summary captures recent failure for dynamic tail injection

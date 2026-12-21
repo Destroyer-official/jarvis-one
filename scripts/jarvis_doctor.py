@@ -27,6 +27,12 @@ def _probe_http(url: str, timeout: float = 2.0) -> dict[str, Any]:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
+def sqlite_db_paths(data_dir: Path) -> list[Path]:
+    """Return persistent SQLite databases regardless of `.db` or `.sqlite` suffix."""
+    paths = {*data_dir.rglob("*.sqlite"), *data_dir.rglob("*.db")}
+    return sorted(path for path in paths if path.is_file() and not path.is_symlink())
+
+
 def main() -> int:
     report: dict[str, Any] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -53,11 +59,11 @@ def main() -> int:
     }
 
     bad_dbs = 0
-    for db in sorted((ROOT / "data").rglob("*.sqlite")):
+    for db in sqlite_db_paths(ROOT / "data"):
         if db.name.endswith(("-wal", "-shm", "-journal")):
             continue
         try:
-            conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=2.0)
+            conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
             mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
             chk = conn.execute("PRAGMA quick_check").fetchone()[0]
             conn.close()
