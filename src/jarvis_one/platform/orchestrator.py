@@ -4859,7 +4859,7 @@ class WorklistOrchestrator:
             raise KeyError(run_id)
         if run.status in {"completed", "failed", "cancelled"}:
             return run
-        if run.status == "paused":
+        if run.status in {"awaiting_approval", "paused"}:
             return run
 
         run.pause_requested = True

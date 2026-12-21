@@ -1702,3 +1702,28 @@ def test_resume_returns_conflict_for_terminally_cancelled_run(monkeypatch):
         asyncio.run(routes.agent_resume(routes.AgentResumeRequest(run_id="cancelled")))
 
     assert exc.value.status_code == 409
+
+
+def test_pause_does_not_change_approval_required_run(tmp_path):
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    async def exercise():
+        registry = PluginRegistry(PluginContext(settings={}, events=EventBus()))
+        orch = WorklistOrchestrator(registry=registry, checkpoint_dir=tmp_path)
+        run = WorklistRun(
+            "approval-pause-test",
+            "local",
+            "perform an approved action",
+            status="awaiting_approval",
+            pending_step_id=1,
+            steps=[WorklistStep(1, "Approved action", "worker.action", status="awaiting_approval")],
+        )
+        orch._save_run(run)
+
+        paused = await orch.pause(run.run_id)
+        assert paused.status == "awaiting_approval"
+        assert paused.pause_requested is False
+        assert paused.pending_step_id == 1
+        assert paused.steps[0].status == "awaiting_approval"
+
+    asyncio.run(exercise())
