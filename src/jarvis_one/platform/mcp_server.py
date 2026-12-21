@@ -5,7 +5,7 @@ Exposes every plugin tool in the kernel registry over the Model Context
 Protocol (stdio by default, streamable HTTP with `--transport http`):
 
     jarvis mcp                       # stdio (for local MCP clients)
-    jarvis-mcp --transport http --port 8765
+    jarvis-mcp --transport http --port 8766
 
 Tool definitions come from each plugin's declared `ToolSpec`s without
 setting plugins up; calling a tool lazily sets up only its owning plugin
@@ -990,6 +990,49 @@ async def complete_via_local_router(registry: Any, arguments: dict[str, Any]) ->
     backend = str(arguments.get("backend") or "") or None
     if backend:
         kwargs["backend"] = backend
+    # Prefer the already-running loopback llama-swap server when reachable so MCP
+    # subprocesses never cold-load a duplicate Vulkan GGUF onto the same iGPU.
+    if backend is None:
+        try:
+            import urllib.request as _ureq
+
+            req_msgs = list(messages) if (isinstance(messages, list) and messages) else (
+                ([{"role": "system", "content": str(arguments["system"])}] if arguments.get("system") else [])
+                + [{"role": "user", "content": prompt}]
+            )
+            payload_body = {
+                "model": "gguf-fast",
+                "messages": req_msgs,
+                "max_tokens": int(arguments.get("max_tokens") or 128),
+                "temperature": float(arguments.get("temperature") or 0.0),
+            }
+            req = _ureq.Request(
+                "http://127.0.0.1:8080/v1/chat/completions",
+                data=json.dumps(payload_body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+
+            def _call_swap() -> dict[str, Any]:
+                with _ureq.urlopen(req, timeout=60) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            swap_resp = await asyncio.to_thread(_call_swap)
+            swap_content = str((((swap_resp.get("choices") or [{}])[0]).get("message") or {}).get("content") or "")
+            if swap_content:
+                return {
+                    **base,
+                    "available": True,
+                    "backend": "llama-swap",
+                    "model": str(swap_resp.get("model") or "gguf-fast"),
+                    "kind": "openai_compat",
+                    "content": swap_content,
+                    "text": swap_content,
+                    "stop_reason": "endTurn",
+                    "routing": _normalize_routing({"provider": "llama-swap", "model": "gguf-fast"}),
+                }
+        except Exception as swap_exc:  # noqa: BLE001 - fall back to local ModelRouter
+            logger.debug("llama-swap loopback unavailable for mcp.sampling.complete: %s", swap_exc)
     try:
         if isinstance(messages, list) and messages:
             result = await asyncio.wait_for(router.chat(messages, **kwargs), timeout=300)
@@ -1384,6 +1427,8 @@ def wrap_http_security(
         "http://localhost:8000",
         "http://127.0.0.1:8765",
         "http://localhost:8765",
+        "http://127.0.0.1:8766",
+        "http://localhost:8766",
     }
     token = (bearer_token if bearer_token is not None else os.environ.get("JARVIS_MCP_TOKEN", "")).strip()
 
@@ -1424,7 +1469,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="jarvis-mcp", description="JARVIS ONE MCP server")
     parser.add_argument("--transport", choices=["stdio", "http"], default="stdio")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8766)
     args = parser.parse_args(argv)
 
     try:

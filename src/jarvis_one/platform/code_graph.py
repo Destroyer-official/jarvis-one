@@ -32,6 +32,8 @@ _SKIP_DIRS = frozenset(
         ".pytest_cache",
         "dist",
         "build",
+        "legacy",
+        "integrations",
     }
 )
 
@@ -183,7 +185,13 @@ class CodeGraph:
                 for row in conn.execute("SELECT path, mtime FROM files").fetchall()
             }
             for cur_root, dirs, files in os.walk(root):
-                dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+                cur_parts = Path(cur_root).parts
+                in_apps = len(cur_parts) > 0 and cur_parts[-1].lower() == "apps"
+                dirs[:] = [
+                    d
+                    for d in dirs
+                    if d not in _SKIP_DIRS and not (in_apps and d.lower() == "web")
+                ]
                 for fname in files:
                     if not fname.endswith(".py"):
                         continue
@@ -237,7 +245,9 @@ class CodeGraph:
         cap = max(1, min(int(limit or 15), 100))
         backends = detect_pc_search_backends()
         cbm_bin = backends.get("codebase_memory_mcp")
-        if cbm_bin and os.environ.get("JARVIS_USE_CBM_CLI", "1") == "1":
+        # `codebase-memory-mcp` runs as a persistent MCP stdio server; its CLI
+        # `search` subcommand blocks waiting on stdio unless explicitly opted in.
+        if cbm_bin and os.environ.get("JARVIS_USE_CBM_CLI", "0") == "1":
             try:
                 proc = subprocess.run(
                     [cbm_bin, "search", q, "--limit", str(cap), "--json"],
