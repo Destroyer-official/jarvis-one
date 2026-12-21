@@ -308,9 +308,75 @@ async def lifespan(app: FastAPI):
     base_resolver = plugin_registry.context.tool_resolver
     base_runner = plugin_registry.context.tool_runner
 
+    async def _hyperdrive_run_tool(goal: str = "", mode: str = "background") -> dict[str, Any]:
+        hd = getattr(orchestrator, "hyperdrive", None)
+        if hd is not None and mode:
+            hd.set_mode(str(mode))
+        return await asyncio.to_thread(orchestrator.run_desktop_smart, str(goal or ""))
+
+    async def _hyperdrive_teach_tool(name: str = "", text: str = "", style: str = "", x: Any = None, y: Any = None) -> dict[str, Any]:
+        hd = getattr(orchestrator, "hyperdrive", None)
+        if hd is None:
+            return {"ok": False, "error": "hyperdrive_not_initialized"}
+        act: dict[str, Any] = {"op": "guide_only", "name": str(name or ""), "text": str(text or ""), "style": str(style or "")}
+        if x is not None:
+            act["x"] = float(x)
+        if y is not None:
+            act["y"] = float(y)
+        res, _route = await asyncio.to_thread(hd.execute_action, act)
+        return res
+
+    async def _hyperdrive_undo_tool(run_id: str = "latest") -> dict[str, Any]:
+        uj = getattr(orchestrator, "undo_journal", None)
+        if uj is None:
+            return {"ok": False, "error": "undo_journal_unavailable"}
+        rid = uj.latest_run_id() if run_id == "latest" else str(run_id)
+        if not rid:
+            return {"ok": False, "error": "no_undoable_run_found"}
+        return await asyncio.to_thread(uj.undo_run, rid)
+
+    async def _web_safe_extract_tool(instruction: str = "", url: str = "") -> dict[str, Any]:
+        return await asyncio.to_thread(orchestrator.run_safe_web, str(instruction or ""), str(url or ""))
+
+    _extra_specs: dict[str, ToolSpec] = {
+        "agent.run": agent_run_spec,
+        "hyperdrive.run": ToolSpec(
+            name="hyperdrive.run",
+            description="Execute a desktop goal via Instant Grammar -> PreAct 0-LLM FSM -> live SSE stream (dry_run|background|drive|guide).",
+            handler=_hyperdrive_run_tool,
+            parameters={"type": "object", "properties": {"goal": {"type": "string"}, "mode": {"type": "string"}}, "required": ["goal"]},
+            safety="caution",
+            category="automation",
+        ),
+        "hyperdrive.teach": ToolSpec(
+            name="hyperdrive.teach",
+            description="Highlight a desktop UI control with a circle + explanation card (zero mouse clicks).",
+            handler=_hyperdrive_teach_tool,
+            parameters={"type": "object", "properties": {"name": {"type": "string"}, "text": {"type": "string"}, "style": {"type": "string"}}},
+            safety="safe",
+            category="automation",
+        ),
+        "hyperdrive.undo": ToolSpec(
+            name="hyperdrive.undo",
+            description="Restore files, clipboard, and GUI edit hints from the transactional UndoJournal.",
+            handler=_hyperdrive_undo_tool,
+            parameters={"type": "object", "properties": {"run_id": {"type": "string"}}},
+            safety="caution",
+            category="system",
+        ),
+        "web.safe_extract": ToolSpec(
+            name="web.safe_extract",
+            description="Extract structured web data via Baya Compile-Then-Execute (0% control-flow hijack) + AgentHeal barrier detection.",
+            handler=_web_safe_extract_tool,
+            parameters={"type": "object", "properties": {"instruction": {"type": "string"}, "url": {"type": "string"}}, "required": ["instruction", "url"]},
+            safety="caution",
+            category="research",
+        ),
+    }
+
     async def _resolver_with_agent(tool_name: str):
-        if tool_name == "agent.run":
-            return agent_run_spec
+        if tool_name in _extra_specs:
+            return _extra_specs[tool_name]
         return await base_resolver(tool_name)
 
     async def _runner_with_agent(tool_name: str, **kwargs: Any):
@@ -320,6 +386,8 @@ async def lifespan(app: FastAPI):
                 session_id=str(kwargs.get("session_id") or "scheduler"),
                 auto_approve_caution=bool(kwargs.get("auto_approve_caution", True)),
             )
+        if tool_name in _extra_specs:
+            return await _extra_specs[tool_name].handler(**kwargs)
         return await base_runner(tool_name, **kwargs)
 
     plugin_registry.context.tool_resolver = _resolver_with_agent

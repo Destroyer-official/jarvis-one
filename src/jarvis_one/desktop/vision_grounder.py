@@ -302,7 +302,7 @@ def query_vlm_point_local(
     *,
     endpoint: str = DEFAULT_LLAMA_SWAP_URL,
     model: str = "vision_vlm",
-    timeout_s: float = 30.0,
+    timeout_s: float = 90.0,
 ) -> tuple[float, float]:
     """Query local LFM3-VL-2B on llama-swap (:8080) for a normalized (x, y) target point."""
     if cv2 is not None:

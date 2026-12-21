@@ -86,3 +86,20 @@ def test_risk_gate_countdown_and_uipi_enforced_inside_executor() -> None:
         {"op": "type", "text": "hello", "effect_class": "whatsapp_send", "target": "Stranger", "countdown_s": 0.2}
     )
     assert res["ok"] is False and res.get("cancelled") is True and route == "safety"
+
+
+def test_ground_visual_target_and_sas_block() -> None:
+    import numpy as np
+
+    fake = FakeDesktopHarness(mode="drive")
+    frame = np.zeros((360, 640, 3), dtype=np.uint8)
+    gc = fake.executor.ground_visual_target(
+        "save icon",
+        frame_bgr=frame,
+        vlm_point_fn=lambda _img, _q: (0.50, 0.50),
+    )
+    assert gc["ok"] is True and gc["stage"] == "stage1_fast_path"
+
+    # Ctrl+Alt+Del SAS hotkey MUST be blocked
+    sas_res, sas_route = fake.executor.execute_action({"op": "hotkey", "keys": ["ctrl", "alt", "del"]})
+    assert sas_res["ok"] is False and sas_res.get("blocked") is True and sas_route == "safety"

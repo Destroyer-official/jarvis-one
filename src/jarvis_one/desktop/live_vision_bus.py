@@ -273,7 +273,18 @@ class LiveVisionBus:
                 self._cond.notify_all()
             return pkt
 
-        frame = self._grab_raw()
+        try:
+            frame = self._grab_raw()
+        except Exception as exc:  # noqa: BLE001
+            placeholder = np.zeros((180, 320, 3), dtype=np.uint8)
+            return FramePacket(
+                frame=placeholder,
+                timestamp=ts,
+                backend=self._backend_name,
+                redacted=True,
+                redacted_reason=f"capture_unavailable:{exc}",
+                dirty=DirtyRect(False, 0.0, None, None, 0.0),
+            )
         with self._cond:
             prev = self._ring[-1].frame if (self._ring and not self._ring[-1].redacted) else None
         dirty = compute_dirty_rect(prev, frame)

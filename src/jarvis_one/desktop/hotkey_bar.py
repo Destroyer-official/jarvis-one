@@ -275,10 +275,9 @@ class OptionalVoiceBridge:
         return False
 
     def start(self) -> dict[str, Any]:
-        """Activate local STT stream lazily ONLY when mic toggle is turned ON."""
+        """Activate local STT capture thread lazily ONLY when mic toggle is turned ON."""
         if self.active:
             return {"ok": True, "backend": self._backend}
-        # Probe available local STT backends honestly without downloading weights
         chosen = "unavailable"
         try:
             import importlib.util  # noqa: PLC0415
@@ -290,13 +289,67 @@ class OptionalVoiceBridge:
         except Exception:  # noqa: BLE001
             chosen = "unavailable"
         self._backend = chosen
-        self.active = chosen != "unavailable"
-        return {"ok": self.active, "backend": chosen}
+        if chosen == "unavailable":
+            self.active = False
+            return {"ok": False, "backend": chosen, "reason": "Install sounddevice + local STT weights to enable mic."}
+        self.active = True
+        self._thread = threading.Thread(target=self._audio_loop, name="jarvis-voice-bridge", daemon=True)
+        self._thread.start()
+        return {"ok": True, "backend": chosen}
+
+    def _audio_loop(self) -> None:
+        """Minimal RMS-gated local VAD capture loop feeding stt_sherpa/stt_indic (0% idle when stopped)."""
+        try:
+            import numpy as np  # noqa: PLC0415
+            import sounddevice as sd  # type: ignore[import-not-found]  # noqa: PLC0415
+
+            sr = 16000
+            chunk_samples = int(sr * 0.25)
+            buf: list[np.ndarray] = []
+            speech_frames = 0
+            silence_frames = 0
+            with sd.InputStream(samplerate=sr, channels=1, dtype="float32", blocksize=chunk_samples) as stream:
+                while self.active:
+                    data, _overflow = stream.read(chunk_samples)
+                    mono = np.asarray(data[:, 0], dtype=np.float32)
+                    rms = float(np.sqrt(np.mean(mono * mono))) if mono.size else 0.0
+                    if rms > 0.015:
+                        buf.append(mono.copy())
+                        speech_frames += 1
+                        silence_frames = 0
+                    elif speech_frames > 0:
+                        buf.append(mono.copy())
+                        silence_frames += 1
+                        if silence_frames >= 3:
+                            audio = np.concatenate(buf)
+                            buf.clear()
+                            speech_frames = 0
+                            silence_frames = 0
+                            self._transcribe_buffer(audio, sr)
+        except Exception:  # noqa: BLE001
+            self.active = False
+
+    def _transcribe_buffer(self, audio: Any, sample_rate: int) -> None:
+        try:
+            if self._backend == "moonshine-base-en-int8":
+                from jarvis_one.plugins.stt_sherpa.plugin import SherpaSTTPlugin  # noqa: PLC0415
+
+                plug = SherpaSTTPlugin()
+                if hasattr(plug, "transcribe_array"):
+                    res = plug.transcribe_array(audio, sample_rate=sample_rate)
+                    txt = str((res or {}).get("text") or "").strip()
+                    if txt and self.on_transcript is not None:
+                        self.on_transcript(txt, True)
+                        self.handle_partial(txt, confidence=0.9)
+        except Exception:  # noqa: BLE001
+            pass
 
     def stop(self) -> None:
         self.active = False
         self._backend = "inactive"
-        self._thread = None
+        if self._thread is not None:
+            self._thread.join(timeout=0.6)
+            self._thread = None
 
 
 def run_hotkey_bar(

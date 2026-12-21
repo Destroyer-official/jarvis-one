@@ -122,9 +122,13 @@ class SafeWebCompiler:
             code = _extract_python_code(self._compile_fn(ring0_instruction, target_url))
         else:
             prompt = (
-                f"Write a minimal, pure Python script using urllib/html.parser/json/re ONLY to accomplish:\n"
+                f"Write a minimal pure Python script using ONLY stdlib (`re`, `json`, `html`, `html.parser`, `urllib.request`).\n"
                 f"Task: {ring0_instruction}\nTarget URL: {target_url}\n"
-                f"Print ONLY a JSON object with extracted data. No subprocess, no file deletes, no eval/exec."
+                f"Contract:\n"
+                f"- If `'PAGE_HTML' in globals()`, read HTML from variable `PAGE_HTML`.\n"
+                f"- Otherwise fetch `{target_url}` via `urllib.request.urlopen`.\n"
+                f"- Print ONLY a single JSON object to stdout (`print(json.dumps(...))`).\n"
+                f"- NEVER use subprocess, eval, exec, ctypes, shutil, socket, or delete any file."
             )
             payload = {
                 "model": self.model,
@@ -132,7 +136,7 @@ class SafeWebCompiler:
                 "max_tokens": 512,
                 "chat_template_kwargs": {"enable_thinking": False},
                 "messages": [
-                    {"role": "system", "content": "Output ONLY a single Python script block. No commentary."},
+                    {"role": "system", "content": "Output ONLY one fenced Python code block implementing the exact contract. No prose."},
                     {"role": "user", "content": prompt},
                 ],
             }
