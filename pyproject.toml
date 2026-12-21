@@ -12,7 +12,7 @@ name = "jarvis-one"
 version = "1.0.0"
 description = "Unified local-first AI platform: chat, voice, vision, research, automation and security."
 readme = "README.md"
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.10,<3.16"
 license = { text = "Proprietary" }
 authors = [{ name = "JARVIS ONE" }]
 keywords = ["ai", "agent", "jarvis", "local-first", "mcp"]
@@ -20,14 +20,17 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = []
 
 [project.optional-dependencies]
-# Mirrors requirements/*.txt. Kept empty in Phase 0/1 to avoid two drifting
-# sources of truth; migrated to PEP 621 groups in a later phase.
-core = []
+# The full runtime install contract remains in requirements/*.txt.
+core = ["sqlite-vec==0.1.9"]
+legacy-chroma = ["chromadb; python_version < '3.13'"]
 voice = []
 vision = []
 cloud = []

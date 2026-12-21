@@ -45,13 +45,13 @@ def test_continuation_lines_are_joined(tmp_path):
     dockerfile = tmp_path / "Dockerfile"
     dockerfile.write_text(
         "# syntax=docker/dockerfile:1\n"
-        "FROM python:3.12-slim\n"
+        "FROM python:3.15-slim\n"
         "RUN apt-get update \\\n"
         "    && apt-get install -y curl\n"
         "CMD [\"jarvis\", \"up\"]\n",
         encoding="utf-8",
     )
     instructions = validator.parse_dockerfile(dockerfile.read_text(encoding="utf-8"))
-    assert instructions[0] == "FROM python:3.12-slim"
+    assert instructions[0] == "FROM python:3.15-slim"
     assert instructions[1].startswith("RUN apt-get update")
     assert "curl" in instructions[1]

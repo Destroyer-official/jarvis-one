@@ -320,12 +320,15 @@ IMMUTABLE_SELF_EVOLVE_PATHS: tuple[str, ...] = (
     "tests/unit/test_phase1_shared_brain.py",
     "tests/unit/test_phase3_knowledge_security.py",
     "tests/integration/test_gateway_contract.py",
+    "tests/security/test_harness_redteam.py",
     "configs/jarvis.yaml",
 )
 
 
 def is_immutable_path(path: str) -> bool:
     norm = str(path or "").replace("\\", "/").lstrip("./").lower()
+    if "/tests/security/" in f"/{norm}":
+        return True
     return any(norm == p.lower() or norm.endswith("/" + p.lower()) for p in IMMUTABLE_SELF_EVOLVE_PATHS)
 
 

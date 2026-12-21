@@ -387,6 +387,9 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         self._rate_windows: dict[str, deque[float]] = {}
         # Injectable httpx transport for tests (MockTransport).
         self.transport: Any = None
+        # D12 durable transactional outbox (injectable for tests; lazy-initialized on send).
+        self.outbox: Any = None
+        self.outbox_path: Optional[Path] = None
         self._last_error: Optional[str] = None
 
     # ── lifecycle ──────────────────────────────────────────────────────────
@@ -1060,19 +1063,119 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             reason = "whatsapp.send requires approved=true (sending to the self number is exempt)"
             _send_audit("approval_required", "blocked", reason)
             return {**base, "allowed": False, "decision": "approval_required", "reason": reason}
+        # D12 durable transactional outbox: persist intent BEFORE hitting the bridge.
+        from jarvis_one.platform.dynamic.outbox import DurableOutbox, OutboxState
+
+        if self.outbox is None:
+            if self.outbox_path is not None:
+                outbox_file = self.outbox_path
+            elif self.history_log is not None:
+                outbox_file = Path(self.history_log).parent / "whatsapp_outbox.sqlite"
+            else:
+                outbox_file = _resolve("data/logs/whatsapp_outbox.sqlite")
+            self.outbox = DurableOutbox(outbox_file)
+        outbox = self.outbox
+        outbox.reconcile_expired_leases()
+        explicit_key = str(kwargs.get("idempotency_key") or "").strip()
+        run_id = str(kwargs.get("run_id") or "").strip()
+        step_id = kwargs.get("step_id", 1)
+        # Only deduplicate across calls when the caller supplied a stable run_id or idempotency_key.
+        # Distinct standalone direct sends get their own unique run_id so repeating "hi" later still sends,
+        # while still writing a durable outbox intent/receipt row for every send.
+        effective_run_id = run_id or (explicit_key and "explicit") or f"direct-{uuid.uuid4().hex[:12]}"
+        record, created = outbox.enqueue(
+            run_id=effective_run_id,
+            step_id=step_id,
+            channel="whatsapp",
+            recipient=to_norm or to_raw,
+            payload={"to": to_raw, "text": message},
+            idempotency_key=explicit_key,
+        )
+        outbox_meta: dict[str, Any] = {
+            "outbox_id": record.outbox_id,
+            "idempotency_key": record.idempotency_key,
+            "delivery_state": record.state.value,
+        }
+        if not created:
+            if record.state in {OutboxState.ACCEPTED, OutboxState.DELIVERED}:
+                return {
+                    **base,
+                    **outbox_meta,
+                    "allowed": True,
+                    "available": True,
+                    "decision": "sent",
+                    "deduplicated": True,
+                    "provider_ref": record.provider_ref,
+                }
+            if record.state is OutboxState.UNKNOWN:
+                return {
+                    **base,
+                    **outbox_meta,
+                    "allowed": False,
+                    "available": False,
+                    "decision": "reconcile_required",
+                    "deduplicated": True,
+                    "error": "previous send outcome is unknown; reconcile before resending",
+                }
+            if record.state is OutboxState.SENDING:
+                return {
+                    **base,
+                    **outbox_meta,
+                    "allowed": False,
+                    "available": True,
+                    "decision": "in_flight",
+                    "deduplicated": True,
+                }
+        leased = outbox.claim_by_id(
+            record.outbox_id,
+            worker_id=f"wa-{self.name}",
+            lease_seconds=max(10.0, float(self.timeout_seconds) * 3.0),
+        )
+        if leased is None:
+            return {
+                **base,
+                **outbox_meta,
+                "allowed": False,
+                "available": False,
+                "decision": "reconcile_required",
+                "error": "outbox row could not be leased",
+            }
         try:
             async with self._http_client() as client:
                 response = await client.post(
                     f"{self.bridge_url}/send",
                     json={"to": to_raw, "text": message},
-                    headers=self._bridge_headers(),
+                    headers={
+                        **self._bridge_headers(),
+                        "Idempotency-Key": record.idempotency_key,
+                    },
                 )
-        except Exception as exc:  # noqa: BLE001
+        except httpx.TimeoutException as exc:
             reason = str(exc) or type(exc).__name__
             self._last_error = reason
+            updated = outbox.mark_send_outcome_unknown(record.outbox_id, error=reason)
             _send_audit("unavailable", "error", reason)
             return {
                 **base,
+                "outbox_id": record.outbox_id,
+                "idempotency_key": record.idempotency_key,
+                "delivery_state": updated.state.value if updated else OutboxState.UNKNOWN.value,
+                "allowed": False,
+                "available": False,
+                "decision": "unavailable",
+                "reconcile_required": True,
+                "error": reason,
+            }
+        except Exception as exc:  # noqa: BLE001
+            reason = str(exc) or type(exc).__name__
+            self._last_error = reason
+            updated = outbox.mark_pre_send_failure(record.outbox_id, error=reason, retryable=True)
+            _send_audit("unavailable", "error", reason)
+            return {
+                **base,
+                "outbox_id": record.outbox_id,
+                "idempotency_key": record.idempotency_key,
+                "delivery_state": updated.state.value if updated else OutboxState.QUEUED.value,
                 "allowed": False,
                 "available": False,
                 "decision": "unavailable",
@@ -1083,6 +1186,10 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         except Exception:  # noqa: BLE001
             body = (response.text or "")[:500]
         if 200 <= response.status_code < 300:
+            provider_ref = ""
+            if isinstance(body, Mapping):
+                provider_ref = str(body.get("id") or body.get("message_id") or body.get("key") or "")
+            updated = outbox.mark_accepted(record.outbox_id, provider_ref=provider_ref)
             _send_audit("sent", "ok")
             await self._publish(
                 "whatsapp.sent",
@@ -1090,6 +1197,10 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             )
             return {
                 **base,
+                "outbox_id": record.outbox_id,
+                "idempotency_key": record.idempotency_key,
+                "delivery_state": updated.state.value if updated else OutboxState.ACCEPTED.value,
+                "provider_ref": provider_ref,
                 "allowed": True,
                 "available": True,
                 "decision": "sent",
@@ -1097,9 +1208,16 @@ class WhatsAppBridgePlugin(JarvisPlugin):
                 "bridge": redact(body),
             }
         reason = f"bridge /send returned HTTP {response.status_code}"
+        if response.status_code >= 500:
+            updated = outbox.mark_send_outcome_unknown(record.outbox_id, error=reason)
+        else:
+            updated = outbox.record_receipt(record.outbox_id, delivered=False, error=reason)
         _send_audit("bridge_error", "error", reason)
         return {
             **base,
+            "outbox_id": record.outbox_id,
+            "idempotency_key": record.idempotency_key,
+            "delivery_state": updated.state.value if updated else OutboxState.FAILED.value,
             "allowed": False,
             "available": False,
             "decision": "bridge_error",

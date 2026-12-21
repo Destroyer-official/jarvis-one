@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from .paths import DATA_DIR, REPO_ROOT
+
 _NOISE_WORDS = frozenset(
     {
         "open", "launch", "start", "fire", "up", "run", "my", "the", "a", "an",
@@ -35,7 +37,7 @@ _NOISE_WORDS = frozenset(
 )
 _APP_EXTENSIONS = (".exe", ".lnk", ".cmd", ".bat", ".com", ".msc", ".appx", ".msix")
 _WORD_RE = re.compile(r"[a-z0-9]+")
-_CACHE_PATH = Path("data/cache/app_index.json")
+_CACHE_PATH = DATA_DIR / "cache" / "app_index.json"
 
 
 @dataclass(frozen=True)
@@ -200,7 +202,7 @@ class AppResolver:
         out: list[ResolvedApp] = []
         if sys.platform != "win32":
             return out
-        local_pwsh = Path("artifacts/tools/pwsh/pwsh.exe")
+        local_pwsh = REPO_ROOT / "artifacts" / "tools" / "pwsh" / "pwsh.exe"
         shell_exe = (
             shutil.which("pwsh")
             or (str(local_pwsh) if local_pwsh.is_file() else None)

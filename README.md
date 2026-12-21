@@ -15,7 +15,7 @@ JARVIS ONE avoids giant monolithic models by coordinating small domain specialis
    - Voice: `tts_kokoro` (EN TTS), `stt_sherpa` (`moonshine-base-en-int8`), `stt_indic` (`indic-conformer-600m-multilingual-onnx` for Hindi/Bengali/Indic), `stt_whisper` (`faster-whisper-large-v3-turbo-int8`, lazy eviction-wired), `vad` (Silero v5).
    - Vision: `yolo26n`, `rf-detr-nano.onnx`, `OmniParser-v2.0` (`icon_detect`), plus optional isolated `document_paddleocr`.
 3. **Shared Brain & Orchestrator (`src/jarvis_one/platform/`)**
-   - **`MemoryAPI`** ([memory_api.py](src/jarvis_one/platform/memory_api.py)): 5-tier store (Working TTL RAM, Episodic SQLite + ChromaDB, Semantic SQLite facts, Archival ChromaDB vectors, and JSON `KnowledgeGraph`). Supports default session isolation and `cross_session=True` historical recall across Web, CLI, and WhatsApp.
+   - **`MemoryAPI`** ([memory_api.py](src/jarvis_one/platform/memory_api.py)): 5-tier store (Working TTL RAM, Episodic and archival SQLite/`sqlite-vec` vectors, Semantic SQLite facts, and JSON `KnowledgeGraph`). Supports default session isolation and `cross_session=True` historical recall across Web, CLI, and WhatsApp.
    - **`WorklistOrchestrator`** ([orchestrator.py](src/jarvis_one/platform/orchestrator.py)): plans structured worklists, maintains per-run shared `blackboard` state across tool/agent calls (`agent.think`, `agent.code`, `agent.verify`, `agent.collaborate`), heals failed tool arguments, replans adaptively, and clears history safely via `POST /api/chat/clear` or WhatsApp `/clear`.
    - **`PluginForge`** ([plugin_forge.py](src/jarvis_one/platform/plugin_forge.py)): scaffolds (`forge.create`) and safely upgrades (`forge.upgrade`) custom plugins using AST allowlist scanning, isolated subprocess validation, and automatic rollback on failure. All 26 shipped built-in plugins are protected.
 
@@ -33,7 +33,7 @@ Model weights are **not** stored in Git (`models/` and `artifacts/` are gitignor
 | `gguf-brain` / `gguf-local` | `unsloth/Qwen3.5-4B-GGUF` (`Qwen3.5-4B-Q4_K_M.gguf`) | `models/jarvis/brain/` | Master worklist planner & general chat |
 | `vision_vlm` | `LiquidAI/LFM3-VL-2B-GGUF` (`LFM3-VL-2B-QAD-Q4_0.gguf` + `mmproj-LFM3-VL-2B-Q8_0.gguf`) | `models/vision/lfm3-vl-2b/` | Screen UI understanding & dense OCR |
 | `reranker` | `ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF` + `Qwen/Qwen3-Reranker-0.6B` | `models/reranker/` | `/v1/rerank` & CPU fallback reranker |
-| `memory_embedder` | `nomic-ai/nomic-embed-text-v1.5` | `models/jarvis/memory_embedder/` | 768-dim ChromaDB embeddings |
+| `memory_embedder` | `nomic-ai/nomic-embed-text-v1.5` | `models/jarvis/memory_embedder/` | 768-dim local vector embeddings |
 | `tts_kokoro` | `thewh1teagle/kokoro-onnx` `model-files-v1.0` (`kokoro-v1.0.int8.onnx` + `voices-v1.0.bin`) | `models/jarvis/voice/` | Offline neural TTS |
 | `stt_sherpa` | `csukuangfj/sherpa-onnx-moonshine-base-en-int8` | `models/audio/sherpa/sherpa-onnx-moonshine-base-en-int8/` | Primary English STT |
 | `stt_indic` | `manasdutta04/indic-conformer-600m-multilingual-onnx` | `models/audio/indic_conformer/` | Hindi / Bengali / Indic STT |

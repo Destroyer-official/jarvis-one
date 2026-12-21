@@ -30,6 +30,9 @@ def test_undo_journal_files_clipboard_git_and_gui_hints(tmp_path: Path) -> None:
     assert clip["text"] == "old clip"
     assert res["gui_undo_hints"] == [{"app": "notepad.exe", "ctrl_z_count": 3}]
     assert res["git_hints"][0]["commit_sha"] == "abc1234"
+    missing = j.undo_run("nonexistent_run_999")
+    assert missing["ok"] is False
+    assert missing["errors"] == ["unknown_run_id:nonexistent_run_999"]
 
 
 def test_multi_monitor_negative_virtual_screen_coords() -> None:
@@ -59,6 +62,14 @@ def test_uipi_mismatch_and_pre_action_3s_cancellable_countdown() -> None:
     assert ext.requires_countdown is True
     assert ext.goal_aligned is False
     assert "3s" in ext.prompt
+
+    send = assess_pre_action_risk(
+        effect_class="send_message",
+        target="Mom",
+        ring0_goal="send a message to Mom",
+        countdown_s=3.0,
+    )
+    assert send.requires_countdown is True
 
     # Cancelling aborts immediately
     cancel = threading.Event()

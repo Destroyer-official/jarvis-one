@@ -18,14 +18,34 @@ import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
+from urllib.parse import urlparse
+
 from jarvis_one.platform.paths import DATA_DIR, REPO_ROOT
 
 _STATE: dict[str, Any] = {"pw": None, "browser": None, "page": None}
 
 
-async def _ensure_page() -> tuple[Any, Optional[str]]:
-    if _STATE["page"] is not None:
-        return _STATE["page"], None
+def _validate_browser_url(url: str) -> Optional[str]:
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return f"disallowed URL scheme or invalid URL: {parsed.scheme or '<empty>'} (only http/https allowed)"
+    return None
+
+
+async def _ensure_page(width: int = 1280, height: int = 800) -> tuple[Any, Optional[str]]:
+    existing = _STATE.get("page")
+    if existing is not None:
+        try:
+            is_closed = existing.is_closed() if hasattr(existing, "is_closed") else False
+            if not is_closed:
+                await existing.set_viewport_size({"width": width, "height": height})
+                return existing, None
+        except Exception:  # noqa: BLE001
+            pass
+        await _close_browser()
     try:
         from playwright.async_api import async_playwright
     except Exception as exc:  # noqa: BLE001
@@ -48,7 +68,15 @@ async def _ensure_page() -> tuple[Any, Optional[str]]:
         if browser is None:
             await pw.stop()
             return None, f"could not launch Chromium/Chrome/Edge: {last_err}"
-        page = await browser.new_page(viewport={"width": 1280, "height": 800})
+        try:
+            page = await browser.new_page(viewport={"width": width, "height": height})
+        except Exception as exc:  # noqa: BLE001
+            try:
+                await browser.close()
+            except Exception:  # noqa: BLE001
+                pass
+            await pw.stop()
+            return None, f"could not open browser page: {exc}"
         _STATE["pw"] = pw
         _STATE["browser"] = browser
         _STATE["page"] = page
@@ -75,12 +103,17 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
     if name == "browser_close":
         return await _close_browser()
 
-    page, err = await _ensure_page()
+    width = max(320, min(int(args.get("width") or 1280), 3840))
+    height = max(240, min(int(args.get("height") or 800), 2160))
+    page, err = await _ensure_page(width=width, height=height)
     if page is None:
         return {"ok": False, "available": False, "error": err or "browser unavailable"}
 
     url = str(args.get("url") or "").strip()
     if url:
+        url_err = _validate_browser_url(url)
+        if url_err:
+            return {"ok": False, "error": url_err}
         wait_until = str(args.get("wait_until") or "domcontentloaded")
         await page.goto(url, wait_until=wait_until, timeout=25_000)
 
@@ -100,7 +133,17 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         selector = str(args.get("selector") or "body").strip() or "body"
         max_chars = max(200, min(int(args.get("max_chars") or 4000), 12000))
         title = await page.title()
-        text = await page.locator(selector).first.inner_text(timeout=10_000)
+        loc = page.locator(selector)
+        if await loc.count() > 1:
+            blocks = []
+            for i in range(await loc.count()):
+                try:
+                    blocks.append(await loc.nth(i).inner_text(timeout=10_000))
+                except Exception:  # noqa: BLE001
+                    continue
+            text = "\n\n".join(blocks)
+        else:
+            text = await loc.first.inner_text(timeout=10_000)
         links = await page.eval_on_selector_all(
             "a[href]",
             "els => els.slice(0, 20).map(a => ({text: (a.innerText || '').trim().slice(0, 80), href: a.href}))",
@@ -133,11 +176,17 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
 
     if name == "browser_screenshot":
         out_raw = str(args.get("path") or "").strip()
-        out_dir = DATA_DIR / "screenshots"
+        out_dir = (DATA_DIR / "screenshots").resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = Path(out_raw) if out_raw else (out_dir / "browser_shot.png")
-        if not out_path.is_absolute():
-            out_path = (REPO_ROOT / out_path).resolve()
+        if not out_raw:
+            out_path = out_dir / "browser_shot.png"
+        else:
+            cand = Path(out_raw)
+            out_path = cand.resolve() if cand.is_absolute() else (out_dir / cand).resolve()
+            try:
+                out_path.relative_to(out_dir)
+            except ValueError:
+                return {"ok": False, "error": f"screenshot path must reside inside {out_dir}"}
         out_path.parent.mkdir(parents=True, exist_ok=True)
         await page.screenshot(path=str(out_path), full_page=bool(args.get("full_page", False)))
         return {"ok": True, "path": str(out_path), "bytes": out_path.stat().st_size}
@@ -199,6 +248,8 @@ _TOOLS: list[types.Tool] = [
                 "url": {"type": "string"},
                 "path": {"type": "string"},
                 "full_page": {"type": "boolean"},
+                "width": {"type": "integer", "minimum": 320, "maximum": 3840},
+                "height": {"type": "integer", "minimum": 240, "maximum": 2160},
             },
         },
     ),

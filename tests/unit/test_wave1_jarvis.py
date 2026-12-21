@@ -155,6 +155,50 @@ def test_step_preconditions_and_post_outcome_verifier(tmp_path: Path):
     real_file.write_text("hi", encoding="utf-8")
     ok_step = WorklistStep(id=4, title="write", tool="system.file_write", arguments={"path": str(real_file), "content": "hi"})
     assert orch._verify_step_outcome(ok_step, {"ok": True, "path": str(real_file)}) is None
+    directory = tmp_path / "folder"
+    directory.mkdir()
+    directory_step = WorklistStep(id=5, title="write", tool="system.file_write", arguments={"path": str(directory), "content": "hi"})
+    assert "directory" in (orch._verify_step_outcome(directory_step, {"ok": True, "path": str(directory)}) or "")
+
+
+def test_missing_required_args_block_every_tool_before_invocation(tmp_path: Path):
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    invoked: list[str] = []
+    orch = WorklistOrchestrator(checkpoint_dir=tmp_path / "ck")
+    orch.catalog = lambda: [
+        {
+            "name": "system.file_write",
+            "parameters": {"required": ["path", "content"]},
+            "safety": "safe",
+        }
+    ]  # type: ignore[method-assign]
+
+    async def invoke(tool_name, args, *, approved, run=None, backend=None):
+        invoked.append(tool_name)
+        return {"ok": True, "path": args.get("path")}
+
+    orch._invoke_step_with_timeout = invoke  # type: ignore[method-assign]
+    run = WorklistRun(
+        "empty-write",
+        "test",
+        "Write the report",
+        steps=[
+            WorklistStep(
+                id=1,
+                title="Write blank report",
+                tool="system.file_write",
+                arguments={"path": str(tmp_path / "answer.json"), "content": ""},
+                safety="safe",
+            )
+        ],
+    )
+
+    result = asyncio.run(orch._execute_steps(run, backend=None, persist_memory=False))
+
+    assert invoked == []
+    assert result.status == "failed"
+    assert "content" in (result.steps[0].error or "")
 
 
 def test_subworker_delegation_scopes_tools_and_validates_role(tmp_path: Path):
@@ -290,6 +334,9 @@ def test_real_brain_core_context_pinned_tools_and_app_resolver(tmp_path: Path):
     s2, p2 = orch._build_planner_prompt("launch calculator", menu, ctx, 6)
     assert s1 == s2
     assert "Direct-Answer Rule" in s1
+    assert "Explicit-Path Rule" in s1
+    assert "File-Processing Rule" in s1
+    assert "Database Rule" in s1
     assert "User Name: Shantanu" in p1
 
     # 6) Last Run Summary captures recent failure for dynamic tail injection

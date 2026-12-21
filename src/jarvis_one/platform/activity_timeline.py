@@ -120,21 +120,21 @@ class ActivityTimeline:
             return {"ok": True, "recorded": False, "blocked": True, "reason": reason}
 
         sig = f"{proc.lower()}|{ttl.lower()}|{u.lower()}"
-        if dedupe and sig == self._last_sig:
-            return {"ok": True, "recorded": False, "reason": "unchanged_window"}
-        self._last_sig = sig
-
         stamp = ts or _now_iso()
-        with self._lock, self._connect() as conn:
-            cur = conn.execute(
-                "INSERT INTO events (ts, process, title, url, snippet, raw_pruned) VALUES (?, ?, ?, ?, ?, 0)",
-                (stamp, proc, ttl, u, snip),
-            )
-            rowid = int(cur.lastrowid or 0)
-            conn.execute(
-                "INSERT INTO events_fts (rowid, process, title, url, snippet) VALUES (?, ?, ?, ?, ?)",
-                (rowid, proc, ttl, u, snip),
-            )
+        with self._lock:
+            if dedupe and sig == self._last_sig:
+                return {"ok": True, "recorded": False, "reason": "unchanged_window"}
+            self._last_sig = sig
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "INSERT INTO events (ts, process, title, url, snippet, raw_pruned) VALUES (?, ?, ?, ?, ?, 0)",
+                    (stamp, proc, ttl, u, snip),
+                )
+                rowid = int(cur.lastrowid or 0)
+                conn.execute(
+                    "INSERT INTO events_fts (rowid, process, title, url, snippet) VALUES (?, ?, ?, ?, ?)",
+                    (rowid, proc, ttl, u, snip),
+                )
         return {"ok": True, "recorded": True, "id": rowid, "ts": stamp}
 
     def capture_once(self) -> dict[str, Any]:

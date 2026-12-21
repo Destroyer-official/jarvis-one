@@ -18,7 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 _PLACEHOLDER_RE = re.compile(r"\{\{SECRET:([A-Za-z0-9._\-]{2,64})\}\}")
 
@@ -63,7 +63,11 @@ class CredentialBroker:
             raise ValueError(f"invalid secret ref: {clean_ref!r}")
         if not value:
             raise ValueError("secret value must not be empty")
-        hosts = tuple(h.strip().casefold() for h in allowed_hosts if h and h.strip())
+        hosts = tuple(
+            (h.strip()[1:-1] if (h.strip().startswith("[") and h.strip().endswith("]") and ":" in h) else h.strip()).casefold()
+            for h in allowed_hosts
+            if h and h.strip()
+        )
         scopes = tuple(s.strip().casefold() for s in allowed_scopes if s and s.strip())
         if not hosts:
             raise ValueError("allowed_hosts must not be empty")
@@ -119,12 +123,16 @@ class CredentialBroker:
         raw = str(destination or "").strip()
         if "://" in raw:
             return (urlparse(raw).hostname or "").casefold()
+        if raw.startswith("["):
+            end = raw.find("]")
+            if end != -1:
+                return raw[1:end].casefold()
         return raw.split("/", 1)[0].split(":", 1)[0].casefold()
 
     def _host_allowed(self, host: str, patterns: tuple[str, ...]) -> bool:
         if not host:
             return False
-        return any(fnmatch.fnmatchcase(host, pat) for pat in patterns)
+        return any(host == pat or fnmatch.fnmatchcase(host, pat) for pat in patterns)
 
     def resolve_for_outbound(
         self,
@@ -167,9 +175,13 @@ class CredentialBroker:
             if not val:
                 continue
             out = out.replace(val, f"[REDACTED:{ref}]")
-            b64 = base64.b64encode(val.encode("utf-8")).decode("ascii")
-            if len(b64) >= 6:
-                out = out.replace(b64, f"[REDACTED_B64:{ref}]")
+            if len(val) >= 6:
+                b64 = base64.b64encode(val.encode("utf-8")).decode("ascii")
+                if len(b64) >= 6:
+                    out = out.replace(b64, f"[REDACTED_B64:{ref}]")
+                url_enc = quote(val, safe="")
+                if url_enc != val:
+                    out = out.replace(url_enc, f"[REDACTED_URL:{ref}]")
         return out
 
 

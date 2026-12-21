@@ -211,6 +211,33 @@ def test_power_plan_and_execute_fake():
     assert result["ok"] is True
 
 
+def test_open_target_windows_drive_letter(tmp_path):
+    target = tmp_path / "invoice.py"
+    target.write_text("print('ok')", encoding="utf-8")
+    opened: list[str] = []
+    result = system_ops.open_target(str(target), system_name="Windows", opener=opened.append)
+    assert result["available"] is True
+    assert result["kind"] == "path"
+    assert opened == [str(target)]
+
+
+def test_open_target_expands_windows_environment_paths(tmp_path, monkeypatch):
+    target = tmp_path / "invoice.py"
+    target.write_text("print('ok')", encoding="utf-8")
+    monkeypatch.setenv("JARVIS_TEST_DIR", str(tmp_path))
+    opened: list[str] = []
+
+    result = system_ops.open_target(
+        "$env:JARVIS_TEST_DIR\\invoice.py",
+        system_name="Windows",
+        opener=opened.append,
+    )
+
+    assert result["available"] is True
+    assert result["kind"] == "path"
+    assert opened == [str(target)]
+
+
 def test_open_target_validation():
     missing = system_ops.open_target("definitely/not/here.txt")
     assert missing["available"] is False

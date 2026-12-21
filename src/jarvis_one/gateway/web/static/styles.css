@@ -1026,3 +1026,47 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
   #auth-banner { flex-wrap: wrap; }
   #auth-form { width: 100%; }
 }
+
+.bio-graph-wrap {
+  margin-top: 6px;
+  border: 1px solid rgba(56, 232, 255, 0.22);
+  border-radius: 8px;
+  background: radial-gradient(circle at 50% 45%, rgba(18, 40, 68, 0.55), rgba(4, 10, 20, 0.96));
+  padding: 6px;
+}
+#bio-graph-canvas {
+  display: block;
+  width: 100%;
+  height: 220px;
+  border-radius: 6px;
+  cursor: grab;
+}
+.bio-graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 5px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: rgba(215, 235, 250, 0.78);
+}
+.bio-dot::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.bio-dot.world::before { background: #38e8ff; }
+.bio-dot.experience::before { background: #34d399; }
+.bio-dot.observation::before { background: #fbbf24; }
+.bio-dot.opinion::before { background: #c084fc; }
+.bio-graph-detail {
+  margin-top: 4px;
+  font-size: 10px;
+  line-height: 1.35;
+  min-height: 16px;
+  overflow-wrap: anywhere;
+}

@@ -15,11 +15,11 @@ local_gguf:
       capabilities: [fast_chat, structured_summaries, tool_routing]
     - id: minicpm5-2b
       file: models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
-      context: 8192
+      context: 6144
       capabilities: [coding, logic, deep_reasoning, math]
     - id: qwen3.5-4b
       file: models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      context: 4096
+      context: 6144
       capabilities: [reasoning, planning, tool_calling, chat, knowledge]
 
 embeddings:

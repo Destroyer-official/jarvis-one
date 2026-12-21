@@ -1,0 +1,2 @@
+# Optional reader/fallback for existing Chroma stores; use under Python 3.12.
+chromadb; python_version < "3.13"

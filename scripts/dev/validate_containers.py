@@ -64,8 +64,8 @@ def validate_dockerfile(path: Path = ROOT / "docker" / "Dockerfile") -> list[str
     instructions = parse_dockerfile(path.read_text(encoding="utf-8"))
     joined = "\n".join(instructions)
 
-    if not instructions or not instructions[0].upper().startswith("FROM PYTHON:3.12-SLIM"):
-        errors.append("Dockerfile must start FROM python:3.12-slim")
+    if not instructions or not instructions[0].upper().startswith("FROM PYTHON:3.15-SLIM"):
+        errors.append("Dockerfile must start FROM python:3.15-slim")
     if not any(line.upper().startswith("USER JARVIS") for line in instructions):
         errors.append("Dockerfile must drop privileges with USER jarvis")
     if not any(line.upper().startswith("HEALTHCHECK") for line in instructions):

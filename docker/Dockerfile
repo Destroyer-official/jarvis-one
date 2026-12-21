@@ -10,7 +10,7 @@
 # stay disabled until they are enabled in configs/plugins.yaml, so an extra
 # dependency never changes runtime behaviour by itself.
 
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

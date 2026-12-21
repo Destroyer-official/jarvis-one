@@ -204,7 +204,13 @@ DispatchFn = Callable[[list[str], dict[str, str], float], DispatchResult]
 RunningWindowsFn = Callable[[int], dict[str, Any]]
 
 
-def _default_dispatch(argv: list[str], extra_env: dict[str, str], timeout: float) -> DispatchResult:
+def _default_dispatch(
+    argv: list[str],
+    extra_env: dict[str, str],
+    timeout: float,
+    *,
+    stdout_limit: int = 4000,
+) -> DispatchResult:
     env = os.environ.copy()
     env.update(extra_env)
     kwargs: dict[str, Any] = {
@@ -220,11 +226,13 @@ def _default_dispatch(argv: list[str], extra_env: dict[str, str], timeout: float
         kwargs["creationflags"] = _WINDOWS_NO_WINDOW
     try:
         proc = subprocess.run(argv, **kwargs)
+        stdout_raw = proc.stdout or ""
+        stderr_raw = proc.stderr or ""
         return DispatchResult(
             ok=proc.returncode == 0,
             returncode=proc.returncode,
-            stdout=(proc.stdout or "")[-4000:],
-            stderr=(proc.stderr or "")[-4000:],
+            stdout=stdout_raw[-stdout_limit:] if stdout_limit > 0 else stdout_raw,
+            stderr=stderr_raw[-4000:],
         )
     except subprocess.TimeoutExpired:
         return DispatchResult(ok=False, returncode=None, timed_out=True, error="provider_timeout")
@@ -432,6 +440,7 @@ def _windows_winget_provider(timeout: float = 25.0) -> ProviderResult:
         [winget, "list", "--accept-source-agreements"],
         {},
         timeout,
+        stdout_limit=2_000_000,
     )
     if res.timed_out:
         return ProviderResult(provider="winget", available=True, complete=False, source="winget", error="winget_timeout")
@@ -503,7 +512,12 @@ def _windows_appx_provider(include_non_removable: bool = False, timeout: float =
         "Select-Object Name,PackageFullName,Publisher,Version,Architecture,NonRemovable | "
         "ConvertTo-Json -Compress -Depth 2"
     )
-    res = _default_dispatch([pwsh, "-NoProfile", "-NonInteractive", "-Command", cmd], {}, timeout)
+    res = _default_dispatch(
+        [pwsh, "-NoProfile", "-NonInteractive", "-Command", cmd],
+        {},
+        timeout,
+        stdout_limit=4_000_000,
+    )
     if res.timed_out:
         return ProviderResult(provider="appx", available=True, complete=False, source="appx", error="appx_timeout")
     if not res.ok:

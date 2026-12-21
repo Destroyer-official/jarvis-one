@@ -171,6 +171,16 @@ class UndoJournal:
                 "SELECT * FROM undo_entries WHERE run_id = ? AND undone = 0 ORDER BY id DESC",
                 (str(run_id),),
             ).fetchall()
+        if not rows:
+            return {
+                "ok": False,
+                "run_id": run_id,
+                "restored_files": [],
+                "clipboard_restored": False,
+                "gui_undo_hints": [],
+                "git_hints": [],
+                "errors": [f"unknown_run_id:{run_id}"],
+            }
 
         restored_files: list[str] = []
         clipboard_restored = False

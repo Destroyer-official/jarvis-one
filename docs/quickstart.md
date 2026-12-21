@@ -7,7 +7,7 @@ the optional Ollama probe and any model you choose to download yourself.
 
 | Requirement | Notes |
 |---|---|
-| Python **3.12** | `>=3.10,<3.13`. Do **not** use 3.15. |
+| Python **3.15** | Supported range: `>=3.10,<3.16`; Python 3.12 remains supported. |
 | [uv](https://github.com/astral-sh/uv) | Recommended; the repo venv was built with it. |
 | Ollama (optional) | Local model server. On this dev machine it is installed (`ollama.exe`), with models stored on D: via `OLLAMA_MODELS=D:\ollama-models`; `GET http://127.0.0.1:11434/api/tags` lists `qwen2.5:3b` and `jarvis doctor`'s Ollama check is green. |
 | Docker (optional) | See [`docker/README.md`](../docker/README.md); not required. |
@@ -17,7 +17,7 @@ the optional Ollama probe and any model you choose to download yourself.
 From the repository root:
 
 ```powershell
-uv venv --python 3.12 artifacts\venv
+uv venv --python 3.15 artifacts\venv
 uv pip install -r requirements\core.txt -r requirements\dev.txt `
   --python artifacts\venv\Scripts\python.exe
 
@@ -28,12 +28,12 @@ uv pip install -r requirements\vision.txt --python artifacts\venv\Scripts\python
 
 ```bash
 # Linux / macOS
-uv venv --python 3.12 artifacts/venv
+uv venv --python 3.15 artifacts/venv
 uv pip install -r requirements/core.txt -r requirements/dev.txt --python artifacts/venv/bin/python
 ```
 
 If you do not use `uv`, `python -m pip install -r requirements/core.txt` works
-in any Python 3.12 environment.
+in any supported Python environment.
 
 ## 3. Verify
 
@@ -63,6 +63,25 @@ artifacts\venv\Scripts\python.exe -m jarvis_one.cli.main chat
 # Headless kernel boot / integration report
 artifacts\venv\Scripts\python.exe -m jarvis_one
 ```
+
+### Existing Chroma memory
+
+Core runtime vector storage now uses SQLite WAL and `sqlite-vec`. If an
+existing Chroma directory is present, run the migration tool under Python
+3.12 (Chroma's ONNX Runtime dependency does not currently support Python 3.15).
+Install the optional reader and stage the export:
+
+```powershell
+uv venv artifacts\migration-venv --python 3.12
+uv pip install -r requirements\core.txt -r requirements\legacy-chroma.txt `
+  --python artifacts\migration-venv\Scripts\python.exe
+artifacts\migration-venv\Scripts\python.exe scripts\dev\migrate_chroma_sqlite_vec.py data\memory --discover
+```
+
+The source remains active during staging. Stop all writers before rerunning
+with `--discover --activate --confirm-quiesced`; the exporter validates exact record and
+vector checksums plus sampled recall before switching new processes to SQLite.
+Repeat for every Chroma store directory. Preserve the Chroma files for rollback.
 
 Open <http://127.0.0.1:8000/> for the built-in console. It is plain HTML, CSS
 and JavaScript served by the gateway (`/ui/*`), so it needs no Node build. The

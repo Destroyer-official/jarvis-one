@@ -12,8 +12,13 @@ from the repo root.
 The venv was created with `uv` and has no bundled pip. Use
 `uv pip install --python artifacts\venv\Scripts\python.exe ...`.
 
-**Python 3.15 fails to install torch/onnx**
-Use Python 3.12. PyTorch and most of the audio/vision stack have no 3.15 wheels.
+**Legacy Chroma store is unavailable on Python 3.15**
+The core vector backend is `sqlite-vec`; Chroma is only an optional migration
+reader. Use a Python 3.12 migration environment for Chroma, whose ONNX Runtime
+dependency does not currently have Python 3.15 wheels. Stage the export with
+`scripts\dev\migrate_chroma_sqlite_vec.py`, stop all writers, then activate
+with `--discover --activate --confirm-quiesced`. Do not delete the source
+Chroma files until the SQLite store has been verified in normal use.
 
 **`llama-cpp-python` build errors**
 It needs CMake and a C++ compiler on Windows. It is intentionally excluded

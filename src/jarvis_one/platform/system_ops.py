@@ -885,6 +885,30 @@ def open_target(
     value = (target or "").strip()
     if not value:
         return {"available": False, "reason": "target must not be empty"}
+    if system_name.lower() == "windows":
+        import re
+
+        normalized_path = str(_normalize_path_input(value))
+        if re.match(r"^[a-zA-Z]:[\\/]", normalized_path):
+            raw_path = normalized_path
+        elif normalized_path.startswith(("\\\\", "//")):
+            raw_path = normalized_path
+        else:
+            raw_path = ""
+        if raw_path:
+            if not Path(raw_path).exists():
+                return {"available": False, "ok": False, "reason": f"path does not exist: {raw_path}"}
+            kind = "path"
+            try:
+                if opener is not None:
+                    opener(raw_path)
+                    mechanism = "injected-opener"
+                else:
+                    os.startfile(raw_path)  # noqa: S606 - validated local path
+                    mechanism = "os.startfile"
+            except Exception as exc:  # noqa: BLE001
+                return {"available": False, "ok": False, "reason": str(exc)}
+            return {"available": True, "ok": True, "kind": kind, "target": raw_path, "mechanism": mechanism}
     parsed = urllib.parse.urlparse(value)
     if parsed.scheme in {"http", "https"}:
         kind = "url"
@@ -1549,8 +1573,13 @@ def service_apply(
 _SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv"}
 
 
+_PS_ENV_RE = re.compile(r"\$env:([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE)
+
+
 def _normalize_path_input(value: str) -> Path:
     raw = str(value or "").strip()
+    raw = _PS_ENV_RE.sub(lambda m: os.environ.get(m.group(1), m.group(0)), raw)
+    raw = os.path.expandvars(raw)
     if len(raw) == 2 and raw[0].isalpha() and raw[1] == ":":
         raw += "\\"
     return Path(raw).expanduser()

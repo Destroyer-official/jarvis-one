@@ -4,8 +4,8 @@ Unified Memory API — Phase 3.
 Single interface across all JARVIS ONE memory tiers:
 
   working   → WorkingMemory   (RAM + TTL scratchpad)
-  episodic  → SQLite + Chroma (recent conversations, time-indexed)
-  semantic  → MemoryModule/Chroma + SemanticStore (long-term facts, vector search)
+  episodic  → SQLite + sqlite-vec (recent conversations, time-indexed)
+  semantic  → MemoryModule/sqlite-vec + SemanticStore (long-term facts, vector search)
   graph     → KnowledgeGraph  (entities & relationships)
   core      → JSON            (identity, directives, preferences)
 
@@ -2418,12 +2418,15 @@ class MemoryAPI:
         merged: list[MemoryItem] = []
         seen_norm: set[str] = set()
         for h in bio_hits:
+            h_meta = h.get("metadata") if isinstance(h.get("metadata"), dict) else {}
+            h_wing = str(h.get("wing") or h_meta.get("wing") or "global_user")
+            if wings is not None and h_wing not in set(wings):
+                continue
             txt = str(h.get("content") or "").strip()
             norm = txt.lower()
             if not txt or norm in suppressed or norm in seen_norm:
                 continue
             seen_norm.add(norm)
-            h_meta = h.get("metadata") if isinstance(h.get("metadata"), dict) else {}
             item_meta = {
                 **h_meta,
                 "wing": h.get("wing", "global_user"),

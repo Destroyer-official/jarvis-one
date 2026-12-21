@@ -1,6 +1,6 @@
 """
 Memory Module for JARVIS - Persistent memory with semantic search and knowledge graph.
-Uses ChromaDB for vector storage and sentence-transformers for embeddings.
+Uses SQLite/ sqlite-vec for vectors and sentence-transformers for embeddings.
 """
 
 import os
@@ -11,8 +11,8 @@ from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass, asdict
 import re
 
-import chromadb
 from jarvis_one.memory.embedding_compat import load_sentence_transformer
+from jarvis_one.memory.sqlite_vec_store import PersistentVectorClient
 from jarvis_one.ui.ui_feedback import get_ui_feedback
 
 # Import error handling
@@ -88,7 +88,7 @@ class MemoryModule:
         
         # Initialize ChromaDB
         print("🧠 Initializing Memory Module...", end="", flush=True)
-        self.client = chromadb.PersistentClient(path=persist_directory)
+        self.client = PersistentVectorClient(persist_directory)
         
         # Collection names
         self.collections_config = collections_config or {

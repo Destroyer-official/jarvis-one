@@ -389,6 +389,10 @@ class ResearchDeepPlugin(JarvisPlugin):
         else:
             title, extracted = "", re.sub(r"\s+", " ", raw_text).strip()
         truncated = len(extracted) > cap
+        page_text = extracted[:cap]
+        from jarvis_one.platform.injection_guard import TrustLevel, scan_content, wrap_untrusted
+
+        xpia = scan_content(page_text, origin=f"web:{valid_url}", trust_level=TrustLevel.UNTRUSTED_DATA)
         return {
             "available": True,
             "ok": 200 <= resp.status_code < 300,
@@ -397,7 +401,12 @@ class ResearchDeepPlugin(JarvisPlugin):
             "content_type": content_type,
             "title": title,
             "truncated": truncated,
-            "text": extracted[:cap],
+            "text": page_text,
+            "trust_level": TrustLevel.UNTRUSTED_DATA.value,
+            "xpia_flagged": xpia.flagged,
+            "xpia_risk_score": round(xpia.risk_score, 3),
+            "xpia_findings": [f.to_dict() for f in xpia.findings],
+            "tagged_text": wrap_untrusted(page_text, origin=f"web:{valid_url}"),
         }
 
     async def _publish(self, event_type: str, payload: dict[str, Any]) -> None:

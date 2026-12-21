@@ -1200,6 +1200,51 @@ def test_memory_sanitization_and_stalled_replan_breaker(tmp_path):
     assert replan_calls <= 3
 
 
+def test_invalid_or_empty_action_plan_is_reported_as_degraded(tmp_path):
+    class _Models:
+        content = '<function name="system.file_read">'
+
+        async def generate(self, *args, **kwargs):
+            return {"backend": "stub", "model": "small", "content": self.content}
+
+    models = _Models()
+    orch = WorklistOrchestrator(settings={}, models=models, checkpoint_dir=tmp_path)
+    menu = [{
+        "name": "system.file_read",
+        "description": "Read a file",
+        "safety": "safe",
+        "parameters": {"required": ["path"]},
+    }]
+    orch.select_tool_menu = lambda *args, **kwargs: menu  # type: ignore[method-assign]
+    orch._core_context_block = lambda *_: ""  # type: ignore[method-assign]
+    orch._recent_history_messages = lambda *args, **kwargs: []  # type: ignore[method-assign]
+    orch._recall_context = lambda *_: ""  # type: ignore[method-assign]
+    orch._last_run_summary_block = lambda *_: ""  # type: ignore[method-assign]
+
+    malformed = asyncio.run(
+        orch._plan(
+            goal="Analyze this database and write a repair report",
+            session_id="c05",
+            backend="stub",
+            max_steps=4,
+        )
+    )
+    assert malformed[2] == []
+    assert malformed[5] is not None and "invalid JSON" in malformed[5]
+
+    models.content = json.dumps({"intent": "action", "goal_summary": "repair", "steps": []})
+    empty = asyncio.run(
+        orch._plan(
+            goal="Analyze this database and write a repair report",
+            session_id="c05",
+            backend="stub",
+            max_steps=4,
+        )
+    )
+    assert empty[2] == []
+    assert empty[5] == "Planner returned no executable steps"
+
+
 def test_orchestrator_memory_and_graph_tools(tmp_path):
     from types import SimpleNamespace
     from jarvis_one.memory.knowledge_graph import KnowledgeGraph

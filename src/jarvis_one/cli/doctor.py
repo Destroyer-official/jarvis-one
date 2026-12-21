@@ -34,8 +34,8 @@ except ImportError:  # allow `python src/.../cli/doctor.py`
 
 def _check_python() -> tuple[str, bool, str]:
     major, minor = sys.version_info[:2]
-    ok = (3, 10) <= (major, minor) < (3, 13)
-    return "Python version", ok, f"Python {sys.version.split()[0]} (need >=3.10, <3.13)"
+    ok = (3, 10) <= (major, minor) < (3, 16)
+    return "Python version", ok, f"Python {sys.version.split()[0]} (need >=3.10, <3.16)"
 
 
 def _check_package(name: str, optional: bool = False, label: str | None = None) -> tuple[str, bool, str]:
@@ -137,7 +137,7 @@ def run_checks() -> list[tuple[str, bool, str, bool]]:
         label, ok, msg = label_func()
         checks.append((label, ok, msg, False))
 
-    for pkg in ["fastapi", "uvicorn", "pydantic", "yaml", "rich", "httpx", "pytest"]:
+    for pkg in ["fastapi", "uvicorn", "pydantic", "yaml", "rich", "httpx", "pytest", "sqlite_vec"]:
         label, ok, msg = _check_package(pkg)
         checks.append((label, ok, msg, False))
 
@@ -145,7 +145,8 @@ def run_checks() -> list[tuple[str, bool, str, bool]]:
     profiles = [
         ("voice", ["faster_whisper", "kokoro_onnx", "soundfile", "numpy"]),
         ("vision", ["ultralytics", "cv2", "torch"]),
-        ("research", ["pypdf", "chromadb"]),
+        ("research", ["pypdf"]),
+        ("legacy-memory", ["chromadb"]),
         ("security", ["mcp"]),
         ("automation", ["pyautogui", "mss", "PIL"]),
         (

@@ -1,6 +1,6 @@
 """
 Episodic Memory Store (v2.0 — IRONMAN+ Upgrade)
-Stores past conversations and events as vectors for semantic search.
+Stores past conversations and events as SQLite/ sqlite-vec vectors for semantic search.
 Optimized for low-end devices and 100% local operation.
 
 Upgrades:
@@ -15,6 +15,7 @@ import json
 import sqlite3
 
 from jarvis_one.memory.embedding_compat import load_sentence_transformer
+from jarvis_one.memory.sqlite_vec_store import PersistentVectorClient
 from typing import List, Dict, Any, Optional
 
 from jarvis_one.platform.paths import MEMORY_EMBEDDER_DIR, REPO_ROOT, local_model_dir
@@ -24,12 +25,7 @@ class EpisodicStore:
     def __init__(self, persist_dir: str = "jarvis_memory/chroma_episodic"):
         self.persist_dir = persist_dir
         os.makedirs(self.persist_dir, exist_ok=True)
-        try:
-            import chromadb
-            self.client = chromadb.PersistentClient(path=self.persist_dir)
-        except Exception as e:
-            print(f"Failed to initialize ChromaDB: {e}")
-            self.client = None
+        self.client = PersistentVectorClient(self.persist_dir)
         self.collection = self.client.get_or_create_collection(
             name="episodic_memory",
             metadata={"hnsw:space": "cosine"}
@@ -111,7 +107,7 @@ class EpisodicStore:
         meta["importance"] = importance
 
         try:
-            # Store vector in ChromaDB
+            # Store vector in the persistent vector collection.
             self.collection.add(
                 ids=[episode_id],
                 documents=[text],

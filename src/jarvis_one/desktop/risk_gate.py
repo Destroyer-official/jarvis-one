@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 EXTERNAL_EFFECT_CLASSES = frozenset(
     {
         "whatsapp_send",
+        "send_message",
         "email_send",
         "web_form_submit",
         "payment_checkout",

@@ -2318,7 +2318,14 @@ class WorklistOrchestrator:
             "6. Plan through the requested observable result. Opening a page or starting an app alone "
             "does not verify its contents. For download throughput use system.download_speed when "
             "available. Ping measures latency only. If evidence is missing, inspect or report the limitation.\n"
-            "7. Confidence-Calibrated Reflection: include confidence (0.0-1.0); if an action is ambiguous or confidence <= 0.5, inspect read-only first or ask a brief clarification in reply instead of firing speculative tools."
+            "7. Explicit-Path Rule: when the request names a filesystem path, preserve that path in the matching tool arguments; "
+            "never substitute the repository root, home folder, or current directory. Verify the selected target before acting.\n"
+            "8. Confidence-Calibrated Reflection: include confidence (0.0-1.0); if an action is ambiguous or confidence <= 0.5, inspect read-only first or ask a brief clarification in reply instead of firing speculative tools."
+            "\n9. File-Processing Rule: for file conversion, CSV/JSON processing, or data merges, inspect every named input first, "
+            "use an appropriate data-processing tool (including task-specific Python when available), write to the exact requested output file, "
+            "and reopen/parse that output to verify it. Never pass a directory as a file-write target."
+            "\n10. Database Rule: inspect the schema before changing a database; use a transaction and preserve a recoverable copy for repairs; "
+            "quarantine records rather than dropping them when requested; run the requested integrity checks and verify the resulting report."
         )
         # EVOLVE-BLOCK-END: planner_rules
         if pinned_lines:
@@ -2688,11 +2695,11 @@ class WorklistOrchestrator:
                     smart=True if backend is None else None,
                     task_hint=plan_hint,
                 ),
-                timeout=60.0,
+                timeout=180.0,
             )
         except asyncio.TimeoutError:
             set_plan(thinking="", source="timeout", reply="")
-            return "chat", goal, [], None, None, f"planner timed out after 60s ({plan_hint})"
+            return "chat", goal, [], None, None, f"planner timed out after 180s ({plan_hint})"
         except ModelRouterError as exc:
             set_plan(thinking="", source="unavailable", reply="")
             return "chat", goal, [], None, None, str(exc)
@@ -2704,8 +2711,10 @@ class WorklistOrchestrator:
         if parsed is None:
             try:
                 parsed = json.loads(str(res.get("content") or "{}"))
-            except Exception:  # noqa: BLE001
-                parsed = {"intent": "chat", "goal_summary": goal, "steps": []}
+            except json.JSONDecodeError as exc:
+                reason = f"Planner returned invalid JSON (line {exc.lineno}, column {exc.colno})"
+                set_plan(thinking="", source="planner-invalid", reply="")
+                return "chat", goal, [], backend_used, model_used, reason
 
         if not isinstance(parsed, Mapping):
             set_plan(thinking="", source="planner-invalid", reply="")
@@ -2739,6 +2748,9 @@ class WorklistOrchestrator:
                     safety=str(meta.get("safety") or "safe"),
                 )
             )
+        if intent == "action" and not steps:
+            set_plan(thinking="", source="planner-invalid", reply="")
+            return "chat", goal, [], backend_used, model_used, "Planner returned no executable steps"
         if not steps:
             intent = "chat"
         return intent, goal_summary, steps, backend_used, model_used, None
@@ -3563,8 +3575,11 @@ class WorklistOrchestrator:
             if raw_path and result.get("ok") is not False:
                 try:
                     p = Path(raw_path)
-                    if p.is_absolute() and not p.exists():
-                        return f"post-check failed: written file not found on disk ({raw_path})"
+                    if p.is_absolute():
+                        if p.is_dir():
+                            return f"post-check failed: write target is a directory, not a file ({raw_path})"
+                        if not p.is_file():
+                            return f"post-check failed: written file not found on disk ({raw_path})"
                 except OSError:
                     pass
         if step.tool == "system.mkdir":
@@ -4082,20 +4097,20 @@ class WorklistOrchestrator:
 
             try:
                 self._prepare_step_args(run, step)
-                if step.tool in {"system.file_write", "system.file_patch", "system.file_copy", "system.file_move"}:
-                    snap_target = str((step.arguments or {}).get("path") or (step.arguments or {}).get("dst") or "").strip()
-                    if snap_target:
-                        snapshot_for_undo(
-                            snap_target,
-                            run_id=run.run_id,
-                            undo_dir=self.checkpoint_dir / "undo",
-                            **({"full_pc_access": True} if getattr(self, "full_pc_access", False) else {}),
-                        )
                 pre_err = self._verify_step_preconditions(step, {item["name"]: item for item in self.catalog()})
-                if pre_err and step.tool in {"system.shell", "system.open", "whatsapp.send"}:
+                if pre_err:
                     result = {"ok": False, "reason": pre_err}
                     failure = pre_err
                 else:
+                    if step.tool in {"system.file_write", "system.file_patch", "system.file_copy", "system.file_move"}:
+                        snap_target = str((step.arguments or {}).get("path") or (step.arguments or {}).get("dst") or "").strip()
+                        if snap_target:
+                            snapshot_for_undo(
+                                snap_target,
+                                run_id=run.run_id,
+                                undo_dir=self.checkpoint_dir / "undo",
+                                **({"full_pc_access": True} if getattr(self, "full_pc_access", False) else {}),
+                            )
                     if (
                         step.tool in _IMAGE_TOOL_NAMES
                         and not _is_valid_image_b64((step.arguments or {}).get("image_b64"))
@@ -4312,7 +4327,13 @@ class WorklistOrchestrator:
         else:
             run.final_answer = await self._synthesize(run, backend=backend)
         run.replied_at = datetime.now(timezone.utc).isoformat()
-        run.status = "failed" if incomplete or (run.steps and all(s.status == "failed" for s in run.steps)) else "completed"
+        run.status = (
+            "failed"
+            if incomplete
+            or (run.degraded_reason and not run.steps)
+            or (run.steps and all(s.status == "failed" for s in run.steps))
+            else "completed"
+        )
         self._record_shadow_comparison(run)
         self._record_trace(
             run,

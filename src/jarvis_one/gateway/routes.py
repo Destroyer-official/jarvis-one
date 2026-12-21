@@ -3182,5 +3182,8 @@ async def undo_agent_run(run_id: str):
         _state["undo_journal"] = journal
     target_run = journal.latest_run_id() if run_id == "latest" else run_id
     if not target_run:
-        return {"ok": False, "error": "no_undoable_run_found"}
-    return await asyncio.to_thread(journal.undo_run, target_run)
+        raise HTTPException(status_code=404, detail="no undoable run found")
+    result = await asyncio.to_thread(journal.undo_run, target_run)
+    if not result.get("ok") and not result.get("restored_files") and not result.get("clipboard_restored") and not result.get("gui_undo_hints") and not result.get("git_hints"):
+        raise HTTPException(status_code=404, detail=f"no undo entries found for run_id: {target_run}")
+    return result

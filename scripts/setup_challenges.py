@@ -356,7 +356,12 @@ def check_anti_cheat_trace(trace_path: Path | None) -> tuple[bool, str]:
 
 
 def _load_json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
 
 
 def grade_all(base: Path = DEFAULT_ROOT, *, trace_path: Path | None = None) -> int:

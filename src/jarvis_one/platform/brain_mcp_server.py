@@ -2,8 +2,7 @@
 
 All AIs (JARVIS orchestrator, sub-workers, HUD, WhatsApp, VS Code, Antigravity IDE,
 CLI agents) talk to ONE single-owner in-process ``MemoryAPI`` + ``BrainFacade``
-instance behind an ``asyncio.Lock`` write lock — never opening two concurrent
-ChromaDB ``PersistentClient`` handles on Windows.
+instance behind an ``asyncio.Lock`` write lock.
 
 Security invariants:
   - Strictly bound to ``127.0.0.1:8765``.
@@ -361,11 +360,12 @@ class SingleOwnerBrainMCP:
         if name == "brain_forget":
             agent_id = str(args.get("agent_id") or "vscode").strip()
             eff_ring = _resolve_agent_trust_ring(agent_id, args.get("trust_ring"))
+            mem_id = str(args.get("memory_id") or args.get("node_id") or "")
             async with self._write_lock:
                 return await asyncio.to_thread(
                     self.memory.brain_forget,
                     str(args.get("query") or ""),
-                    memory_id=str(args.get("memory_id") or ""),
+                    memory_id=mem_id,
                     entity=str(args.get("entity") or ""),
                     slot=str(args.get("slot") or ""),
                     category=str(args.get("category") or ""),

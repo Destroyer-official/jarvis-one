@@ -308,6 +308,25 @@ class DesktopAutomationPlugin(JarvisPlugin):
                 safety="safe",
                 category="automation",
             ),
+            ToolSpec(
+                name="automation.ui_batch",
+                description=(
+                    "Execute up to 5 reversible UIA actions as a validated batch, re-inspecting "
+                    "window handle, control presence, and modal state before every step. "
+                    "Halts automatically at commitment boundaries (submit, send, delete, uninstall)."
+                ),
+                handler=self._tool_ui_batch,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "window_title": {"type": "string"},
+                        "actions": {"type": "array", "items": {"type": "object"}},
+                    },
+                    "required": ["actions"],
+                },
+                safety="caution",
+                category="automation",
+            ),
         ]
 
     # ── state helpers ──────────────────────────────────────────────────────
@@ -911,6 +930,78 @@ class DesktopAutomationPlugin(JarvisPlugin):
                 return {"available": True, "ok": False, "reason": f"{type(exc).__name__}: {exc}"}
 
         return await _asyncio.to_thread(_act)
+
+    async def _tool_ui_batch(
+        self,
+        actions: list[dict[str, Any]],
+        window_title: str = "",
+    ) -> dict[str, Any]:
+        """D11 validated reversible UIA action batch with pre-step state revalidation."""
+        import asyncio as _asyncio
+
+        from jarvis_one.platform.dynamic.action_batch import (
+            BatchedUIAction,
+            GroundingLayer,
+            UIStateSnapshot,
+            execute_validated_batch,
+        )
+
+        if not self.enabled:
+            return {"available": False, "ok": False, "decision": "disabled", "reason": "desktop automation disabled"}
+        if not isinstance(actions, list) or not actions:
+            return {"available": True, "ok": False, "reason": "actions must be a non-empty list"}
+
+        parsed: list[BatchedUIAction] = []
+        for idx, raw in enumerate(actions):
+            if not isinstance(raw, dict):
+                return {"available": True, "ok": False, "reason": f"action[{idx}] must be an object"}
+            parsed.append(
+                BatchedUIAction(
+                    step_id=str(raw.get("step_id") or f"b{idx + 1}"),
+                    action=str(raw.get("action") or "").strip(),
+                    control_id=str(raw.get("control_id") or raw.get("automation_id") or raw.get("name") or "").strip(),
+                    expected_window_handle=str(raw.get("expected_window_handle") or ""),
+                    expected_page_origin=str(raw.get("expected_page_origin") or ""),
+                    expected_modal_id=str(raw.get("expected_modal_id") or ""),
+                    value=str(raw.get("value") or raw.get("text") or ""),
+                    reversible=bool(raw.get("reversible", True)),
+                )
+            )
+
+        def _observe() -> UIStateSnapshot:
+            tree = _asyncio.run(self._tool_ui_tree(window_title=window_title, max_nodes=80))
+            if not isinstance(tree, dict) or not tree.get("ok"):
+                return UIStateSnapshot(grounding_layer=GroundingLayer.UIA)
+            controls = frozenset(
+                str(n.get("id") or n.get("name") or "").strip()
+                for n in (tree.get("controls") or tree.get("nodes") or [])
+                if isinstance(n, dict) and str(n.get("id") or n.get("name") or "").strip()
+            )
+            return UIStateSnapshot(
+                window_handle=str(tree.get("hwnd") or tree.get("window_title") or ""),
+                control_ids=controls,
+                grounding_layer=GroundingLayer.UIA,
+            )
+
+        def _exec(act: BatchedUIAction, _snap: UIStateSnapshot) -> tuple[bool, str]:
+            res = _asyncio.run(
+                self._tool_ui_action(
+                    action=act.action,
+                    window_title=window_title,
+                    automation_id=act.control_id,
+                    text=act.value,
+                )
+            )
+            ok = isinstance(res, dict) and res.get("ok") is True
+            return ok, "" if ok else str((res or {}).get("reason") or "ui_action_failed")
+
+        result = await _asyncio.to_thread(
+            execute_validated_batch,
+            parsed,
+            observe_fn=_observe,
+            execute_fn=_exec,
+        )
+        return {"available": True, "ok": result.status == "completed", **result.to_dict()}
 
 
 Plugin = DesktopAutomationPlugin

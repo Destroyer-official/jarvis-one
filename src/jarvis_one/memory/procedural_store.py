@@ -1,7 +1,7 @@
 """
 Procedural Memory Store (v2.0 — IRONMAN+ Upgrade)
 Stores successful code patterns, tool combinations, and skills (Voyager-style).
-Uses local ChromaDB to find similar past skills by semantic intent.
+Uses local SQLite/ sqlite-vec to find similar past skills by semantic intent.
 
 Upgrades:
   - Success/failure tracking with win rates per skill
@@ -15,6 +15,7 @@ import json
 import sqlite3
 
 from jarvis_one.memory.embedding_compat import load_sentence_transformer
+from jarvis_one.memory.sqlite_vec_store import PersistentVectorClient
 from typing import List, Dict, Any, Optional
 
 
@@ -23,13 +24,8 @@ class ProceduralStore:
         self.persist_dir = persist_dir
         os.makedirs(self.persist_dir, exist_ok=True)
 
-        # ChromaDB for semantic skill search
-        try:
-            import chromadb
-            self.client = chromadb.PersistentClient(path=self.persist_dir)
-        except Exception as e:
-            print(f"Failed to initialize ChromaDB: {e}")
-            self.client = None
+        # Persistent vector store for semantic skill search.
+        self.client = PersistentVectorClient(self.persist_dir)
         self.collection = self.client.get_or_create_collection(
             name="procedural_skills",
             metadata={"hnsw:space": "cosine"}

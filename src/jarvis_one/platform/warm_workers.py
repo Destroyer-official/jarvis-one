@@ -111,6 +111,19 @@ def check_delete_guard(code: str, *, kind: str = "shell") -> dict[str, Any]:
                         found.append(fn.attr)
                     elif isinstance(fn, ast.Name) and fn.id in _PYTHON_DELETE_FUNCS:
                         found.append(fn.id)
+                    # [P344] Catch indirect delete via subprocess / os.system / os.popen string args
+                    is_subproc = (
+                        isinstance(fn, ast.Attribute)
+                        and fn.attr in {"run", "Popen", "call", "check_call", "check_output", "system", "popen"}
+                    ) or (isinstance(fn, ast.Name) and fn.id in {"system", "popen", "exec", "eval"})
+                    if is_subproc:
+                        for sub in ast.walk(node):
+                            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                                s_val = sub.value
+                                if _SHELL_DELETE_RE.search(s_val) or any(
+                                    f".{df}(" in s_val or f"{df}(" in s_val for df in _PYTHON_DELETE_FUNCS
+                                ):
+                                    found.append(f"subprocess:{fn.attr if isinstance(fn, ast.Attribute) else fn.id}")
         except SyntaxError:
             pass
         if found:
@@ -307,6 +320,7 @@ class WarmShellWorker:
             script = (
                 f"{cd_line}"
                 f"$global:LASTEXITCODE = 0\n"
+                f"$ErrorActionPreference = 'Stop'\n"
                 f"try {{ {text} }} catch {{ Write-Output ($_ | Out-String); $global:__j_rc = 1 }}\n"
                 f"if ($global:__j_rc) {{ $rc = $global:__j_rc; Remove-Variable __j_rc -Scope Global -ErrorAction SilentlyContinue }} "
                 f"elseif ($LASTEXITCODE -ne $null) {{ $rc = $LASTEXITCODE }} else {{ $rc = 0 }}\n"
@@ -356,11 +370,27 @@ class WarmShellWorker:
                 }
             self.runs += 1
             rc = int(rc_holder["rc"])
+            output = "".join(lines).strip()
+            if self.is_windows:
+                lower_output = output.lower()
+                terminating_error = any(
+                    marker in lower_output
+                    for marker in (
+                        "invalid class",
+                        "fullyqualifiederrorid",
+                        "terminatingerror:",
+                        "is not recognized",
+                        "cannot bind argument",
+                        "cannot find path",
+                    )
+                )
+                if terminating_error:
+                    rc = rc or 1
             return {
                 "ok": rc == 0,
                 "allowed": True,
-                "stdout": "".join(lines).strip()[:32768],
-                "stderr": "",
+                "stdout": output[:32768] if rc == 0 else "",
+                "stderr": output[:16384] if rc != 0 else "",
                 "returncode": rc,
                 "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "worker": "warm_shell",
