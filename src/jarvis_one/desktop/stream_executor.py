@@ -35,12 +35,14 @@ from jarvis_one.platform.warm_workers import check_delete_guard
 
 from .instant_grammar import InstantDesktopGrammar
 from .live_vision_bus import LiveVisionBus
+from .micro_decider import MicroDecider
 from .preflight import PreflightGate
 from .privacy_guard import PrivacyBlinder, get_foreground_window_info
 from .risk_gate import assess_pre_action_risk, run_cancellable_countdown
 from .screen_overlay import ScreenOverlay, parse_overlay_style
 from .six_clocks import SixClockProfiler, SixClockRecord
 from .uia_delta import UIADeltaTracker, UIASnapshot, compute_uia_delta
+from .vision_grounder import GroundCascade
 from .win32_actuation import (
     AbortError,
     ControlState,
@@ -465,6 +467,8 @@ class HyperdriveStreamExecutor:
         self.enable_thinking = False
         self._last_guided_target: Optional[dict[str, Any]] = None
         self.preflight = PreflightGate()
+        self.micro_decider = MicroDecider()
+        self.ground_cascade = GroundCascade()
         self.set_action_speed(action_speed)
         self.set_model_speed(model_speed)
 
@@ -882,6 +886,17 @@ class HyperdriveStreamExecutor:
             )
             if inv.get("ok"):
                 return inv, "api_priority"
+            # Optional GroundCascade visual fallback when UIA lacks the control and no raw x/y supplied
+            if action.get("x") is None and action.get("y") is None and action.get("allow_vision_fallback", False):
+                q = str(action.get("query") or action.get("name") or action.get("id") or "").strip()
+                if q:
+                    gc = self.ground_visual_target(q)
+                    if not gc.get("ok") or gc.get("point_norm") is None:
+                        if gc.get("highlight_region") and self.overlay is not None and self.overlay.is_running:
+                            hx, hy, hw, hh = gc["highlight_region"]
+                            self.overlay.show_box(hx, hy, hw, hh, label=f"uncertain: {q[:24]}", ttl_ms=2500)
+                        return {"ok": False, "uncertain": True, "error": "ground_cascade_uncertain", "ground": gc}, "vision_fallback"
+                    action = {**action, "x": gc["point_norm"][0], "y": gc["point_norm"][1]}
 
         # Physical SendInput verbs (protected by AbortEvent, PreflightGate & guaranteed try/finally release)
         if op == "click":
@@ -968,6 +983,43 @@ class HyperdriveStreamExecutor:
             return self.actuator.paste(str(action.get("text") or "")), "api_priority"
 
         return {"ok": False, "error": f"unhandled_verb:{op}"}, "control"
+
+    def ground_visual_target(
+        self,
+        query: str,
+        *,
+        frame_bgr: Any = None,
+        vlm_point_fn: Optional[Callable[[Any, str], tuple[float, float]]] = None,
+        second_opinion_candidates: Sequence[tuple[float, float]] = (),
+    ) -> dict[str, Any]:
+        """Resolve an unlabeled visual control via training-free GroundCascade (LFM3-VL-2B)."""
+        from .live_vision_bus import LiveVisionBus  # noqa: PLC0415
+        from .vision_grounder import GroundCascade, query_vlm_point_local  # noqa: PLC0415
+
+        frame = frame_bgr
+        owns_bus = False
+        bus = self.vision_bus
+        if frame is None:
+            if bus is None:
+                bus = LiveVisionBus(privacy_blinder=self.privacy_blinder)
+                owns_bus = True
+            pkt = bus.capture_once()
+            if owns_bus:
+                bus.stop()
+            if pkt.redacted:
+                return {"ok": False, "blocked": True, "error": pkt.redacted_reason}
+            frame = pkt.frame
+
+        fn = vlm_point_fn or query_vlm_point_local
+        cascade = GroundCascade()
+        res = cascade.ground(
+            frame,
+            query,
+            context_fn=fn,
+            detail_fn=fn,
+            second_opinion_candidates=second_opinion_candidates,
+        )
+        return res.to_dict()
 
     def run_instant_command(self, text: str) -> Optional[dict[str, Any]]:
         """Route a `<1 ms` stateful grammar command through the active mode & safety gate."""
@@ -1064,6 +1116,7 @@ class HyperdriveStreamExecutor:
         history: list[str] = []
         pending_steers: list[str] = []
         prev_exec_ts: Optional[float] = None
+        prev_step_end_ts: float = t_start
         total_cache_n = 0
         total_prompt_n = 0
         prev_snap: Optional[UIASnapshot] = None
@@ -1242,6 +1295,7 @@ class HyperdriveStreamExecutor:
                         except Exception:  # noqa: BLE001
                             pass
                     if self.clock_profiler is not None:
+                        step_xport_ms = max(0.0, (t_act - max(parsed_ts, prev_step_end_ts)) * 1000.0)
                         self.clock_profiler.record(
                             SixClockRecord(
                                 run_id=run_id,
@@ -1249,7 +1303,7 @@ class HyperdriveStreamExecutor:
                                 op=op,
                                 mode=self.mode,
                                 observation_ms=float(getattr(snap, "latency_ms", 0.0) or 0.0),
-                                transport_ms=max(0.0, (t_act - parsed_ts) * 1000.0),
+                                transport_ms=round(step_xport_ms, 3),
                                 inference_ms=0.0 if (turn == 1 and initial_actions is not None) else round(dt_ms * 0.1, 3),
                                 dispatch_ms=round(dt_ms, 3),
                                 app_response_ms=round(app_resp_ms, 3),
@@ -1257,6 +1311,7 @@ class HyperdriveStreamExecutor:
                                 ok=ok,
                             )
                         )
+                    prev_step_end_ts = time.monotonic()
                     if ok and op not in ("done", "confirm"):
                         self.grammar.record_verified(action)
                     turn_actions += 1

@@ -16,9 +16,10 @@ import shutil
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from .paths import DATA_DIR
 
@@ -49,12 +50,27 @@ class UndoJournal:
         self.snapshot_dir.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=5000")
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def close(self) -> None:
+        """No-op hook retained for callers using explicit close() or context managers."""
+        return None
+
+    def __enter__(self) -> "UndoJournal":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
     def _init_db(self) -> None:
         with self._connect() as conn:

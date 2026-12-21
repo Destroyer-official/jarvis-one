@@ -43,6 +43,13 @@ from .paths import DATA_DIR
 logger = logging.getLogger("jarvis_one.platform.brain_mcp_server")
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
+SUPPORTED_MCP_PROTOCOL_VERSIONS = (
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+    "2026-07-28",
+)
 DEFAULT_MCP_HOST = "127.0.0.1"
 DEFAULT_MCP_PORT = 8765
 DEFAULT_MCP_URL = f"http://{DEFAULT_MCP_HOST}:{DEFAULT_MCP_PORT}/mcp"
@@ -525,11 +532,29 @@ def create_brain_mcp_app(
                 return JSONResponse({"error": "unauthorized", "detail": "Valid Bearer token required"}, status_code=401)
         return None
 
+    from .mcp_extensions import MCPTaskRegistry, SkillCatalog
+
+    skill_catalog = SkillCatalog(roots=(Path(__file__).resolve().parents[3] / "skills" / "learned",))
+    task_registry = MCPTaskRegistry()
+
     async def health(_request: Request) -> JSONResponse:
         err = _security_error(_request, require_auth=False)
         if err is not None:
             return err
-        return JSONResponse({"ok": True, "service": "jarvis-brain-mcp", "single_owner": True, "tools": len(BRAIN_TOOL_DEFINITIONS)})
+        try:
+            skills_count = len(skill_catalog.list_skills()) if (skill_catalog is not None and hasattr(skill_catalog, "list_skills")) else 0
+        except Exception:  # noqa: BLE001
+            skills_count = 0
+        return JSONResponse(
+            {
+                "ok": True,
+                "service": "jarvis-brain-mcp",
+                "single_owner": True,
+                "tools": len(BRAIN_TOOL_DEFINITIONS),
+                "skills_verified": skills_count,
+                "task_registry_ready": task_registry is not None,
+            }
+        )
 
     async def mcp_endpoint(request: Request) -> JSONResponse:
         err = _security_error(request, require_auth=True)
@@ -557,17 +582,24 @@ def create_brain_mcp_app(
             headers["Mcp-Name"] = str(request.headers["mcp-name"])
 
         if method == "initialize":
+            requested_ver = str(params.get("protocolVersion") or "").strip()
+            negotiated_ver = (
+                requested_ver
+                if requested_ver in SUPPORTED_MCP_PROTOCOL_VERSIONS
+                else "2025-11-25"
+            )
+            init_headers = {**headers, "MCP-Protocol-Version": negotiated_ver}
             return JSONResponse(
                 {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
-                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "protocolVersion": negotiated_ver,
                         "capabilities": {"tools": {"listChanged": False}},
                         "serverInfo": {"name": "jarvis-brain-mcp", "version": "1.0.0"},
                     },
                 },
-                headers=headers,
+                headers=init_headers,
             )
         if method in {"notifications/initialized", "initialized"} or (req_id is None and method.startswith("notifications/")):
             return Response(status_code=202, headers=headers)

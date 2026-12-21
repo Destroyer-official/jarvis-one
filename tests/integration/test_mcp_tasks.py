@@ -44,7 +44,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 def _server_params(script: str | None = None):
     from mcp.client.stdio import StdioServerParameters
 
-    args = [script] if script else ["-m", "jarvis_one.cli.main", "mcp"]
+    args = [script] if script else ["-m", "jarvis_one.cli.main", "mcp", "--standalone"]
     return StdioServerParameters(
         command=sys.executable,
         args=args,

@@ -20,6 +20,7 @@ tracking + OWASP LLM01:2026 indirect prompt-injection defense:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import logging
 import re
@@ -29,7 +30,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 import httpx
 
@@ -42,8 +43,53 @@ from .injection_guard import (
     wrap_untrusted_reference,
 )
 from .paths import DATA_DIR
+from .playwright_mcp import handle_browser_tool
 
 logger = logging.getLogger("jarvis_one.platform.knowledge_ingestor")
+
+
+_SENSITIVE_LOCAL_FILENAMES = frozenset(
+    {
+        ".env",
+        "id_rsa",
+        "id_ed25519",
+        "credentials.json",
+        "jarvis_credentials.json",
+        "social_media_accounts.json",
+        "secrets.json",
+        "wallet.dat",
+        ".mcp_token",
+    }
+)
+_SENSITIVE_LOCAL_EXTS = frozenset({".pem", ".pfx", ".p12", ".key"})
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
+
+
+def _validate_remote_url(url: str) -> Optional[str]:
+    """Validate URL scheme and block obvious SSRF targets (loopback/private/link-local/metadata IPs)."""
+    target = str(url or "").strip()
+    parsed = urlparse(target)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return "only http/https URLs supported"
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in {"localhost", "metadata.google.internal"} or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        return f"blocked non-public host: {host}"
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            return f"blocked non-public IP: {host}"
+    except ValueError:
+        pass
+    return None
+
+
+def _is_sensitive_local_path(path: Path) -> bool:
+    name = path.name.lower()
+    if name in _SENSITIVE_LOCAL_FILENAMES or name.startswith(".env."):
+        return True
+    if path.suffix.lower() in _SENSITIVE_LOCAL_EXTS:
+        return True
+    return False
 
 
 def _now_iso() -> str:
@@ -154,9 +200,22 @@ class KnowledgeIngestor:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.broker = broker or CredentialBroker()
         self.playwright_fallback = playwright_fallback
-        self._client_factory = http_client_factory or (lambda **kw: httpx.Client(follow_redirects=True, timeout=15.0, **kw))
+        self._client_factory = http_client_factory or (
+            lambda **kw: httpx.Client(
+                follow_redirects=True,
+                timeout=15.0,
+                event_hooks={"request": [self._guard_request_url]},
+                **kw,
+            )
+        )
         self._lock = threading.Lock()
         self._init_db()
+
+    @staticmethod
+    def _guard_request_url(request: httpx.Request) -> None:
+        err = _validate_remote_url(str(request.url))
+        if err:
+            raise ValueError(f"SSRF blocked: {err}")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
@@ -235,6 +294,10 @@ class KnowledgeIngestor:
                     ),
                 )
                 conn.execute(
+                    "UPDATE chunks SET quarantined = 1 WHERE source_url = ?",
+                    (source_url,),
+                )
+                conn.execute(
                     """
                     INSERT INTO sources (url, title, content_sha256, http_status, fetched_at, extractor, chunk_count, quarantined)
                     VALUES (?, ?, ?, 200, ?, ?, 0, 1)
@@ -266,11 +329,14 @@ class KnowledgeIngestor:
                 if exists_global is not None:
                     dedup_count += 1
                     continue
-                conn.execute(
+                cur = conn.execute(
                     "INSERT OR IGNORE INTO chunks (source_url, chunk_hash, title, fetched_at, content, quarantined) "
                     "VALUES (?, ?, ?, ?, ?, 0)",
                     (source_url, ch, title[:240], ts, chunk),
                 )
+                if cur.rowcount == 0:
+                    dedup_count += 1
+                    continue
                 stored_count += 1
                 if bio is not None and hasattr(bio, "retain"):
                     cited_text = f"[{title or source_url}] {chunk}"[:1150]
@@ -328,8 +394,9 @@ class KnowledgeIngestor:
     def ingest_url(self, url: str, *, html_override: Optional[str] = None) -> dict[str, Any]:
         """Ingest a URL using Tier 1 (`trafilatura`) with ETag/304/404/410 & Tier 2 JS fallback."""
         target = str(url or "").strip()
-        if not target.startswith(("http://", "https://")):
-            return {"ok": False, "reason": "only http/https URLs supported"}
+        url_err = _validate_remote_url(target)
+        if url_err:
+            return {"ok": False, "reason": url_err}
 
         t0 = time.perf_counter()
         prev_etag = ""
@@ -422,8 +489,29 @@ class KnowledgeIngestor:
         res["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         return res
 
+    def playwright_mcp_fallback(self, url: str) -> str:
+        """Tier-2 JS extraction adapter delegating to local ``playwright_mcp.handle_browser_tool``."""
+        import asyncio
+
+        target = str(url or "").strip()
+        if _validate_remote_url(target) is not None:
+            return ""
+        try:
+            res = asyncio.run(handle_browser_tool("browser_extract", {"url": target, "max_chars": 12000}))
+        except RuntimeError:
+            return ""
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("playwright_mcp_fallback error for %s: %s", target, exc)
+            return ""
+        if isinstance(res, dict) and res.get("ok"):
+            return str(res.get("text") or res.get("excerpt") or "").strip()
+        return ""
+
     def ingest_feed(self, feed_url: str, *, limit: int = 5) -> dict[str, Any]:
         """Ingest arXiv or RSS/Atom feed entries (zero Chromium)."""
+        url_err = _validate_remote_url(feed_url)
+        if url_err:
+            return {"ok": False, "feed_url": feed_url, "reason": url_err}
         try:
             import feedparser  # type: ignore[import-not-found]
         except ImportError:
@@ -495,6 +583,8 @@ class KnowledgeIngestor:
         path = Path(file_path).resolve()
         if not path.is_file():
             return {"ok": False, "reason": f"file not found: {path}"}
+        if _is_sensitive_local_path(path):
+            return {"ok": False, "path": str(path), "reason": "blocked sensitive credential/secret file"}
         ext = path.suffix.lower()
         text = ""
         if ext == ".pdf":

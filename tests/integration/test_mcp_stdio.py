@@ -21,7 +21,7 @@ async def _exercise() -> dict:
 
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "jarvis_one.cli.main", "mcp"],
+        args=["-m", "jarvis_one.cli.main", "mcp", "--standalone"],
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": "src"},
     )

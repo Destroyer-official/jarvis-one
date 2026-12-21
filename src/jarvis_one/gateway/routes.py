@@ -981,6 +981,110 @@ async def memory_fact_delete(category: str, key: str):
     return {"ok": ok, "category": category, "key": key}
 
 
+_GRAPH_GALAXY_CACHE: dict[str, Any] = {"ts": 0.0, "payload": None}
+
+
+@router.get("/api/memory/graph")
+async def memory_graph(mode: str = "biomimetic", limit: int = 200):
+    """Return live memory/code graph data (`biomimetic`, `code`, or cached `galaxy`)."""
+    import sqlite3 as _sqlite3
+    import time as _time
+    from pathlib import Path as _Path
+
+    eff_mode = (mode or "biomimetic").strip().lower()
+    if eff_mode not in {"biomimetic", "code", "galaxy"}:
+        raise HTTPException(status_code=400, detail="mode must be one of: biomimetic, code, galaxy")
+    lim = max(10, min(int(limit or 200), 500))
+    t0 = _time.perf_counter()
+
+    if eff_mode == "galaxy":
+        cached = _GRAPH_GALAXY_CACHE.get("payload")
+        if cached is not None and (_time.perf_counter() - float(_GRAPH_GALAXY_CACHE.get("ts") or 0.0)) < 10.0:
+            return {**cached, "cached": True, "latency_ms": round((_time.perf_counter() - t0) * 1000, 2)}
+
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _add_node(nid: str, label: str, group: str, **extra: Any) -> None:
+        if nid and nid not in seen_ids and len(nodes) < lim:
+            seen_ids.add(nid)
+            nodes.append({"id": nid, "label": label[:80], "group": group, **extra})
+
+    if eff_mode in {"biomimetic", "galaxy"}:
+        memory = get_memory()
+        bio = getattr(memory, "biomimetic", None)
+        bio_db = getattr(bio, "db_path", None)
+        if bio_db and _Path(bio_db).is_file():
+            try:
+                conn = _sqlite3.connect(str(bio_db), timeout=5.0)
+                conn.row_factory = _sqlite3.Row
+                try:
+                    for row in conn.execute(
+                        "SELECT id, content, network, wing, trust_ring FROM nodes WHERE superseded_at IS NULL AND quarantined = 0 ORDER BY id DESC LIMIT ?",
+                        (lim // 2,),
+                    ).fetchall():
+                        _add_node(f"bio:{row['id']}", str(row["content"] or "")[:60], str(row["network"] or "world"), wing=row["wing"], trust_ring=row["trust_ring"])
+                    for row in conn.execute(
+                        "SELECT id, subject, predicate, object, wing, trust_ring FROM triples WHERE superseded_at IS NULL ORDER BY id DESC LIMIT ?",
+                        (lim // 2,),
+                    ).fetchall():
+                        s_id, o_id = f"ent:{row['subject']}", f"ent:{row['object']}"
+                        _add_node(s_id, str(row["subject"]), "triple_subject", wing=row["wing"], trust_ring=row["trust_ring"])
+                        _add_node(o_id, str(row["object"]), "triple_object", wing=row["wing"], trust_ring=row["trust_ring"])
+                        edges.append({"source": s_id, "target": o_id, "label": str(row["predicate"])})
+                    for row in conn.execute("SELECT src_id, dst_id, rel_type FROM edges LIMIT ?", (lim,)).fetchall():
+                        edges.append({"source": f"bio:{row['src_id']}", "target": f"bio:{row['dst_id']}", "label": str(row["rel_type"])})
+                finally:
+                    conn.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("biomimetic graph read skipped: %s", exc)
+        kg = getattr(memory, "graph", None)
+        if kg is not None:
+            for e in list(getattr(kg, "entities", {}).values())[: lim // 2]:
+                _add_node(f"ent:{e.name}", str(e.name), str(getattr(e, "entity_type", "concept")))
+            for r in list(getattr(kg, "relationships", []))[: lim]:
+                edges.append({"source": f"ent:{r.source}", "target": f"ent:{r.target}", "label": str(r.relationship_type)})
+
+    if eff_mode in {"code", "galaxy"}:
+        try:
+            from jarvis_one.platform.code_graph import CodeGraph
+
+            cg = CodeGraph()
+            stats = cg.stats()
+            if getattr(cg, "db_path", None) and _Path(cg.db_path).is_file():
+                conn = _sqlite3.connect(str(cg.db_path), timeout=5.0)
+                conn.row_factory = _sqlite3.Row
+                try:
+                    for row in conn.execute("SELECT id, name, qualname, kind, path FROM symbols LIMIT ?", (lim // 2,)).fetchall():
+                        _add_node(f"sym:{row['qualname']}", str(row["name"]), str(row["kind"] or "symbol"), file=str(row["path"] or ""))
+                    for row in conn.execute("SELECT caller_qualname, callee_name FROM calls LIMIT ?", (lim,)).fetchall():
+                        edges.append({"source": f"sym:{row['caller_qualname']}", "target": f"sym_name:{row['callee_name']}", "label": "calls"})
+                finally:
+                    conn.close()
+            code_stats = stats
+        except Exception as exc:  # noqa: BLE001
+            code_stats = {"available": False, "error": str(exc)}
+    else:
+        code_stats = None
+
+    payload = {
+        "ok": True,
+        "mode": eff_mode,
+        "node_count": len(nodes),
+        "edge_count": len(edges),
+        "nodes": nodes,
+        "edges": edges[:lim],
+        "code_stats": code_stats,
+        "cached": False,
+        "latency_ms": round((_time.perf_counter() - t0) * 1000, 2),
+    }
+    if eff_mode == "galaxy":
+        _GRAPH_GALAXY_CACHE["ts"] = _time.perf_counter()
+        _GRAPH_GALAXY_CACHE["payload"] = payload
+    return payload
+
+
 # ── Voice REST endpoints ─────────────────────────────────────────────────────
 
 @router.post("/api/tts/speak")
