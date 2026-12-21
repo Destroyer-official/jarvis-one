@@ -728,11 +728,30 @@ async def agent_approve(req: AgentApproveRequest):
 @router.post("/api/agent/resume")
 async def agent_resume(req: AgentResumeRequest):
     """Resume a checkpointed or interrupted work-list run from RAM or disk."""
+    from jarvis_one.platform.orchestrator import RunNotResumableError
+
     orchestrator = get_orchestrator()
     if orchestrator is None:
         raise HTTPException(status_code=503, detail="Worklist orchestrator not available")
     try:
         run = await orchestrator.resume(req.run_id, backend=req.backend)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"unknown run_id: {req.run_id}")
+    except RunNotResumableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    payload = run.to_dict()
+    await manager.broadcast(run.session_id, {"type": "agent_run", **payload})
+    return payload
+
+
+@router.post("/api/agent/pause")
+async def agent_pause(req: AgentResumeRequest):
+    """Request a resumable pause after the current step reaches a checkpoint."""
+    orchestrator = get_orchestrator()
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Worklist orchestrator not available")
+    try:
+        run = await orchestrator.pause(req.run_id)
     except KeyError:
         raise HTTPException(status_code=404, detail=f"unknown run_id: {req.run_id}")
     payload = run.to_dict()

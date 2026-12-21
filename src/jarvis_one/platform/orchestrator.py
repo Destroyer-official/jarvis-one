@@ -448,6 +448,10 @@ class WorklistStep:
         }
 
 
+class RunNotResumableError(ValueError):
+    """Raised when a caller attempts to resume a terminally cancelled run."""
+
+
 @dataclass
 class WorklistRun:
     run_id: str
@@ -455,7 +459,8 @@ class WorklistRun:
     goal: str
     intent: str = "action"
     goal_summary: str = ""
-    status: str = "planned"  # planned | running | awaiting_approval | completed | failed | cancelled
+    status: str = "planned"  # planned | running | awaiting_approval | paused | completed | failed | cancelled
+    pause_requested: bool = False
     steps: list[WorklistStep] = field(default_factory=list)
     final_answer: str = ""
     pending_step_id: Optional[int] = None
@@ -509,6 +514,7 @@ class WorklistRun:
             "intent": self.intent,
             "goal_summary": self.goal_summary,
             "status": self.status,
+            "pause_requested": self.pause_requested,
             "steps": [step.to_dict() for step in self.steps],
             "pending_step_id": self.pending_step_id,
             "pending_step": pending_step,
@@ -1035,6 +1041,7 @@ class WorklistOrchestrator:
             intent=str(data.get("intent") or "action"),
             goal_summary=str(data.get("goal_summary") or ""),
             status=str(data.get("status") or "planned"),
+            pause_requested=bool(data.get("pause_requested", False)),
             steps=steps,
             final_answer=str(data.get("final_answer") or ""),
             pending_step_id=data.get("pending_step_id"),
@@ -4133,6 +4140,16 @@ class WorklistOrchestrator:
         finally:
             self._active_runs.pop(run.run_id, None)
 
+    async def _pause_at_checkpoint(self, run: WorklistRun) -> WorklistRun:
+        run.pause_requested = False
+        run.status = "paused"
+        run.pending_step_id = None
+        run.final_answer = "Work list paused at a step boundary; resume to continue."
+        run.replied_at = datetime.now(timezone.utc).isoformat()
+        self._save_run(run)
+        await self._emit("agent.paused", run.to_dict())
+        return run
+
     async def _execute_steps(
         self,
         run: WorklistRun,
@@ -4147,6 +4164,8 @@ class WorklistOrchestrator:
         while idx < len(run.steps):
             if run.status == "cancelled":
                 return run
+            if run.pause_requested:
+                return await self._pause_at_checkpoint(run)
 
             step = run.steps[idx]
             idx += 1
@@ -4366,6 +4385,9 @@ class WorklistOrchestrator:
                 {"run_id": run.run_id, "session_id": run.session_id, "step": step.to_dict()},
             )
 
+            if run.pause_requested:
+                return await self._pause_at_checkpoint(run)
+
             if idx == len(run.steps):
                 done_now = sum(1 for s in run.steps if s.status == "done")
                 last_prog = getattr(run, "_last_done_count", -1)
@@ -4395,6 +4417,9 @@ class WorklistOrchestrator:
                         )
                         self._save_run(run)
                         await self._emit("agent.plan", run.to_dict())
+
+        if run.pause_requested:
+            return await self._pause_at_checkpoint(run)
 
         phase = "Composing the chat reply" if not run.steps else "Checking tool evidence against the request"
         self._record_trace(run, "synthesizing", backend=backend or run.backend_used, detail=phase)
@@ -4814,11 +4839,37 @@ class WorklistOrchestrator:
         run = self.get_run(run_id)
         if run is None:
             raise KeyError(run_id)
+        if run.status == "cancelled":
+            raise RunNotResumableError(
+                f"run {run_id} was cancelled and is terminal; start a new run instead"
+            )
         if run.status == "awaiting_approval":
             return run
         if all(s.status == "done" for s in run.steps) and run.status == "completed":
             return run
+        run.pause_requested = False
+        if run.status == "paused":
+            run.final_answer = ""
         return await self._execute_run(run, backend=backend, persist_memory=persist_memory)
+
+    async def pause(self, run_id: str) -> WorklistRun:
+        """Request a resumable pause at the next completed step boundary."""
+        run = self.get_run(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        if run.status in {"completed", "failed", "cancelled"}:
+            return run
+        if run.status == "paused":
+            return run
+
+        run.pause_requested = True
+        self._save_run(run)
+        active = self._active_runs.get(run_id)
+        if active is None or active.done():
+            return await self._pause_at_checkpoint(run)
+
+        await self._emit("agent.pause_requested", run.to_dict())
+        return run
 
     async def approve(
         self,
@@ -4876,6 +4927,7 @@ class WorklistOrchestrator:
             raise KeyError(run_id)
         if run.status in {"completed", "cancelled", "failed"}:
             return run
+        run.pause_requested = False
         active = self._active_runs.get(run_id)
         if active is not None and not active.done() and active is not asyncio.current_task():
             active.cancel()

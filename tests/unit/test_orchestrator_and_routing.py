@@ -1585,7 +1585,7 @@ def test_repair_rechecks_channel_and_step_approval(monkeypatch):
 
 
 def test_cancel_interrupts_active_tool_and_blocks_duplicate_resume(tmp_path):
-    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+    from jarvis_one.platform.orchestrator import RunNotResumableError, WorklistRun, WorklistStep
 
     async def exercise():
         started = asyncio.Event()
@@ -1612,7 +1612,93 @@ def test_cancel_interrupts_active_tool_and_blocks_duplicate_resume(tmp_path):
         await orch.cancel(run.run_id)
         assert (await asyncio.wait_for(pending, 2)).status == "cancelled"
         assert stopped.is_set() and calls == [1]
-        assert (await orch.resume(run.run_id)).status == "cancelled"
+        with pytest.raises(RunNotResumableError):
+            await orch.resume(run.run_id)
         assert not orch._active_runs
 
     asyncio.run(exercise())
+
+
+def test_pause_preserves_pending_steps_and_resume_continues(tmp_path):
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    async def exercise():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+
+        async def first_step():
+            calls.append("first")
+            started.set()
+            await release.wait()
+            return {"ok": True}
+
+        async def second_step():
+            calls.append("second")
+            return {"ok": True}
+
+        registry = PluginRegistry(PluginContext(settings={}, events=EventBus()))
+        registry.register(
+            FunctionPlugin(
+                "worker",
+                tools=[
+                    ToolSpec("worker.first", "First", first_step),
+                    ToolSpec("worker.second", "Second", second_step),
+                ],
+            )
+        )
+        await registry.setup_all()
+        orch = WorklistOrchestrator(registry=registry, checkpoint_dir=tmp_path)
+
+        async def no_followup(run, *, backend):
+            return []
+
+        async def synthesize(run, *, backend):
+            return "Finished the requested work."
+
+        orch._maybe_plan_followup = no_followup
+        orch._synthesize = synthesize
+        run = WorklistRun(
+            "pause-test",
+            "local",
+            "run two safe steps",
+            steps=[
+                WorklistStep(1, "First", "worker.first"),
+                WorklistStep(2, "Second", "worker.second"),
+            ],
+        )
+        orch._save_run(run)
+        active = asyncio.create_task(orch.resume(run.run_id))
+        await asyncio.wait_for(started.wait(), 3)
+
+        requested = await orch.pause(run.run_id)
+        assert requested.pause_requested is True
+        release.set()
+        paused = await asyncio.wait_for(active, 3)
+
+        assert paused.status == "paused"
+        assert [step.status for step in paused.steps] == ["done", "pending"]
+        assert calls == ["first"]
+
+        completed = await orch.resume(run.run_id)
+        assert completed.status == "completed"
+        assert calls == ["first", "second"]
+
+    asyncio.run(exercise())
+
+
+def test_resume_returns_conflict_for_terminally_cancelled_run(monkeypatch):
+    from fastapi import HTTPException
+
+    from jarvis_one.gateway import routes
+    from jarvis_one.platform.orchestrator import RunNotResumableError
+
+    class _CancelledOrchestrator:
+        async def resume(self, _run_id, *, backend=None):
+            raise RunNotResumableError("run was cancelled")
+
+    monkeypatch.setattr(routes, "get_orchestrator", lambda: _CancelledOrchestrator())
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(routes.agent_resume(routes.AgentResumeRequest(run_id="cancelled")))
+
+    assert exc.value.status_code == 409
