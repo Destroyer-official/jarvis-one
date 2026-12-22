@@ -178,14 +178,19 @@ def load_sentence_transformer(model_path: str | Any, **kwargs: Any):
         if _llama_swap_embedder_ready(base_url):
             return LlamaSwapEmbeddingClient(base_url=base_url)
 
-    from sentence_transformers import SentenceTransformer
-
-    install_transformers_compat()
     resolved = str(model_path)
     try:
         resolved = str(Path(resolved).resolve())
     except OSError:
         pass
+    if os.environ.get("PYTEST_CURRENT_TEST") and not Path(resolved).is_dir():
+        raise FileNotFoundError(
+            f"embedding model directory does not exist during pytest: {resolved}"
+        )
+
+    from sentence_transformers import SentenceTransformer
+
+    install_transformers_compat()
     # Reuse cached embedder when callers only pass standard loading flags
     if set(kwargs.keys()) <= {"trust_remote_code"}:
         with _cache_lock():
