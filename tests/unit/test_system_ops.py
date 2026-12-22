@@ -222,6 +222,17 @@ def test_open_target_windows_drive_letter(tmp_path):
     assert opened == [str(target)]
 
 
+def test_open_target_missing_windows_drive_path_is_not_parsed_as_a_scheme():
+    result = system_ops.open_target(
+        r"Z:\jarvis-test-missing\invoice.py",
+        system_name="Windows",
+        opener=lambda _target: None,
+    )
+    assert result["available"] is False
+    assert "path does not exist" in result["reason"]
+    assert "unsupported scheme" not in result["reason"]
+
+
 def test_open_target_expands_windows_environment_paths(tmp_path, monkeypatch):
     target = tmp_path / "invoice.py"
     target.write_text("print('ok')", encoding="utf-8")

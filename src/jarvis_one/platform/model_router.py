@@ -19,7 +19,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from typing import Any, Mapping, Optional, Sequence
+from urllib.parse import quote, urlsplit, urlunsplit
+
+import httpx
 
 from .chat_backends import ChatBackendError, ChatBackendRegistry
 
@@ -59,6 +63,13 @@ class ModelRouter:
         "summary": ("gguf-local", "gguf-lfm", "gguf-brain", "gguf-fast"),
         "simple": ("gguf-fast", "gguf-local", "gguf-lfm", "gguf-brain"),
     }
+    _THINKING_BACKENDS = frozenset({"gguf-brain", "gguf-thinker"})
+    _HEAVY_BACKENDS = frozenset(
+        {"gguf-brain", "gguf-local", "gguf-coder", "gguf-thinker", "gguf-lfm", "vision_vlm"}
+    )
+    _LIGHTWEIGHT_MODELS = frozenset({"embedder", "reranker"})
+    _MODEL_ALIASES = {"gguf-local": "gguf-brain", "gguf-thinker": "gguf-coder"}
+    _RAM_PRESSURE_PERCENT = 82.0
 
     def __init__(
         self,
@@ -77,9 +88,116 @@ class ModelRouter:
         fallbacks = [str(name) for name in (cfg.get("fallbacks") or []) if name]
         self.preference = _dedupe([self.default, *fallbacks, *self.registry.names])
         self.smart_routing = bool(cfg.get("smart_routing", False))
+        self._pressure_state_lock = threading.Lock()
+        self._pressure_lock = threading.Lock()
+        self._pressure_waiters = 0
+        self._active_heavy_generations = 0
         self._task_router: Any = None
         if self.smart_routing:
             self._init_task_router()
+
+    @staticmethod
+    def _memory_percent() -> float:
+        try:
+            import psutil
+        except ImportError as exc:
+            raise ModelRouterError("RAM pressure protection requires psutil") from exc
+        return float(psutil.virtual_memory().percent)
+
+    async def _unload_idle_models(self, primary: str) -> None:
+        backend = self.registry.get(primary)
+        base_url = getattr(backend, "base_url", None)
+        if not isinstance(base_url, str) or not base_url:
+            raise ModelRouterError(
+                f"cannot unload idle models for {primary!r}: backend has no llama-swap base URL"
+            )
+
+        parsed = urlsplit(base_url.rstrip("/"))
+        path = parsed.path[:-3] if parsed.path.endswith("/v1") else parsed.path
+        api_root = urlunsplit((parsed.scheme, parsed.netloc, path.rstrip("/"), "", ""))
+        headers = backend._headers() if callable(getattr(backend, "_headers", None)) else {}
+        transport = getattr(backend, "_transport", None)
+        async with httpx.AsyncClient(timeout=2.0, headers=headers, transport=transport) as client:
+            running_response = await client.get(f"{api_root}/running")
+            running_response.raise_for_status()
+            payload = running_response.json()
+            running = payload.get("running") if isinstance(payload, dict) else None
+            if not isinstance(running, list):
+                raise ModelRouterError("llama-swap /running returned an invalid response")
+
+            primary_id = self._MODEL_ALIASES.get(primary, primary)
+            for item in running:
+                if not isinstance(item, dict):
+                    continue
+                model_id = str(item.get("model") or "").strip()
+                canonical_id = self._MODEL_ALIASES.get(model_id, model_id)
+                if (
+                    not model_id
+                    or item.get("state") != "ready"
+                    or model_id in self._LIGHTWEIGHT_MODELS
+                    or canonical_id == primary_id
+                ):
+                    continue
+                unload_response = await client.post(
+                    f"{api_root}/api/models/unload/{quote(model_id, safe='')}"
+                )
+                unload_response.raise_for_status()
+                logger.info("Unloaded idle llama-swap model %s under RAM pressure", model_id)
+
+    async def _generate_with_pressure_guard(
+        self,
+        name: str,
+        prompt: str,
+        gen_kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
+        if name not in self._HEAVY_BACKENDS:
+            return await self.registry.generate(name, prompt, **gen_kwargs)
+
+        with self._pressure_state_lock:
+            pressure = (
+                self._pressure_lock.locked()
+                or self._pressure_waiters > 0
+                or self._memory_percent() >= self._RAM_PRESSURE_PERCENT
+            )
+            if pressure:
+                self._pressure_waiters += 1
+            else:
+                self._active_heavy_generations += 1
+
+        if pressure:
+            lock_acquired = False
+            waiter_registered = True
+            generation_active = False
+            try:
+                while not self._pressure_lock.acquire(blocking=False):
+                    await asyncio.sleep(0.01)
+                lock_acquired = True
+                while True:
+                    with self._pressure_state_lock:
+                        if self._active_heavy_generations == 0:
+                            self._pressure_waiters -= 1
+                            waiter_registered = False
+                            self._active_heavy_generations += 1
+                            generation_active = True
+                            break
+                    await asyncio.sleep(0.01)
+                if self._memory_percent() >= self._RAM_PRESSURE_PERCENT:
+                    await self._unload_idle_models(name)
+                return await self.registry.generate(name, prompt, **gen_kwargs)
+            finally:
+                with self._pressure_state_lock:
+                    if generation_active:
+                        self._active_heavy_generations -= 1
+                    elif waiter_registered:
+                        self._pressure_waiters -= 1
+                if lock_acquired:
+                    self._pressure_lock.release()
+
+        try:
+            return await self.registry.generate(name, prompt, **gen_kwargs)
+        finally:
+            with self._pressure_state_lock:
+                self._active_heavy_generations -= 1
 
     def _init_task_router(self) -> Any:
         if self._task_router is None:
@@ -180,19 +298,18 @@ class ModelRouter:
         attempts: list[dict[str, str]] = []
         for name in order:
             try:
+                effective_max_tokens = int(max_tokens)
+                if json_schema is None and name in self._THINKING_BACKENDS:
+                    effective_max_tokens = max(effective_max_tokens, 1024)
                 gen_kwargs: dict[str, Any] = {
                     "system": system,
                     "temperature": float(temperature),
-                    "max_tokens": int(max_tokens),
+                    "max_tokens": effective_max_tokens,
                     "json_schema": json_schema,
                 }
                 if messages is not None:
                     gen_kwargs["messages"] = messages
-                result = await self.registry.generate(
-                    name,
-                    prompt,
-                    **gen_kwargs,
-                )
+                result = await self._generate_with_pressure_guard(name, prompt, gen_kwargs)
             except ChatBackendError as exc:
                 attempts.append({"backend": name, "error": str(exc)})
                 logger.debug("Backend %s failed: %s", name, exc)

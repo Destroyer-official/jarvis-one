@@ -68,7 +68,7 @@ class _FakeNamedBackend(ChatBackend):
         return {"name": self.name, "kind": self.kind, "available": self._available, "local": True}
 
     async def generate(self, prompt, *, system=None, temperature=0.7, max_tokens=512, json_schema=None):
-        self.calls.append({"prompt": prompt, "json_schema": json_schema})
+        self.calls.append({"prompt": prompt, "json_schema": json_schema, "max_tokens": max_tokens})
         if self._responder is not None:
             return self._responder(self.name, prompt, json_schema)
         return {"backend": self.name, "kind": self.kind, "model": f"{self.name}-m", "content": f"{self.name}:ok", "local": True}
@@ -100,6 +100,120 @@ def test_smart_routing_selects_specialist_by_category() -> None:
     fast_res = asyncio.run(router.generate("hi"))
     assert fast_res["backend"] == "gguf-fast"
 
+
+def test_thinking_backends_get_token_headroom_but_short_calls_do_not():
+    registry = ChatBackendRegistry()
+    brain = _FakeNamedBackend("gguf-brain")
+    local = _FakeNamedBackend("gguf-local")
+    registry.register(brain)
+    registry.register(local)
+    router = ModelRouter({"model_backends": {"default": "gguf-local"}}, registry=registry)
+
+    asyncio.run(router.generate("reason", backend="gguf-brain", max_tokens=200))
+    asyncio.run(router.generate("short", backend="gguf-local", max_tokens=200))
+    asyncio.run(
+        router.generate(
+            "structured",
+            backend="gguf-brain",
+            max_tokens=200,
+            json_schema={"type": "object"},
+        )
+    )
+
+    assert brain.calls[0]["max_tokens"] == 1024
+    assert local.calls[0]["max_tokens"] == 200
+    assert brain.calls[1]["max_tokens"] == 200
+
+
+def test_ram_pressure_guard_unloads_before_heavy_inference(monkeypatch):
+    registry = ChatBackendRegistry()
+    backend = _FakeNamedBackend("gguf-brain")
+    registry.register(backend)
+    router = ModelRouter({"model_backends": {"default": "gguf-brain"}}, registry=registry)
+    unloaded = []
+
+    monkeypatch.setattr(router, "_memory_percent", lambda: 85.0)
+
+    async def unload(primary):
+        unloaded.append(primary)
+
+    monkeypatch.setattr(router, "_unload_idle_models", unload)
+
+    result = asyncio.run(router.generate("reason", backend="gguf-brain", max_tokens=1024))
+
+    assert result["backend"] == "gguf-brain"
+    assert unloaded == ["gguf-brain"]
+
+
+def test_ram_pressure_unloads_only_ready_non_primary_non_lightweight_models():
+    import httpx
+
+    unload_paths = []
+
+    def handle(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "running": [
+                        {"model": "gguf-brain", "state": "ready"},
+                        {"model": "gguf-fast", "state": "ready"},
+                        {"model": "embedder", "state": "ready"},
+                        {"model": "vision_vlm", "state": "loading"},
+                        {"model": "gguf-coder", "state": "ready"},
+                    ]
+                },
+            )
+        unload_paths.append(request.url.path)
+        return httpx.Response(204)
+
+    backend = _FakeNamedBackend("gguf-local")
+    backend.base_url = "http://127.0.0.1:8080/v1"
+    backend._headers = lambda: {}
+    backend._transport = httpx.MockTransport(handle)
+    registry = ChatBackendRegistry()
+    registry.register(backend)
+    router = ModelRouter({"model_backends": {"default": "gguf-local"}}, registry=registry)
+
+    asyncio.run(router._unload_idle_models("gguf-local"))
+
+    assert unload_paths == [
+        "/api/models/unload/gguf-fast",
+        "/api/models/unload/gguf-coder",
+    ]
+
+
+def test_ram_pressure_guard_serializes_heavy_inference(monkeypatch):
+    registry = ChatBackendRegistry()
+    registry.register(_FakeNamedBackend("gguf-brain"))
+    router = ModelRouter({"model_backends": {"default": "gguf-brain"}}, registry=registry)
+    monkeypatch.setattr(router, "_memory_percent", lambda: 85.0)
+
+    active = 0
+    peak_active = 0
+
+    async def unload(_primary):
+        return None
+
+    async def generate(_name, _prompt, **_kwargs):
+        nonlocal active, peak_active
+        active += 1
+        peak_active = max(peak_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return {"content": "ok"}
+
+    monkeypatch.setattr(router, "_unload_idle_models", unload)
+    monkeypatch.setattr(registry, "generate", generate)
+
+    async def run_two():
+        return await asyncio.gather(
+            router._generate_with_pressure_guard("gguf-brain", "one", {}),
+            router._generate_with_pressure_guard("gguf-brain", "two", {}),
+        )
+
+    assert asyncio.run(run_two()) == [{"content": "ok"}, {"content": "ok"}]
+    assert peak_active == 1
 
 def test_kokoro_resolves_local_voice_assets() -> None:
     plugin = KokoroTTSPlugin()

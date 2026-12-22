@@ -1863,6 +1863,12 @@ def write_text_file(
     if target.exists() and not append and not overwrite:
         return {"available": False, "ok": False, "reason": f"destination exists: {target} (set overwrite=true or append=true)"}
     text = str(content if content is not None else "")
+    if not text:
+        return {
+            "available": False,
+            "ok": False,
+            "reason": "content must not be empty; read the requested inputs and provide the intended output text",
+        }
     max_write = 32 * 1024 * 1024 if full_pc_access else 2_097_152
     if len(text) > max_write:
         return {"available": False, "ok": False, "reason": f"content exceeds {max_write // (1024 * 1024)} MiB text write limit"}

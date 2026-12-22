@@ -321,13 +321,13 @@ class SystemOSPlugin(JarvisPlugin):
             ),
             ToolSpec(
                 "system.file_write",
-                "Write or append UTF-8 text, code, JSON, CSV, or Markdown files anywhere on the PC.",
+                "Write or append non-empty UTF-8 text, code, JSON, CSV, or Markdown files anywhere on the PC. Read explicitly named input files first.",
                 self._tool_file_write,
                 parameters={
                     "type": "object",
                     "properties": {
                         "path": {"type": "string"},
-                        "content": {"type": "string"},
+                        "content": {"type": "string", "minLength": 1},
                         "append": {"type": "boolean"},
                         "overwrite": {"type": "boolean"},
                     },

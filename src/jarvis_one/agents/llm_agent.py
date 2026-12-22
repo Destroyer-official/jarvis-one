@@ -498,6 +498,10 @@ class LLMAgent:
         Returns:
             FunctionCall object if detected, None otherwise
         """
+        xml_call = self._parse_xml_function_call(content, functions)
+        if xml_call is not None:
+            return xml_call
+
         # Look for FUNCTION_CALL: pattern
         if "FUNCTION_CALL:" not in content:
             return None
@@ -526,6 +530,56 @@ class LLMAgent:
         
         return None
 
+    @staticmethod
+    def _parse_xml_function_call(
+        content: str,
+        functions: List[Function],
+    ) -> Optional[FunctionCall]:
+        """Parse one allow-listed `<function name="...">` call from local-model output."""
+        import json
+        import re
+        import xml.etree.ElementTree as ET
+
+        match = re.search(
+            r"<function\b[^>]*>.*?</function\s*>",
+            content,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        if match is None:
+            return None
+        try:
+            element = ET.fromstring(match.group(0))
+        except ET.ParseError:
+            return None
+        name = str(element.attrib.get("name") or "").strip()
+        if not name or name not in {function.name for function in functions}:
+            return None
+
+        arguments: dict[str, Any] = {}
+        body = (element.text or "").strip()
+        if body:
+            try:
+                parsed = json.loads(body)
+            except json.JSONDecodeError:
+                return None
+            if not isinstance(parsed, dict):
+                return None
+            arguments.update(parsed)
+        for child in element:
+            key = str(child.attrib.get("name") or child.tag).strip()
+            value = "".join(child.itertext()).strip()
+            if key.lower() == "arguments":
+                try:
+                    parsed = json.loads(value)
+                except json.JSONDecodeError:
+                    return None
+                if not isinstance(parsed, dict):
+                    return None
+                arguments.update(parsed)
+            elif key:
+                arguments[key] = value
+        return FunctionCall(name=name, arguments=arguments)
+
     def _clean_function_call_from_content(self, content: str) -> str:
         """Removes function call syntax from content.
         
@@ -535,7 +589,15 @@ class LLMAgent:
         Returns:
             Cleaned content
         """
-        lines = content.split("\n")
+        import re
+
+        without_xml = re.sub(
+            r"<function\b[^>]*>.*?</function\s*>",
+            "",
+            content,
+            flags=re.DOTALL | re.IGNORECASE,
+        )
+        lines = without_xml.split("\n")
         cleaned_lines = [line for line in lines if "FUNCTION_CALL:" not in line]
         return "\n".join(cleaned_lines).strip()
 

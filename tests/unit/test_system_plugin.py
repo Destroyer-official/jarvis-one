@@ -395,6 +395,15 @@ def test_file_write_gated_and_confined(tmp_path, monkeypatch):
     assert allowed["ok"] is True
 
 
+def test_file_write_rejects_empty_content_without_creating_file(tmp_path):
+    target = tmp_path / "empty.txt"
+    result = system_ops.write_text_file(str(target), "", home=tmp_path)
+
+    assert result["ok"] is False
+    assert "content must not be empty" in result["reason"]
+    assert not target.exists()
+
+
 def test_require_delete_approval_gates_only_trash_when_require_approval_false(tmp_path, monkeypatch):
     monkeypatch.setattr(plugin_module, "write_text_file", lambda p, c, **kw: {"available": True, "ok": True, "path": p})
     monkeypatch.setattr(plugin_module, "trash_path", lambda p: {"available": True, "ok": True})
