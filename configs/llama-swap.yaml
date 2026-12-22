@@ -9,7 +9,7 @@ macros:
   "vulkan-base": >-
     D:/code/Side_projects/ai/artifacts/tools/llama-swap/llama-server.exe
     --host 127.0.0.1 --port ${PORT}
-    -ngl all -fa on -np 1 --metrics
+    -ngl all -fa on -np 1 -t 3 --metrics
 
 models:
   gguf-fast:
@@ -66,7 +66,7 @@ models:
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf
       --mmproj D:/code/Side_projects/ai/models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf
-      -c 4096 -b 512 -ub 128 -cram 256 --reasoning off
+      -c 4096 -b 512 -ub 128 -cram 256 --no-mmproj-offload --reasoning off
 
   reranker:
     ttl: 180
@@ -107,7 +107,6 @@ matrix:
     c: 5
   sets:
     brain_chat: "e & b & r"
-    fast_chat: "e & f"
     fast_vision: "e & v & r"
     heavy_work: "e & r & (c | b | v | l)"
     rag_rerank: "e & r & (b | c | v | l)"

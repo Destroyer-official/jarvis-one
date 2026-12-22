@@ -387,8 +387,11 @@ class OpenAICompatChatBackend(ChatBackend):
             chat_messages.append({"role": "user", "content": prompt})
 
         effective_max_tokens = int(max_tokens or 512)
-        if json_schema is None and "thinker" in (self.name or "").lower():
-            effective_max_tokens = max(effective_max_tokens, 768)
+        if json_schema is None and (
+            "thinker" in (self.name or "").lower()
+            or (self.name or "").lower() in {"gguf-brain", "gguf_thinker"}
+        ):
+            effective_max_tokens = max(effective_max_tokens, 1024)
         payload: dict[str, Any] = {
             "model": self.model or self.name,
             "messages": chat_messages,
