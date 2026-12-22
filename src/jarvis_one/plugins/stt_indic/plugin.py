@@ -383,12 +383,12 @@ class IndicConformerSTTPlugin(STTProvider):
         info = _detect_model_dir(self.model_dir)
         ort_ver = self._ort_version()
         loaded = self._encoder is not None and self._decoder is not None
-        if ort_ver is None:
-            reason = "onnxruntime is not installed in this interpreter (pip install onnxruntime)"
-        elif not info["exists"]:
+        if not info["exists"]:
             reason = f"model directory not found: {self.model_dir}"
         elif not info["complete"]:
             reason = f"incomplete IndicConformer directory {self.model_dir}; missing: {', '.join(info['missing'])}"
+        elif ort_ver is None:
+            reason = "onnxruntime is not installed in this interpreter (pip install onnxruntime)"
         elif self._load_error:
             reason = self._load_error
         else:

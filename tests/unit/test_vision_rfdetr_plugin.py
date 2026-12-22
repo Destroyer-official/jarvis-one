@@ -14,10 +14,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import importlib.util
 from pathlib import Path
 
 import numpy as np
 import pytest
+
+ORT_AVAILABLE = importlib.util.find_spec("onnxruntime") is not None
 
 from jarvis_one.platform.events import EventBus
 from jarvis_one.platform.plugin import PluginContext
@@ -237,7 +240,11 @@ def test_tool_detect_with_invalid_base64_is_graceful():
 
 # ── real smoke (only when the exported weights are present) ──────────────────
 
-@pytest.mark.skipif(not MODEL_PRESENT, reason="real rf-detr-nano.onnx not exported yet")
+@pytest.mark.skipif(
+    not MODEL_PRESENT
+    or not ORT_AVAILABLE,
+    reason="real rf-detr-nano.onnx or onnxruntime not available",
+)
 @pytest.mark.integration
 @pytest.mark.slow
 def test_real_model_detects_on_generated_scene():

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +30,7 @@ from jarvis_one.plugins.stt_whisper.plugin import WhisperSTTPlugin
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INDIC_DIR = REPO_ROOT / "models" / "audio" / "indic_conformer"
 INDIC_PRESENT = (INDIC_DIR / "encoder.onnx").is_file() and (INDIC_DIR / "ctc_decoder.onnx").is_file()
+ORT_AVAILABLE = importlib.util.find_spec("onnxruntime") is not None
 
 
 def _wav_b64(samples: np.ndarray, sample_rate: int = 16000) -> str:
@@ -144,7 +146,11 @@ def test_whisper_unload_and_external_pool_registration(monkeypatch):
     assert plugin.unload() is False
 
 
-@pytest.mark.skipif(not INDIC_PRESENT, reason="IndicConformer ONNX weights not present")
+@pytest.mark.skipif(
+    not INDIC_PRESENT
+    or not ORT_AVAILABLE,
+    reason="IndicConformer ONNX weights or runtime not present",
+)
 def test_real_indic_conformer_silence_and_unload():
     plugin = IndicConformerSTTPlugin()
     silence_b64 = _wav_b64(np.zeros(16000, dtype=np.float32), 16000)

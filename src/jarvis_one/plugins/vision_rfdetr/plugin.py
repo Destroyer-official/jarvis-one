@@ -399,9 +399,6 @@ class RFDETRVisionPlugin(VisionProvider):
             try:
                 import importlib.util
 
-                if importlib.util.find_spec("onnxruntime") is None:
-                    self.error = "onnxruntime is not installed; it is a core dependency (requirements/core.txt)"
-                    return
                 model_path = self._resolve_model_path()
                 self.model_path = model_path
                 if not Path(model_path).exists():
@@ -409,6 +406,9 @@ class RFDETRVisionPlugin(VisionProvider):
                         f"ONNX weights not found at {model_path}; export rf-detr-nano.onnx "
                         f"there (see src/jarvis_one/plugins/vision_rfdetr/README.md)"
                     )
+                    return
+                if importlib.util.find_spec("onnxruntime") is None:
+                    self.error = "onnxruntime is not installed; it is a core dependency (requirements/core.txt)"
                     return
                 loop = asyncio.get_running_loop()
                 session = await loop.run_in_executor(None, self._load_sync, model_path)

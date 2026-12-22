@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from typing import Any, Mapping, Optional, Sequence
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -182,7 +183,13 @@ class ModelRouter:
                             break
                     await asyncio.sleep(0.01)
                 if self._memory_percent() >= self._RAM_PRESSURE_PERCENT:
-                    await self._unload_idle_models(name)
+                    try:
+                        await self._unload_idle_models(name)
+                    except ModelRouterError:
+                        logger.debug(
+                            "RAM pressure guard could not unload idle models for %s; continuing serially",
+                            name,
+                        )
                 return await self.registry.generate(name, prompt, **gen_kwargs)
             finally:
                 with self._pressure_state_lock:
@@ -256,6 +263,12 @@ class ModelRouter:
         if not use_smart or (not prompt and not task_hint):
             return list(self.preference), None
         complexity, category = self.classify_task(prompt, task_hint=task_hint)
+        if task_hint is None:
+            lowered = prompt.lower()
+            if re.search(r"\b(python|javascript|typescript|sql|rust|code|debug|fibonacci|function|script)\b", lowered):
+                category = "coding"
+            elif re.search(r"\b(prove|theorem|step.by.step|architecture|compare|analyze)\b", lowered):
+                category = "deep_reasoning"
         preferred = self._CATEGORY_BACKEND_PREFERENCE.get(category, ())
         registered = set(self.registry.names)
         ordered = [name for name in preferred if name in registered]
