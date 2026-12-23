@@ -1232,17 +1232,41 @@ class WorklistOrchestrator:
         seen: set[str] = set()
         registered_tools = getattr(self.registry, "tools", None)
         if isinstance(registered_tools, Mapping) and registered_tools:
-            for spec in registered_tools.values():
-                if spec.name in seen:
+            for name, spec in registered_tools.items():
+                tool_name = str(
+                    getattr(spec, "name", name)
+                    if not isinstance(spec, Mapping)
+                    else spec.get("name", name)
+                )
+                if tool_name in seen:
                     continue
-                seen.add(spec.name)
+                seen.add(tool_name)
                 catalog.append(
                     {
-                        "name": spec.name,
-                        "description": spec.description,
-                        "safety": spec.safety,
-                        "category": spec.category,
-                        "parameters": spec.parameters,
+                        "name": tool_name,
+                        "description": str(
+                            getattr(spec, "description", "")
+                            if not isinstance(spec, Mapping)
+                            else spec.get("description", "")
+                        ),
+                        "safety": str(
+                            getattr(spec, "safety", "safe")
+                            if not isinstance(spec, Mapping)
+                            else spec.get("safety", "safe")
+                        ),
+                        "category": str(
+                            getattr(spec, "category", "system")
+                            if not isinstance(spec, Mapping)
+                            else spec.get("category", "system")
+                        ),
+                        "parameters": dict(
+                            (
+                                getattr(spec, "parameters", {})
+                                if not isinstance(spec, Mapping)
+                                else spec.get("parameters", {})
+                            )
+                            or {}
+                        ),
                         "source": "plugin",
                     }
                 )
