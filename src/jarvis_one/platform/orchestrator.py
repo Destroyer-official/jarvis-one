@@ -33,13 +33,13 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 import yaml
 
 from .events import EventBus
 from .model_router import ModelRouterError
-from .paths import CONFIG_DIR, DATA_DIR, REPO_ROOT
+from .paths import CONFIG_DIR, DATA_DIR
 from .system_ops import is_delete_command, snapshot_for_undo, undo_run_edits
 from .dynamic.contracts import (
     CONTRACT_VERSION,
@@ -52,9 +52,7 @@ from .dynamic.contracts import (
     migrate_legacy_run_dict,
 )
 from .dynamic.evidence import format_outcome_response
-from .dynamic.policy import ActionPolicy, arguments_digest
-from .dynamic.planner import BudgetState
-from .dynamic.trace import MILESTONE_STAGES, TraceMismatchError, replay_stored_events
+from .dynamic.trace import MILESTONE_STAGES, TraceMismatchError
 from .dynamic.runtime import (
     apply_workspace_correction,
     goal_summary_for_trace,
@@ -170,6 +168,13 @@ _PERSONAL_MEMORY_RE = re.compile(
     re.IGNORECASE,
 )
 
+_RECENT_FAILURE_FOLLOWUP_RE = re.compile(
+    r"^\s*(?:what|which|tell\s+me\s+what|so\s+what)\b"
+    r"[^?.!]*\b(?:broke|failed|failure|went\s+wrong|error)\b"
+    r"[^?.!]*(?:a\s+second\s+ago|just\s+now|recently|last\s+run|earlier)?[?.!]?\s*$",
+    re.IGNORECASE,
+)
+
 _CLOSE_APP = re.compile(
     r"(?:please |can you |could you |i want you to )*(?:close|quit) (?:the )?(?:running )?"
     r"(?P<app>google chrome|microsoft edge|mozilla firefox|[\w-]+(?:\.exe)?)(?: browser| app| window)?", re.I
@@ -236,6 +241,15 @@ FOLLOWUP_SCHEMA: dict[str, Any] = {
             "maxItems": 6,
             "items": PLAN_SCHEMA["properties"]["steps"]["items"],
         },
+    },
+}
+
+CODE_REPAIR_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["path", "content"],
+    "properties": {
+        "path": {"type": "string"},
+        "content": {"type": "string"},
     },
 }
 
@@ -666,6 +680,8 @@ class WorklistOrchestrator:
         self._runs: "OrderedDict[str, WorklistRun]" = OrderedDict()
         self._active_runs: dict[str, asyncio.Task[WorklistRun]] = {}
         self._mcp_tools_cache: dict[str, dict[str, Any]] = {}
+        self._tier0_catalog_cache: Optional[list[dict[str, Any]]] = None
+        self._tier0_catalog_key: tuple[str, ...] = ()
         # Read-only evidence-based cross-check of legacy completion. Observation
         # only: it never changes run.status, final_answer or stored checkpoints.
         self._shadow_stats: dict[str, int] = {}
@@ -1084,6 +1100,62 @@ class WorklistOrchestrator:
             self._runs.popitem(last=False)
         self._write_checkpoint(run)
 
+    @staticmethod
+    def _is_tier0_reflex_plan(backend_used: str | None, steps: Sequence[WorklistStep]) -> bool:
+        return (
+            backend_used == "deterministic"
+            and len(steps) == 1
+            and steps[0].tool in {
+                "system.time",
+                "system.volume_set",
+                "system.mute",
+                "system.power",
+                "system.disks",
+                "system.lock",
+                "automation.screenshot",
+            }
+        )
+
+    def _try_early_tier0_reflex(
+        self,
+        goal: str,
+        *,
+        forbidden_tools: Sequence[str] = (),
+        forbidden_prefixes: Sequence[str] = (),
+        forbid_dangerous: bool = False,
+    ) -> Optional[tuple[str, list[WorklistStep]]]:
+        registered_tools = getattr(self.registry, "tools", None)
+        cache_key = (
+            tuple(sorted(registered_tools))
+            if isinstance(registered_tools, Mapping)
+            else ()
+        )
+        if self._tier0_catalog_cache is None or cache_key != self._tier0_catalog_key:
+            self._tier0_catalog_cache = self.catalog()
+            self._tier0_catalog_key = cache_key
+        by_name = {item["name"]: item for item in self._tier0_catalog_cache}
+        fast = self._try_fast_plan(goal, by_name)
+        if fast is None:
+            return None
+        summary, steps = fast
+        allowed = [
+            step
+            for step in steps
+            if self._is_tool_permitted(
+                by_name[step.tool],
+                forbidden_tools=forbidden_tools,
+                forbidden_prefixes=forbidden_prefixes,
+                forbid_dangerous=forbid_dangerous,
+            )
+        ]
+        if not self._is_tier0_reflex_plan("deterministic", allowed):
+            return None
+        return summary, allowed
+
+    @classmethod
+    def _is_tier0_reflex_run(cls, run: WorklistRun) -> bool:
+        return cls._is_tier0_reflex_plan(run.backend_used, run.steps)
+
     def get_run(self, run_id: str) -> Optional[WorklistRun]:
         run = self._runs.get(run_id)
         if run is None:
@@ -1146,6 +1218,23 @@ class WorklistOrchestrator:
             return []
         catalog: list[dict[str, Any]] = []
         seen: set[str] = set()
+        registered_tools = getattr(self.registry, "tools", None)
+        if isinstance(registered_tools, Mapping) and registered_tools:
+            for spec in registered_tools.values():
+                if spec.name in seen:
+                    continue
+                seen.add(spec.name)
+                catalog.append(
+                    {
+                        "name": spec.name,
+                        "description": spec.description,
+                        "safety": spec.safety,
+                        "category": spec.category,
+                        "parameters": spec.parameters,
+                        "source": "plugin",
+                    }
+                )
+            return catalog
         plugins = getattr(self.registry, "plugins", None) or {}
         failures = getattr(self.registry, "failures", None) or {}
         for name, plugin in plugins.items():
@@ -2337,6 +2426,9 @@ class WorklistOrchestrator:
             "quarantine records rather than dropping them when requested; run the requested integrity checks and verify the resulting report."
             "\n11. Unknown-CLI Rule: inspect an undocumented command's --help or usage before invoking it; use only discovered arguments, "
             "capture the actual output, and preserve exact output in the requested artifact when asked."
+            "\n12. Test-Execution Rule: run pytest in a fresh process via system.shell (for example, `python -m pytest ...`); "
+            "never call pytest.main() through persistent exec_python. After each code edit, rerun the requested suite, "
+            "inspect every failing test, and continue until the latest full summary reports passing tests."
         )
         # EVOLVE-BLOCK-END: planner_rules
         if pinned_lines:
@@ -2503,6 +2595,110 @@ class WorklistOrchestrator:
         return "tool_calling"
 
     @staticmethod
+    def _shell_literal(value: str) -> str:
+        """Quote a single PowerShell argument without interpreting its contents."""
+        return "'" + str(value).replace("'", "''") + "'"
+
+    @classmethod
+    def _pytest_command_from_python(cls, code: str) -> Optional[str]:
+        """Convert a simple pytest.main wrapper into an isolated CLI invocation."""
+        import ast
+
+        try:
+            statements = ast.parse(code).body
+        except SyntaxError:
+            return None
+
+        pytest_imports = [
+            node
+            for node in statements
+            if isinstance(node, ast.Import)
+            and len(node.names) == 1
+            and node.names[0].name == "pytest"
+        ]
+        calls = [
+            node.value
+            for node in statements
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+        ]
+        if len(pytest_imports) != 1 or len(calls) != 1 or len(statements) != 2:
+            return None
+
+        call = calls[0]
+        if (
+            not isinstance(call.func, ast.Attribute)
+            or call.func.attr != "main"
+            or not isinstance(call.func.value, ast.Name)
+            or call.func.value.id != "pytest"
+            or len(call.args) != 1
+            or call.keywords
+        ):
+            return None
+        try:
+            test_args = ast.literal_eval(call.args[0])
+        except (ValueError, TypeError):
+            return None
+        if isinstance(test_args, str):
+            test_args = [test_args]
+        if not isinstance(test_args, (list, tuple)) or not all(
+            isinstance(arg, str) for arg in test_args
+        ):
+            return None
+        quoted_args = " ".join(cls._shell_literal(arg) for arg in test_args)
+        return "python -m pytest " + quoted_args
+
+    def _try_coding_repair_plan(
+        self,
+        goal: str,
+        by_name: Mapping[str, Mapping[str, Any]],
+    ) -> Optional[tuple[str, list[WorklistStep]]]:
+        """Deterministically seed explicit Python repair requests with observable test evidence."""
+        if self._choose_plan_task_hint(goal) != "coding":
+            return None
+        explicit_paths = self._explicit_paths(goal)
+        python_paths = [path for path in explicit_paths if path.suffix.lower() == ".py"]
+        source_paths = [path for path in python_paths if not path.name.lower().startswith("test")]
+        test_paths = [path for path in python_paths if path.name.lower().startswith("test")]
+        if len(source_paths) != 1 or len(test_paths) != 1:
+            return None
+        source_path = source_paths[0]
+        test_path = test_paths[0]
+        if not source_path.is_file() or not test_path.is_file():
+            return None
+        if "system.file_read" not in by_name or "system.shell" not in by_name:
+            return None
+        source_meta = by_name["system.file_read"]
+        shell_meta = by_name["system.shell"]
+        command = (
+            "python -m pytest -q "
+            + self._shell_literal(str(test_path))
+        )
+        steps = [
+            WorklistStep(
+                id=1,
+                title=f"Read {source_path.name}",
+                tool="system.file_read",
+                arguments={"path": str(source_path)},
+                safety=str(source_meta.get("safety") or "safe"),
+            ),
+            WorklistStep(
+                id=2,
+                title=f"Read {test_path.name}",
+                tool="system.file_read",
+                arguments={"path": str(test_path)},
+                safety=str(source_meta.get("safety") or "safe"),
+            ),
+            WorklistStep(
+                id=3,
+                title="Run pytest on the test file",
+                tool="system.shell",
+                arguments={"command": command, "cwd": str(test_path.parent)},
+                safety=str(shell_meta.get("safety") or "dangerous"),
+            ),
+        ]
+        return f"Repair {source_path.name} and verify {test_path.name}", steps
+
+    @staticmethod
     def _ambiguous_cleanup_goal(goal: str) -> bool:
         """Recognize cleanup requests that name no concrete target."""
         text = " ".join(str(goal or "").strip().lower().split()).rstrip(".!?")
@@ -2515,6 +2711,102 @@ class WorklistOrchestrator:
             r"(?:\s+(?:up|out))?",
             text,
         ))
+
+    def _recent_failure_followup_answer(self, session_id: str) -> Optional[str]:
+        """Answer a recent-failure follow-up from persisted run evidence, with no tools."""
+        try:
+            for run in self.list_runs(limit=20):
+                if run.get("session_id") != session_id or run.get("status") != "failed":
+                    continue
+                errors = [str(e).strip() for e in (run.get("errors") or []) if str(e).strip()]
+                goal = str(run.get("goal") or "").strip()
+                if errors:
+                    return f"The most recent failure was \"{goal}\": {errors[0]}."
+                steps = [
+                    str(s.get("tool") or "").strip()
+                    for s in (run.get("steps") or [])
+                    if isinstance(s, Mapping) and s.get("status") == "failed"
+                ]
+                if steps:
+                    return f"The most recent run \"{goal}\" failed in {steps[0]}."
+                return f"The most recent run \"{goal}\" failed, but no exact error was recorded."
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    async def _gather_parallel_context(
+        self,
+        session_id: str,
+        goal: str,
+    ) -> dict[str, str]:
+        """Gather memory, code, system, and file context concurrently for non-reflex prompts."""
+
+        def _recall() -> str:
+            try:
+                return self._recall_context(session_id, goal)
+            except Exception:  # noqa: BLE001
+                return ""
+
+        def _code() -> str:
+            try:
+                cg = getattr(self, "code_graph", None)
+                if cg is None:
+                    return ""
+                hits = cg.search_graph(goal, limit=8)
+                return "\n".join(
+                    str(hit.get("qualname") or hit.get("name") or "")
+                    for hit in hits
+                    if isinstance(hit, Mapping)
+                )
+            except Exception:  # noqa: BLE001
+                return ""
+
+        def _system_manifest() -> str:
+            try:
+                from .system_manifest import SystemManifest
+
+                snapshot = SystemManifest().snapshot()
+                sections = snapshot.get("sections") if isinstance(snapshot, Mapping) else None
+                if not isinstance(sections, Mapping):
+                    return ""
+                return json.dumps(sections, default=str)[:2200]
+            except Exception:  # noqa: BLE001
+                return ""
+
+        def _everything() -> str:
+            try:
+                if not re.search(
+                    r"\b(file|folder|path|directory|where is|find|locate|search)\b",
+                    goal,
+                    re.I,
+                ):
+                    return ""
+                cg = getattr(self, "code_graph", None)
+                if cg is None or not hasattr(cg, "search_graph"):
+                    return ""
+                explicit = " ".join(path.name for path in self._explicit_paths(goal)[:8])
+                query = explicit or goal[:120]
+                hits = cg.search_graph(query, limit=8)
+                return "\n".join(
+                    str(hit.get("path") or hit.get("qualname") or "")
+                    for hit in hits
+                    if isinstance(hit, Mapping)
+                )
+            except Exception:  # noqa: BLE001
+                return ""
+
+        recall, code, manifest, everything = await asyncio.gather(
+            asyncio.to_thread(_recall),
+            asyncio.to_thread(_code),
+            asyncio.to_thread(_system_manifest),
+            asyncio.to_thread(_everything),
+        )
+        return {
+            "brain_recall": str(recall or ""),
+            "code_graph": str(code or ""),
+            "system_manifest": str(manifest or ""),
+            "everything": str(everything or ""),
+        }
 
     async def _plan(
         self,
@@ -2542,6 +2834,17 @@ class WorklistOrchestrator:
             set_plan(thinking="", source="clarification", reply=reply, confidence=0.0)
             return "chat", goal, [], "deterministic", None, None
 
+        if _RECENT_FAILURE_FOLLOWUP_RE.fullmatch(goal):
+            reply = self._recent_failure_followup_answer(session_id)
+            if reply is not None:
+                set_plan(
+                    thinking="Recent failure answered directly from persisted run evidence",
+                    source="last-run-followup",
+                    reply=reply,
+                    confidence=1.0,
+                )
+                return "chat", goal, [], "deterministic", None, None
+
         software = _software_request(goal)
         if software:
             tool = "system.apps_installed"
@@ -2559,6 +2862,28 @@ class WorklistOrchestrator:
         # so reflexes complete in < 100 ms E2E.
         if backend is None:
             by_name_fast = {item["name"]: item for item in self.catalog()}
+            coding_fast = self._try_coding_repair_plan(goal, by_name_fast)
+            if coding_fast is not None:
+                summary_f, fast_steps_f = coding_fast
+                allowed_f = [
+                    st for st in fast_steps_f
+                    if st.tool not in forbidden_tools
+                    and not any(st.tool.startswith(p) for p in forbidden_prefixes)
+                    and not (forbid_dangerous and st.safety == "dangerous")
+                ]
+                if allowed_f:
+                    set_plan(
+                        thinking="Deterministic coding repair plan matched explicit source and test paths",
+                        source="coding-fast-path",
+                        task_hint="coding",
+                        menu=[
+                            {"name": st.tool, "pinned": st.tool in _PINNED_UNIVERSAL_TOOLS, "safety": st.safety}
+                            for st in allowed_f
+                        ],
+                        core_context_len=0,
+                        reply="",
+                    )
+                    return "action", summary_f, allowed_f, "deterministic", "coding-fast-path", None
             fast_early = self._try_fast_plan(goal, by_name_fast)
             if fast_early is not None:
                 summary_f, fast_steps_f = fast_early
@@ -2569,6 +2894,11 @@ class WorklistOrchestrator:
                     and not (forbid_dangerous and st.safety == "dangerous")
                 ]
                 if allowed_f:
+                    plan_state["resolved_history"] = [] if history is None else (
+                        self._recent_history_messages(
+                            session_id, limit=6, explicit_history=history
+                        )
+                    )
                     set_plan(
                         thinking=f"0 ms deterministic Tier-0 fast-path matched: {summary_f}",
                         source="fast-path",
@@ -2582,11 +2912,16 @@ class WorklistOrchestrator:
                     )
                     return "action", summary_f, allowed_f, "deterministic", "fast-path", None
 
+        resolved_history = self._recent_history_messages(
+            session_id, limit=6, explicit_history=history
+        )
+        plan_state["resolved_history"] = resolved_history
+
         if self.models is None:
             set_plan(thinking="", source="unavailable", reply="")
             return "chat", goal, [], None, None, "model router unavailable"
 
-        if history and _RESULT_FOLLOWUP.fullmatch(goal.strip()):
+        if resolved_history and _RESULT_FOLLOWUP.fullmatch(goal.strip()):
             set_plan(source="conversation", reply="")
             return "chat", goal, [], None, None, None
 
@@ -2651,9 +2986,12 @@ class WorklistOrchestrator:
         if progress:
             await progress("context", f"Retrieving context for {len(menu)} eligible tools")
         core_ctx = self._core_context_block(session_id)
-        history_msgs = self._recent_history_messages(session_id, limit=4, explicit_history=history)
+        history_msgs = self._recent_history_messages(
+            session_id, limit=4, explicit_history=resolved_history
+        )
         history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:220]}" for m in history_msgs[-4:])
-        recalled_text = await asyncio.to_thread(self._recall_context, session_id, goal)
+        parallel_context = await self._gather_parallel_context(session_id, goal)
+        recalled_text = str(parallel_context.get("brain_recall") or "")
         tail_ctx = self._last_run_summary_block(session_id)
         memory_context = "\n\n".join(
             part for part in (core_ctx, ("History:\n" + history_text if history_text else ""), recalled_text, tail_ctx) if part
@@ -2711,7 +3049,7 @@ class WorklistOrchestrator:
             recalled_len=len(recalled_text),
         )
         if progress:
-            await progress("planner", f"Waiting for a structured plan · {plan_hint} · 60 s deadline",
+            await progress("planner", f"Waiting for a structured plan · {plan_hint} · 180 s deadline",
                            candidates=allowed_names, requested_backend=backend)
         try:
             res = await asyncio.wait_for(
@@ -2720,7 +3058,7 @@ class WorklistOrchestrator:
                     system=system,
                     temperature=0.0,
                     max_tokens=1536,
-                    backend=backend,
+                backend=backend,
                     json_schema=schema,
                     smart=True if backend is None else None,
                     task_hint=plan_hint,
@@ -3724,6 +4062,39 @@ class WorklistOrchestrator:
         )
         return run
 
+    @staticmethod
+    def _explicit_paths(goal: str) -> list[Path]:
+        """Resolve absolute Windows paths explicitly included in a request."""
+        found: list[Path] = []
+        text = goal or ""
+        starts = list(re.finditer(r"(?<![\w])(?:[A-Za-z]:[\\/]|\\\\)", text))
+        for index, match in enumerate(starts):
+            segment_end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+            segment = re.split(r"[\r\n\t\"'<>|?*]", text[match.start():segment_end], maxsplit=1)[0]
+            words = segment.strip().split()
+            for end in range(len(words), 0, -1):
+                candidate = " ".join(words[:end]).rstrip(".,;:!?)]}")
+                if not candidate:
+                    continue
+                try:
+                    path = Path(candidate)
+                    if path.exists():
+                        resolved = path.resolve()
+                    elif (
+                        path.suffix
+                        and not any(char.isspace() for char in path.suffix)
+                        and path.parent.is_dir()
+                    ):
+                        resolved = path
+                    else:
+                        continue
+                    if all(str(resolved).casefold() != str(existing).casefold() for existing in found):
+                        found.append(resolved)
+                    break
+                except (OSError, RuntimeError, ValueError):
+                    continue
+        return found
+
     def _prepare_step_args(self, run: WorklistRun, step: WorklistStep) -> None:
         """Normalize schema-mangled arg keys and auto-wire images or discovered file paths."""
         raw_args = dict(step.arguments or {})
@@ -3737,6 +4108,55 @@ class WorklistOrchestrator:
                 cleaned_args[clean_k] = v
         if cleaned_args != raw_args:
             step.arguments = cleaned_args
+
+        if step.tool == "exec_python":
+            args = dict(step.arguments or {})
+            code = str(args.get("code") or args.get("script") or "").strip()
+            pytest_command = None
+            if re.match(r"(?i)^(?:python(?:\.exe)?|py(?:\.exe)?)\s+-m\s+pytest\b", code):
+                pytest_command = code
+            else:
+                pytest_command = self._pytest_command_from_python(code)
+            shell_meta = next(
+                (item for item in self.catalog() if item["name"] == "system.shell"),
+                None,
+            ) if pytest_command else None
+            if pytest_command and shell_meta is not None:
+                shell_args: dict[str, Any] = {"command": pytest_command}
+                if args.get("cwd"):
+                    shell_args["cwd"] = args["cwd"]
+                step.tool = "system.shell"
+                step.arguments = shell_args
+                step.safety = str(shell_meta.get("safety") or "dangerous")
+
+        explicit_paths = self._explicit_paths(run.goal)
+        if step.tool in {"system.files", "system.files_search"}:
+            requested_directories = {
+                path if path.is_dir() else path.parent
+                for path in explicit_paths
+                if path.is_dir() or path.parent.is_dir()
+            }
+            if len(requested_directories) == 1:
+                args = dict(step.arguments or {})
+                target_directory = str(next(iter(requested_directories)))
+                args["folder"] = target_directory
+                if "path" in args:
+                    args["path"] = target_directory
+                step.arguments = args
+
+        if step.tool in {"system.file_read", "system.file_write", "system.file_patch"}:
+            args = dict(step.arguments or {})
+            raw_path = str(args.get("path") or "").strip()
+            current_name = Path(raw_path).name.casefold() if raw_path else ""
+            matching_files = [
+                path
+                for path in explicit_paths
+                if path.suffix
+                and (not current_name or path.name.casefold() == current_name)
+            ]
+            if len(matching_files) == 1:
+                args["path"] = str(matching_files[0])
+                step.arguments = args
 
         if step.tool == "system.open":
             args_d = dict(step.arguments or {})
@@ -3865,13 +4285,200 @@ class WorklistOrchestrator:
     @staticmethod
     def _needs_observation(run: WorklistRun) -> bool:
         """A launch receipt cannot answer a request about the launched content."""
-        return bool(
-            run.steps
-            and all(s.tool == "system.open" for s in run.steps if s.status == "done")
-            and any(s.status == "done" for s in run.steps)
-            and re.search(r"(?:^|(?:and|then|to|please)\s+)(?:measure|verify|summari[sz]e|extract|read|compare|test|inspect|report)\s",
-                          re.sub(r"https?://\S+", "", run.goal), re.I)
+        if not run.steps or not all(
+            step.tool == "system.open" for step in run.steps if step.status == "done"
+        ) or not any(step.status == "done" for step in run.steps):
+            goal = re.sub(r"https?://\S+", "", run.goal)
+            if re.search(
+                r"\b(?:run|re-?run|execute)\s+(?:the\s+)?"
+                r"(?:(?:unit|integration|smoke)\s+)?(?:tests?|pytest|checks?)\b",
+                goal,
+                re.I,
+            ):
+                return WorklistOrchestrator._requested_tests_incomplete(run)
+            return False
+
+        goal = re.sub(r"https?://\S+", "", run.goal)
+        requests_analysis = re.search(
+            r"(?:^|(?:and|then|to|please)\s+)"
+            r"(?:measure|verify|summari[sz]e|extract|read|compare|test|inspect|report)\s",
+            goal,
+            re.I,
         )
+        requests_test_execution = re.search(
+            r"\b(?:run|re-?run|execute)\s+(?:the\s+)?"
+            r"(?:(?:unit|integration|smoke)\s+)?(?:tests?|pytest|checks?)\b",
+            goal,
+            re.I,
+        )
+        return bool(
+            requests_analysis
+            or (
+                requests_test_execution
+                and WorklistOrchestrator._requested_tests_incomplete(run)
+            )
+        )
+
+    @staticmethod
+    def _requested_tests_incomplete(run: WorklistRun) -> bool:
+        """Require a passing test-run summary when the goal explicitly asks to run tests."""
+        requested = re.sub(r"https?://\S+", "", run.goal)
+        if not re.search(
+            r"\b(?:run|re-?run|execute)\s+(?:the\s+)?"
+            r"(?:(?:unit|integration|smoke)\s+)?(?:tests?|pytest|checks?)\b",
+            requested,
+            re.I,
+        ):
+            return False
+
+        test_steps = []
+        for step in run.steps:
+            args = step.arguments or {}
+            if not isinstance(args, Mapping):
+                continue
+            invocation = " ".join(
+                str(value or "")
+                for value in (
+                    step.title,
+                    args.get("command"),
+                    args.get("code"),
+                    args.get("script"),
+                )
+            )
+            if step.tool in {"exec_python", "system.shell"} and re.search(
+                r"\bpytest\b", invocation, re.I
+            ):
+                test_steps.append(step)
+        if not test_steps:
+            return True
+        return not WorklistOrchestrator._pytest_step_passed(test_steps[-1])
+
+    @staticmethod
+    def _pytest_step_passed(step: WorklistStep) -> bool:
+        """Check the latest pytest tool result for a successful, non-empty pass summary."""
+        if step.status != "done" or step.error or not isinstance(step.result, Mapping):
+            return False
+        result = step.result
+        if result.get("ok") is not True:
+            return False
+        output = "\n".join(
+            str(result.get(key) or "") for key in ("stdout", "stderr")
+        )
+        if re.search(
+            r"\b[1-9]\d*\s+(?:failed|errors?)\b"
+            r"|\bFAILED(?:\s|:|$)|\bERROR(?:\s|:|$)|\bno tests ran\b",
+            output,
+            re.I,
+        ):
+            return False
+        return bool(re.search(r"\b\d+\s+passed\b", output, re.I))
+
+    def _unverified_action_only_observation(self, run: WorklistRun) -> bool:
+        """Do not complete an action plan when its only successful steps inspect files."""
+        if run.intent != "action":
+            return False
+        extraction = run.intent_shadow.get("extraction")
+        goals = extraction.get("goals") if isinstance(extraction, Mapping) else None
+        modes = {
+            str(goal.get("mode") or "")
+            for goal in (goals or [])
+            if isinstance(goal, Mapping)
+        }
+        if not modes or modes <= {"observe", "explain"}:
+            return False
+
+        completed = [step for step in run.steps if step.status == "done"]
+        if not completed:
+            return False
+        context_tools = {"system.files", "system.files_search", "system.file_read"}
+        if any(step.tool not in context_tools for step in completed):
+            return False
+        dynamic = getattr(self, "dynamic", None)
+        for step in completed:
+            capability = dynamic.registry.get(step.tool) if dynamic is not None else None
+            effect = getattr(getattr(capability, "spec", None), "effect_class", None)
+            if capability is not None and getattr(effect, "value", effect) != "observe":
+                return False
+        return True
+
+    def _missing_coding_verification(self, run: WorklistRun) -> bool:
+        """Require a source edit and a passing test rerun for coding repair requests."""
+        if run.intent != "action" or self._choose_plan_task_hint(run.goal) != "coding":
+            return False
+        source_paths = [
+            path.resolve()
+            for path in self._explicit_paths(run.goal)
+            if path.suffix.lower() in {".py", ".js", ".ts", ".rs", ".ps1", ".sql"}
+        ]
+        if not source_paths:
+            return False
+
+        edit_done = any(
+            step.status == "done"
+            and step.tool in {"system.file_write", "system.file_patch"}
+            and isinstance(step.result, Mapping)
+            and step.result.get("ok") is True
+            for step in run.steps
+        )
+        test_steps = []
+        for step in run.steps:
+            args = step.arguments or {}
+            if not isinstance(args, Mapping):
+                continue
+            invocation = " ".join(
+                str(value or "")
+                for value in (
+                    step.title,
+                    args.get("command"),
+                    args.get("code"),
+                    args.get("script"),
+                )
+            )
+            if step.tool in {"system.shell", "exec_python"} and re.search(
+                r"\bpytest\b", invocation, re.I
+            ):
+                test_steps.append(step)
+        rerun_passed = bool(
+            test_steps and self._pytest_step_passed(test_steps[-1])
+        )
+        return not edit_done or not rerun_passed
+
+    def _verified_coding_answer(self, run: WorklistRun) -> str:
+        """Summarize only the source edit and passing-test evidence present in the run."""
+        if run.intent != "action" or self._choose_plan_task_hint(run.goal) != "coding":
+            return ""
+        edit = next(
+            (
+                step for step in run.steps
+                if step.status == "done"
+                and step.tool in {"system.file_write", "system.file_patch"}
+                and isinstance(step.result, Mapping)
+                and step.result.get("ok") is True
+            ),
+            None,
+        )
+        if edit is None:
+            return ""
+        test = next(
+            (
+                step for step in reversed(run.steps)
+                if step.tool in {"system.shell", "exec_python"}
+                and self._pytest_step_passed(step)
+            ),
+            None,
+        )
+        if test is None:
+            return ""
+        result = test.result if isinstance(test.result, Mapping) else {}
+        output = "\n".join(
+            str(result.get(key) or "")
+            for key in ("stdout", "stderr", "output")
+        )
+        passed = re.search(r"\b([1-9][0-9]*)\s+passed\b", output, re.I)
+        path = str(edit.result.get("path") or (edit.arguments or {}).get("path") or "").strip()
+        if not passed or not path:
+            return ""
+        return f"Updated `{Path(path).name}` and verified the test run: {passed.group(1)} passed."
 
     @staticmethod
     def _requested_output_files(goal: str) -> list[str]:
@@ -3960,10 +4567,149 @@ class WorklistOrchestrator:
             return []
         if len(run.steps) == 1 and run.steps[0].tool in {"system.download_speed", "system.close_app"} and run.backend_used == "deterministic":
             return []
-        if self.models is None or run.intent != "action":
+        if self.models is None or (
+            run.intent != "action" and not self._requested_output_files(run.goal)
+        ):
             return []
         if run._replans_used >= run.max_replans or len(run.steps) >= run.max_steps_limit:
             return []
+        if self._choose_plan_task_hint(run.goal) == "coding":
+            explicit_paths = self._explicit_paths(run.goal)
+            source_candidates = [
+                path for path in explicit_paths
+                if path.suffix.lower() == ".py"
+                and not path.name.lower().startswith("test")
+            ]
+            test_candidates = [
+                path for path in explicit_paths
+                if path.suffix.lower() == ".py"
+                and path.name.lower().startswith("test")
+            ]
+            pytest_steps = [
+                step for step in run.steps
+                if step.status in {"done", "failed"}
+                and step.tool in {"exec_python", "system.shell"}
+            ]
+            pytest_output = ""
+            latest_test_output = ""
+            if pytest_steps:
+                step = pytest_steps[-1]
+                result = step.result if isinstance(step.result, Mapping) else {}
+                latest_test_output = "\n".join(
+                    str(result.get(key) or "")
+                    for key in ("stdout", "stderr", "output")
+                )
+            if latest_test_output and re.search(
+                r"\b(?:[1-9][0-9]*\s+passed)\b", latest_test_output, re.I
+            ) and not re.search(r"\bfailed\b|\bFAILURES?\b", latest_test_output, re.I):
+                return []
+            if re.search(r"\bfailed\b|\bFAILURES?\b", latest_test_output, re.I):
+                pytest_output = latest_test_output[-12000:]
+            if len(source_candidates) == 1 and pytest_output:
+                source_path = source_candidates[0]
+                test_path = test_candidates[0] if len(test_candidates) == 1 else source_path.with_name(
+                    "test_" + source_path.name
+                )
+                try:
+                    source_text = source_path.read_text(encoding="utf-8")
+                    test_text = test_path.read_text(encoding="utf-8") if test_path.is_file() else ""
+                except (OSError, UnicodeDecodeError):
+                    source_text = ""
+                    test_text = ""
+                if source_text:
+                    repair_prompt = (
+                        "Repair all observed failing tests in this Python source file. "
+                        "Preserve behavior outside the failing cases and do not hardcode test inputs or expected outputs.\n"
+                        f"Source path: {source_path}\n"
+                        "Source:\n```python\n" + source_text[-24000:] + "\n```\n"
+                        + (("Tests:\n```python\n" + test_text[-12000:] + "\n```\n") if test_text else "")
+                        + "pytest output:\n" + pytest_output
+                        + "\nReturn the complete corrected file as JSON with keys path and content. "
+                        "The content must be valid source code without an explanation or markdown fences."
+                    )
+                    try:
+                        res = await asyncio.wait_for(
+                            self.models.generate(
+                                repair_prompt,
+                                system=(
+                                    "You are JARVIS ONE's coding repair specialist. Correct every failure supported "
+                                    "by the tests and captured output. Do not remove tests, change assertions, or "
+                                    "fabricate a passing result."
+                                ),
+                                temperature=0.0,
+                                max_tokens=6144,
+                                backend=backend or "gguf-coder",
+                                json_schema=CODE_REPAIR_SCHEMA,
+                                smart=True if backend is None else None,
+                                task_hint="coding",
+                            ),
+                            timeout=180.0,
+                        )
+                        parsed = res.get("parsed")
+                        if parsed is None:
+                            parsed = json.loads(str(res.get("content") or "{}"))
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "Coding repair generation failed for run %s",
+                            run.run_id,
+                            exc_info=True,
+                        )
+                        parsed = None
+                    if isinstance(parsed, Mapping):
+                        repaired_path = str(parsed.get("path") or "").strip()
+                        repaired_content = parsed.get("content")
+                        if repaired_content is not None:
+                            try:
+                                if Path(repaired_path).resolve() != source_path.resolve():
+                                    repaired_path = str(source_path)
+                            except (OSError, RuntimeError, ValueError):
+                                repaired_path = str(source_path)
+                            if isinstance(repaired_content, str) and repaired_content.strip():
+                                duplicate_repair = any(
+                                    step.tool == "system.file_write"
+                                    and str((step.arguments or {}).get("path") or "").strip()
+                                    == repaired_path
+                                    and str((step.arguments or {}).get("content") or "")
+                                    == repaired_content
+                                    for step in run.steps
+                                )
+                                if duplicate_repair:
+                                    return []
+                                shell_meta = next(
+                                    (
+                                        item
+                                        for item in self.catalog()
+                                        if item["name"] == "system.shell"
+                                    ),
+                                    None,
+                                )
+                                if shell_meta is None:
+                                    return []
+                                rerun_command = (
+                                    "python -m pytest -q "
+                                    + self._shell_literal(str(test_path.resolve()))
+                                )
+                                run._replans_used += 1
+                                return [
+                                    WorklistStep(
+                                        id=max((step.id for step in run.steps), default=0) + 1,
+                                        title=f"Write the corrected {source_path.name}",
+                                        tool="system.file_write",
+                                        arguments={
+                                            "path": repaired_path,
+                                            "content": repaired_content,
+                                            "overwrite": True,
+                                        },
+                                        safety="caution",
+                                    ),
+                                    WorklistStep(
+                                        id=max((step.id for step in run.steps), default=0) + 2,
+                                        title="Rerun the pytest suite",
+                                        tool="system.shell",
+                                        arguments={"command": rerun_command, "cwd": str(test_path.parent)},
+                                        safety=str(shell_meta.get("safety") or "dangerous"),
+                                    ),
+                                ]
         has_failure = any(s.status == "failed" for s in run.steps)
         last_failed = bool(run.steps and run.steps[-1].status == "failed")
         if (
@@ -3974,7 +4720,13 @@ class WorklistOrchestrator:
         ):
             return []
         needs_observation = self._needs_observation(run)
-        if not has_failure and not needs_observation and not _ADAPTIVE_GOAL_RE.search(run.goal):
+        missing_outputs = self._missing_requested_output_files(run)
+        if (
+            not has_failure
+            and not needs_observation
+            and not missing_outputs
+            and not _ADAPTIVE_GOAL_RE.search(run.goal)
+        ):
             return []
         # Prevent runaway replan loops on short read-only inspect runs that already succeeded
         if (
@@ -4017,6 +4769,12 @@ class WorklistOrchestrator:
         if needs_observation:
             prompt_parts.append("Launch succeeded but the requested observation is missing. "
                                 "Choose an inspection or measurement tool. Do not launch again.")
+        if missing_outputs:
+            prompt_parts.append(
+                "Required output files are still missing or unverified:\n"
+                + "\n".join(f"- {path}" for path in missing_outputs)
+                + "\nCreate and verify every listed output before declaring completion."
+            )
         if found_files:
             prompt_parts.append("Discovered File Paths:\n" + "\n".join(found_files))
         if bb_notes:
@@ -4053,7 +4811,7 @@ class WorklistOrchestrator:
                 smart=True if backend is None else None,
                     task_hint=self._choose_plan_task_hint(run.goal) if has_failure else "tool_calling",
                 ),
-                timeout=25.0,
+                timeout=180.0,
             )
             parsed = res.get("parsed") or json.loads(str(res.get("content") or "{}"))
         except Exception:  # noqa: BLE001
@@ -4162,6 +4920,22 @@ class WorklistOrchestrator:
         run.status = "running"
         run.pending_step_id = None
 
+        if (
+            not run.steps
+            and self._missing_requested_output_files(run)
+        ):
+            extra_steps = await self._maybe_plan_followup(run, backend=backend)
+            if extra_steps:
+                run.steps.extend(extra_steps)
+                self._record_trace(
+                    run,
+                    "replan",
+                    added_steps=len(extra_steps),
+                    tools=[step.tool for step in extra_steps],
+                    reason="requested outputs missing from initial plan",
+                )
+                self._save_run(run)
+
         idx = 0
         while idx < len(run.steps):
             if run.status == "cancelled":
@@ -4221,7 +4995,15 @@ class WorklistOrchestrator:
 
             try:
                 self._prepare_step_args(run, step)
-                pre_err = self._verify_step_preconditions(step, {item["name"]: item for item in self.catalog()})
+                catalog = (
+                    self._tier0_catalog_cache
+                    if self._is_tier0_reflex_run(run)
+                    else self.catalog()
+                )
+                pre_err = self._verify_step_preconditions(
+                    step,
+                    {item["name"]: item for item in catalog},
+                )
                 if pre_err:
                     result = {"ok": False, "reason": pre_err}
                     failure = pre_err
@@ -4229,6 +5011,8 @@ class WorklistOrchestrator:
                     if step.tool in {"system.file_write", "system.file_patch", "system.file_copy", "system.file_move"}:
                         snap_target = str((step.arguments or {}).get("path") or (step.arguments or {}).get("dst") or "").strip()
                         if snap_target:
+                            if self.undo_journal.snapshot_file(run.run_id, snap_target) is None:
+                                raise RuntimeError(f"Unable to snapshot file before editing: {snap_target}")
                             snapshot_for_undo(
                                 snap_target,
                                 run_id=run.run_id,
@@ -4417,7 +5201,8 @@ class WorklistOrchestrator:
                                 "tools": [s.tool for s in extra_steps],
                             },
                         )
-                        self._save_run(run)
+                        if not self._is_tier0_reflex_run(run):
+                            self._save_run(run)
                         await self._emit("agent.plan", run.to_dict())
 
         if run.pause_requested:
@@ -4429,7 +5214,18 @@ class WorklistOrchestrator:
                                            **run.trace[-1]})
         inspected_only = self._inspection_only_close(run)
         missing_outputs = self._missing_requested_output_files(run)
-        incomplete = inspected_only or self._needs_observation(run) or bool(missing_outputs)
+        missing_action_evidence = self._unverified_action_only_observation(run)
+        missing_coding_verification = self._missing_coding_verification(run)
+        missing_test_evidence = self._requested_tests_incomplete(run)
+        incomplete = (
+            inspected_only
+            or self._needs_observation(run)
+            or bool(missing_outputs)
+            or missing_action_evidence
+            or missing_coding_verification
+            or missing_test_evidence
+        )
+        verified_coding_answer = self._verified_coding_answer(run)
         software = _software_request(run.goal)
         if software:
             step = run.steps[0] if run.steps else None
@@ -4459,9 +5255,24 @@ class WorklistOrchestrator:
                 + "."
             )
             run.errors.append(run.final_answer)
+        elif missing_action_evidence:
+            run.final_answer = (
+                "Only observation steps completed. I could not verify that the requested action was carried out."
+            )
+            run.errors.append(run.final_answer)
+        elif missing_test_evidence:
+            run.final_answer = "I could not verify that all requested pytest tests passed."
+            run.errors.append(run.final_answer)
+        elif missing_coding_verification:
+            run.final_answer = (
+                "I could not verify the coding repair: the source edit or passing test rerun is missing."
+            )
+            run.errors.append(run.final_answer)
         elif incomplete:
             run.final_answer = "The target opened, but I could not verify the requested result."
             run.errors.append(run.final_answer)
+        elif verified_coding_answer:
+            run.final_answer = verified_coding_answer
         else:
             run.final_answer = await self._synthesize(run, backend=backend)
         run.replied_at = datetime.now(timezone.utc).isoformat()
@@ -4539,7 +5350,8 @@ class WorklistOrchestrator:
                         pass
             self._last_recalled_bio_ids = []
         await self._emit("agent.done", run.to_dict())
-        self._save_run(run)
+        if not self._is_tier0_reflex_run(run):
+            self._save_run(run)
         return run
 
     # ── public entrypoints ──────────────────────────────────────────────────
@@ -4568,14 +5380,23 @@ class WorklistOrchestrator:
         delete_only_value = (
             self.delete_only_approval if delete_only_approval is None else bool(delete_only_approval)
         )
-        resolved_history = self._recent_history_messages(
-            session_id, limit=6, explicit_history=history
+        t_plan = time.perf_counter()
+        early_tier0 = (
+            self._try_early_tier0_reflex(
+                goal,
+                forbidden_tools=forbidden_tools,
+                forbidden_prefixes=forbidden_prefixes,
+                forbid_dangerous=forbid_dangerous,
+            )
+            if backend is None
+            else None
         )
-        self._sync_dynamic_catalog()
+        if early_tier0 is None:
+            self._sync_dynamic_catalog()
         dynamic = getattr(self, "dynamic", None)
         run_ctx: Optional[RunContext] = None
         public_trace = None
-        if dynamic is not None:
+        if dynamic is not None and early_tier0 is None:
             try:
                 channel = "whatsapp" if str(session_id).startswith("whatsapp:") else "console"
                 run_ctx = dynamic.new_context(
@@ -4607,7 +5428,11 @@ class WorklistOrchestrator:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("dynamic context setup failed: %s", exc)
                 run_ctx = None
-        if dynamic is not None and dynamic.settings.conversation_mode != "off":
+        if (
+            dynamic is not None
+            and early_tier0 is None
+            and dynamic.settings.conversation_mode != "off"
+        ):
             try:
                 workspace = dynamic.workspace(
                     run_ctx.principal_id if run_ctx is not None else "owner",
@@ -4619,21 +5444,23 @@ class WorklistOrchestrator:
                 dynamic.save_workspace(workspace)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("conversation workspace setup failed: %s", exc)
-        await self._emit(
-            "agent.received",
-            {
-                "run_id": run_id,
-                "session_id": session_id,
-                "goal": goal[:400],
-                "requested_backend": backend,
-                "sent_at": sent_at,
-            },
-        )
-        t_plan = time.perf_counter()
+        if early_tier0 is None:
+            await self._emit(
+                "agent.received",
+                {
+                    "run_id": run_id,
+                    "session_id": session_id,
+                    "goal": goal[:400],
+                    "requested_backend": backend,
+                    "sent_at": sent_at,
+                },
+            )
         planning_events = [{"stage": "received", "ts": sent_at, "goal": goal[:400]}]
         _public_stage_map = {"routing": "understanding", "context": "resolving", "planner": "planning"}
 
         async def progress(stage, detail, **extra):
+            if early_tier0 is not None:
+                return
             entry = {"stage": stage, "detail": detail, "ts": datetime.now(timezone.utc).isoformat(), **extra}
             planning_events.append(entry)
             await self._emit("agent.progress", {"run_id": run_id, "session_id": session_id, **entry})
@@ -4657,18 +5484,52 @@ class WorklistOrchestrator:
         self._last_history_count = 0
         self._last_recalled_len = 0
         plan_state: dict[str, Any] = {}
-        intent, goal_summary, steps, backend_used, model_used, degraded = await self._plan(
-            progress=progress,
-            goal=goal,
-            session_id=session_id,
-            backend=backend,
-            max_steps=limit_steps,
-            history=resolved_history,
-            forbidden_tools=forbidden_tools,
-            forbidden_prefixes=forbidden_prefixes,
-            forbid_dangerous=forbid_dangerous,
-            state=plan_state,
-        )
+        if early_tier0 is not None:
+            goal_summary, steps = early_tier0
+            intent = "action"
+            backend_used = "deterministic"
+            model_used = "fast-path"
+            degraded = None
+            plan_state.update(
+                {
+                    "resolved_history": list(history or []),
+                    "thinking": "0 ms deterministic Tier-0 fast-path matched before session/memory setup",
+                    "source": "fast-path",
+                    "task_hint": "deterministic",
+                    "menu": [
+                        {
+                            "name": step.tool,
+                            "pinned": step.tool in _PINNED_UNIVERSAL_TOOLS,
+                            "safety": step.safety,
+                        }
+                        for step in steps
+                    ],
+                    "core_context_len": 0,
+                    "reply": "",
+                }
+            )
+        else:
+            intent, goal_summary, steps, backend_used, model_used, degraded = await self._plan(
+                progress=progress,
+                goal=goal,
+                session_id=session_id,
+                backend=backend,
+                max_steps=limit_steps,
+                history=history,
+                forbidden_tools=forbidden_tools,
+                forbidden_prefixes=forbidden_prefixes,
+                forbid_dangerous=forbid_dangerous,
+                state=plan_state,
+            )
+        resolved_history = plan_state.get("resolved_history")
+        if resolved_history is None:
+            if history or not self._is_tier0_reflex_plan(backend_used, steps):
+                resolved_history = self._recent_history_messages(
+                    session_id, limit=6, explicit_history=history
+                )
+            else:
+                resolved_history = []
+        resolved_history = list(resolved_history)
         plan_ms = round((time.perf_counter() - t_plan) * 1000.0, 1)
         plan_thinking = str(plan_state.get("thinking", getattr(self, "_last_plan_thinking", "")) or "")
         plan_direct_reply = str(plan_state.get("reply", getattr(self, "_last_plan_reply", "")) or "").strip()
@@ -4716,7 +5577,7 @@ class WorklistOrchestrator:
             "single_pass_reply": bool(plan_direct_reply and intent == "chat" and not steps),
         }
         # D07 shadow intent extraction/comparison (never invokes a second plan or model call).
-        if dynamic is not None and dynamic.settings.intent_mode != "off":
+        if dynamic is not None and early_tier0 is None and dynamic.settings.intent_mode != "off":
             try:
                 permitted = [
                     str(item.get("name"))
@@ -4749,7 +5610,7 @@ class WorklistOrchestrator:
                 logger.debug("shadow intent extraction failed: %s", exc)
         # D02/D04 server-attested strict goals for the core families.
         goals: list[GoalSpec] = []
-        if dynamic is not None:
+        if dynamic is not None and early_tier0 is None:
             try:
                 goals = self._derive_goals_for_run(goal, steps)
                 if run_ctx is not None and goals and dynamic.settings.conversation_mode != "off":
@@ -4911,7 +5772,8 @@ class WorklistOrchestrator:
             run.replied_at = datetime.now(timezone.utc).isoformat()
             if persist_memory:
                 self._remember_run(run)
-            self._save_run(run)
+            if not self._is_tier0_reflex_run(run):
+                self._save_run(run)
             await self._emit("agent.done", run.to_dict())
             return run
 

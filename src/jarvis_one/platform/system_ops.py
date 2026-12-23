@@ -29,7 +29,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from .paths import ARTIFACTS_DIR, DATA_DIR, REPO_ROOT
 
@@ -2432,8 +2432,6 @@ def _parse_powercfg_scheme(text: str) -> Optional[dict[str, str]]:
 
 
 def _parse_pmset_battery(text: str) -> Optional[dict[str, Any]]:
-    import re
-
     percent = _parse_percent(text or "")
     if percent is None:
         return None
@@ -3259,6 +3257,8 @@ def _parse_w32tm(text: str) -> dict[str, Any]:
 def time_info(
     system_name: str | None = None,
     runner: Callable[..., Any] = subprocess.run,
+    *,
+    sync_status: bool = True,
 ) -> dict[str, Any]:
     system_name = system_name or platform.system()
     base: dict[str, Any] = {
@@ -3267,6 +3267,9 @@ def time_info(
         "timezone": str(datetime.now().astimezone().tzinfo),
     }
     try:
+        if not sync_status:
+            base["source"] = "local_clock"
+            return base
         if system_name == "Windows":
             result = runner(["w32tm", "/query", "/status"], capture_output=True, text=True, timeout=20, check=False)
             if result.returncode == 0:

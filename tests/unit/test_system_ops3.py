@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-import pytest
-
 from jarvis_one.platform import system_ops
 
 
@@ -90,6 +88,24 @@ def test_time_info_windows_unavailable_service():
     result = system_ops.time_info(system_name="Windows", runner=fake_runner)
     assert result["available"] is True
     assert "not been started" in result["sync_status"]
+
+
+def test_time_info_fast_local_clock_does_not_run_sync_probe():
+    calls = []
+
+    def fake_runner(*_args, **_kwargs):
+        calls.append(True)
+        raise AssertionError("sync-status probe must not run")
+
+    result = system_ops.time_info(
+        system_name="Windows",
+        runner=fake_runner,
+        sync_status=False,
+    )
+
+    assert result["available"] is True
+    assert result["source"] == "local_clock"
+    assert calls == []
 
 
 def test_default_apps_windows_fake_reader():

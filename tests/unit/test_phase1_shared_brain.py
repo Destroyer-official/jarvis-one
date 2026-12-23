@@ -14,13 +14,11 @@ Covers:
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from starlette.testclient import TestClient
 
 from jarvis_one.platform.biomimetic_memory import (
@@ -354,6 +352,10 @@ def test_tier0_time_fast_path_under_100ms(tmp_path: Path):
         def all_specs(self):
             return [self.spec]
 
+        @property
+        def tools(self):
+            return {"system.time": self.spec}
+
         async def ensure_tool(self, name):
             return self.spec if name == "system.time" else None
 
@@ -363,8 +365,10 @@ def test_tier0_time_fast_path_under_100ms(tmp_path: Path):
     mem = _make_memory(tmp_path)
     recall_calls = 0
     remember_calls = 0
+    recent_turns_calls = 0
     orig_recall = mem.recall
     orig_remember = mem.remember
+    orig_recent_turns = mem.recent_turns
 
     def _spy_recall(*a, **kw):
         nonlocal recall_calls
@@ -376,14 +380,36 @@ def test_tier0_time_fast_path_under_100ms(tmp_path: Path):
         remember_calls += 1
         return orig_remember(*a, **kw)
 
+    def _spy_recent_turns(*a, **kw):
+        nonlocal recent_turns_calls
+        recent_turns_calls += 1
+        return orig_recent_turns(*a, **kw)
+
     mem.recall = _spy_recall
     mem.remember = _spy_remember
+    mem.recent_turns = _spy_recent_turns
+
+    dynamic_context_calls = 0
+
+    class _BlockedDynamic:
+        settings = SimpleNamespace(
+            conversation_mode="on",
+            intent_mode="off",
+            planner_mode="off",
+        )
+
+        def new_context(self, *_args, **_kwargs):
+            nonlocal dynamic_context_calls
+            dynamic_context_calls += 1
+            raise AssertionError("Tier-0 reflex must not initialize dynamic session context")
 
     orch = WorklistOrchestrator(registry=_FastReg(), memory=mem, settings={})
+    orch.dynamic = _BlockedDynamic()
     # Warm-up one call to avoid cold import jitter on loaded CI boxes.
     asyncio.run(orch.run("what time is it right now", session_id="warmup"))
     recall_calls = 0
     remember_calls = 0
+    recent_turns_calls = 0
     t0 = time.perf_counter()
     run = asyncio.run(orch.run("what time is it right now", session_id="bench"))
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -391,4 +417,29 @@ def test_tier0_time_fast_path_under_100ms(tmp_path: Path):
     assert run.backend_used == "deterministic"
     assert recall_calls == 0
     assert remember_calls == 0
+    assert recent_turns_calls == 0
+    assert dynamic_context_calls == 0
     assert elapsed_ms < 100.0, f"Tier-0 took {elapsed_ms:.1f} ms (expected < 100 ms)"
+
+    explicit_history = [{"role": "user", "content": "Keep this context"}]
+    with_history = asyncio.run(
+        orch.run(
+            "what time is it right now",
+            session_id="explicit-history",
+            history=explicit_history,
+        )
+    )
+    assert with_history.history == explicit_history
+    assert recent_turns_calls == 0
+
+    asyncio.run(orch.run("hello", session_id="chat"))
+    assert recent_turns_calls == 1
+
+    blocked = asyncio.run(
+        orch.run(
+            "what time is it right now",
+            session_id="restricted",
+            forbidden_tools=("system.time",),
+        )
+    )
+    assert all(step.tool != "system.time" for step in blocked.steps)

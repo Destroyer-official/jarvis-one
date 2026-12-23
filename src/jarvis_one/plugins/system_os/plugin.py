@@ -1324,7 +1324,7 @@ class SystemOSPlugin(JarvisPlugin):
         return sessions_info()
 
     async def _tool_time(self) -> dict[str, Any]:
-        return time_info()
+        return time_info(sync_status=False)
 
     async def _tool_default_apps(self) -> dict[str, Any]:
         return default_apps_info()
