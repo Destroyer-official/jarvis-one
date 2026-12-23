@@ -1124,28 +1124,12 @@ class WorklistOrchestrator:
         forbidden_prefixes: Sequence[str] = (),
         forbid_dangerous: bool = False,
     ) -> Optional[tuple[str, list[WorklistStep]]]:
-        registered_tools = getattr(self.registry, "tools", None)
-        plugin_tool_names: list[str] = []
-        plugins = getattr(self.registry, "plugins", None) or {}
-        for plugin in plugins.values():
-            try:
-                plugin_tool_names.extend(spec.name for spec in plugin.tools())
-            except Exception:  # noqa: BLE001
-                continue
-        cache_key = tuple(
-            sorted(
-                (
-                    tuple(sorted(registered_tools))
-                    if isinstance(registered_tools, Mapping)
-                    else ()
-                )
-                + tuple(plugin_tool_names)
-            )
-        )
-        if self._tier0_catalog_cache is None or cache_key != self._tier0_catalog_key:
-            self._tier0_catalog_cache = self.catalog()
-            self._tier0_catalog_key = cache_key
-        by_name = {item["name"]: item for item in self._tier0_catalog_cache}
+        # Tier-0 catalog lookup must observe the current instance-level catalog
+        # immediately. Tests and dynamically forged tools can replace/extend
+        # catalog() at runtime; keeping a cross-call cache can hide that update.
+        current_catalog = self.catalog()
+        self._tier0_catalog_cache = current_catalog
+        by_name = {item["name"]: item for item in current_catalog}
         fast = self._try_fast_plan(goal, by_name)
         if fast is None:
             return None
