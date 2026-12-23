@@ -1581,6 +1581,8 @@ def _normalize_path_input(value: str) -> Path:
     raw = str(value or "").strip()
     raw = _PS_ENV_RE.sub(lambda m: os.environ.get(m.group(1), m.group(0)), raw)
     raw = os.path.expandvars(raw)
+    if os.name != "nt" and ("\\" in raw):
+        raw = raw.replace("\\", "/")
     if len(raw) == 2 and raw[0].isalpha() and raw[1] == ":":
         raw += "\\"
     return Path(raw).expanduser()

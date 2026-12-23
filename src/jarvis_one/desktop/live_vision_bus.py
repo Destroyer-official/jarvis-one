@@ -252,11 +252,24 @@ class LiveVisionBus:
         if self._explicit_capture_fn is not None:
             return self._explicit_capture_fn()
         if self._dxcam_cam is not None:
-            frame = self._dxcam_cam.grab()
-            if frame is not None:
-                return frame
+            try:
+                try:
+                    frame = self._dxcam_cam.grab(new_frame_only=False, copy=False)
+                except TypeError:
+                    # Older dxcam versions do not expose the latest-frame options.
+                    frame = self._dxcam_cam.grab()
+                if frame is not None:
+                    return frame
+            except Exception:  # noqa: BLE001
+                try:
+                    self._dxcam_cam.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._dxcam_cam = None
+                self._backend_name = "mss" if self._mss_ctx is not None else "fallback"
         if self._mss_ctx is not None:
-            mon = self._mss_ctx.monitors[0]
+            left, top, width, height = self._bounds
+            mon = {"left": int(left), "top": int(top), "width": int(width), "height": int(height)}
             raw = np.asarray(self._mss_ctx.grab(mon), dtype=np.uint8)
             return raw[:, :, :3].copy()
         if IS_WINDOWS:
@@ -285,7 +298,8 @@ class LiveVisionBus:
             return pkt
 
         try:
-            frame = self._grab_raw()
+            # Backends may recycle their output buffers; the ring owns each snapshot.
+            frame = np.asarray(self._grab_raw()).copy()
         except Exception as exc:  # noqa: BLE001
             placeholder = np.zeros((180, 320, 3), dtype=np.uint8)
             return FramePacket(

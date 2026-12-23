@@ -951,6 +951,13 @@ def test_focus_window_native_allows_foreground_activation(monkeypatch) -> None:
         "win32con",
         SimpleNamespace(SW_RESTORE=9),
     )
+    monkeypatch.setitem(
+        sys.modules,
+        "win32process",
+        SimpleNamespace(
+            GetWindowThreadProcessId=lambda _hwnd: (1, 10),
+        ),
+    )
     monkeypatch.setattr(
         stream_executor_module.ctypes,
         "windll",

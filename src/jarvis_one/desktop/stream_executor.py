@@ -2493,7 +2493,8 @@ class HyperdriveStreamExecutor:
                         )
                         break
                     if (
-                        check_foreground_drift
+                        IS_WINDOWS
+                        and check_foreground_drift
                         and not window_changed_by_us
                         and self.mode != "dry_run"
                         and (turn_start_hwnd or action_target_hwnd)
