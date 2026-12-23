@@ -7,9 +7,11 @@ import os
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
+import jarvis_one.desktop.win32_actuation as actuation_module
 from jarvis_one.desktop.screen_overlay import (
     WS_EX_LAYERED,
     WS_EX_NOACTIVATE,
@@ -36,6 +38,7 @@ from jarvis_one.desktop.win32_actuation import (
     WM_KEYDOWN,
     AbortError,
     HumanInterruptHook,
+    InputDispatchError,
     Win32Actuator,
     ensure_dpi_awareness,
     get_virtual_screen_bounds,
@@ -49,6 +52,112 @@ from jarvis_one.desktop.win32_actuation import (
 def test_input_struct_size_on_x64_windows() -> None:
     if os.name == "nt" and ctypes.sizeof(ctypes.c_void_p) == 8:
         assert ctypes.sizeof(INPUT) == 40
+
+
+def test_partial_unicode_dispatch_fails_and_releases_pressed_unit() -> None:
+    sent_batches = []
+
+    def partial_dispatch(batch):
+        sent_batches.append(list(batch))
+        return len(batch) - 1 if len(batch) > 1 else len(batch)
+
+    actuator = Win32Actuator(send_input_fn=partial_dispatch)
+
+    with pytest.raises(InputDispatchError) as exc_info:
+        actuator.type_text("x")
+
+    assert exc_info.value.requested == 2
+    assert exc_info.value.sent == 1
+    assert len(sent_batches) == 2
+    assert sent_batches[1][0].ki.dwFlags == KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+
+
+def test_calculator_ascii_uses_single_vk_pairs_and_layout_mapping(monkeypatch) -> None:
+    sent_batches = []
+
+    def fake_send(batch):
+        sent_batches.append(list(batch))
+        return len(batch)
+
+    actuator = Win32Actuator(send_input_fn=fake_send)
+    user32 = SimpleNamespace(
+        VkKeyScanW=lambda char: ((1 << 8) | ord("=")) if char == "+" else (
+            ((1 << 8) | ord("8")) if char == "*" else ord(char)
+        ),
+        MapVirtualKeyW=lambda vk, _kind: int(vk) + 0x100,
+    )
+    monkeypatch.setattr(actuation_module, "IS_WINDOWS", True)
+    monkeypatch.setattr(actuation_module.ctypes, "windll", SimpleNamespace(user32=user32), raising=False)
+
+    result = actuator.type_text("42*+")
+
+    assert result["ok"] is True
+    assert len(sent_batches) == 8
+    assert [(event.ki.wVk, event.ki.wScan, event.ki.dwFlags) for event in sent_batches[0]] == [
+        (ord("4"), ord("4") + 0x100, 0),
+        (ord("4"), ord("4") + 0x100, KEYEVENTF_KEYUP),
+    ]
+    assert [(event.ki.wVk, event.ki.wScan, event.ki.dwFlags) for event in sent_batches[2]] == [
+        (0xA0, 0x1A0, 0),
+    ]
+    assert [(event.ki.wVk, event.ki.wScan, event.ki.dwFlags) for event in sent_batches[3]] == [
+        (ord("8"), ord("8") + 0x100, 0),
+        (ord("8"), ord("8") + 0x100, KEYEVENTF_KEYUP),
+    ]
+    assert [(event.ki.wVk, event.ki.dwFlags) for event in sent_batches[4]] == [
+        (0xA0, KEYEVENTF_KEYUP),
+    ]
+    assert [(event.ki.wVk, event.ki.wScan, event.ki.dwFlags) for event in sent_batches[5]] == [
+        (0xA0, 0x1A0, 0),
+    ]
+    assert [(event.ki.wVk, event.ki.wScan, event.ki.dwFlags) for event in sent_batches[6]] == [
+        (ord("="), ord("=") + 0x100, 0),
+        (ord("="), ord("=") + 0x100, KEYEVENTF_KEYUP),
+    ]
+    assert [(event.ki.wVk, event.ki.dwFlags) for event in sent_batches[7]] == [
+        (0xA0, KEYEVENTF_KEYUP),
+    ]
+
+
+def test_partial_calculator_vk_pair_releases_key_and_shift(monkeypatch) -> None:
+    sent_batches = []
+
+    def fake_send(batch):
+        events = list(batch)
+        sent_batches.append(events)
+        if len(events) == 2 and not all(event.ki.dwFlags & KEYEVENTF_KEYUP for event in events):
+            return 1
+        return len(events)
+
+    actuator = Win32Actuator(send_input_fn=fake_send)
+    user32 = SimpleNamespace(
+        VkKeyScanW=lambda _char: (1 << 8) | ord("8"),
+        MapVirtualKeyW=lambda vk, _kind: int(vk) + 0x100,
+    )
+    monkeypatch.setattr(actuation_module, "IS_WINDOWS", True)
+    monkeypatch.setattr(actuation_module.ctypes, "windll", SimpleNamespace(user32=user32), raising=False)
+
+    with pytest.raises(InputDispatchError):
+        actuator.type_text("*")
+
+    assert [(event.ki.wVk, event.ki.dwFlags) for event in sent_batches[-1]] == [
+        (ord("8"), KEYEVENTF_KEYUP),
+        (0xA0, KEYEVENTF_KEYUP),
+    ]
+
+
+def test_press_uses_map_virtual_key_scan_code(monkeypatch) -> None:
+    sent_batches = []
+    actuator = Win32Actuator(send_input_fn=lambda batch: sent_batches.append(list(batch)) or len(batch))
+    user32 = SimpleNamespace(MapVirtualKeyW=lambda vk, _kind: int(vk) + 0x100)
+    monkeypatch.setattr(actuation_module, "IS_WINDOWS", True)
+    monkeypatch.setattr(actuation_module.ctypes, "windll", SimpleNamespace(user32=user32), raising=False)
+
+    result = actuator.press("enter")
+
+    assert result["ok"] is True
+    assert sent_batches[0][0].ki.wScan == 0x10D
+    assert sent_batches[1][0].ki.wScan == 0x10D
 
 
 def test_normalized_coord_mapping() -> None:
@@ -200,7 +309,9 @@ def test_live_win32_dpi_hook_and_overlay() -> None:
         assert (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE) != 0
         ov.set_status("Phase A Test", active=True)
         ov.show_box(0.4, 0.4, 0.1, 0.08, label="Target", arrow_from=(0.25, 0.25), ttl_ms=300)
-        time.sleep(0.08)
+        paint_deadline = time.monotonic() + 1.0
+        while ov.last_draw_ms <= 0.0 and time.monotonic() < paint_deadline:
+            time.sleep(0.01)
         assert ov.last_draw_ms > 0.0
         assert ov.last_draw_ms < 50.0  # First GDI alloc+paint can be ~2-15ms; check steady-state below
         ov.clear()

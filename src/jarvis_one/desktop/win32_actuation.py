@@ -295,6 +295,23 @@ class PausedError(AbortError):
     """Raised when the human yields/pauses execution (resumable, not hard-stopped)."""
 
 
+class InputDispatchError(RuntimeError):
+    """Raised when Windows accepts fewer input events than were requested."""
+
+    def __init__(self, requested: int, sent: int) -> None:
+        super().__init__(f"SendInput accepted {sent} of {requested} requested events")
+        self.requested = requested
+        self.sent = sent
+
+    def to_result(self) -> dict[str, int | str]:
+        return {
+            "error": "input_dispatch_incomplete",
+            "detail": str(self),
+            "requested": self.requested,
+            "sent": self.sent,
+        }
+
+
 _dpi_lock = threading.Lock()
 _dpi_applied = False
 
@@ -420,6 +437,37 @@ def resolve_vk(key: str | int) -> int:
                 return int(vk)
         return ord(raw.upper())
     raise ValueError(f"Unknown key name: {key!r}")
+
+
+_CALCULATOR_ASCII_CHARS = frozenset("0123456789+-*/")
+
+
+def _map_vk_to_scan(vk: int) -> int:
+    if not IS_WINDOWS:
+        return 0
+    mapper = ctypes.windll.user32.MapVirtualKeyW
+    mapper.argtypes = [wintypes.UINT, wintypes.UINT]
+    mapper.restype = wintypes.UINT
+    scan = int(mapper(int(vk), 0))
+    if not scan:
+        raise OSError(f"MapVirtualKeyW returned no scan code for VK 0x{int(vk):02X}")
+    return scan
+
+
+def _calculator_char_key(char: str) -> Optional[tuple[int, int, bool]]:
+    if not IS_WINDOWS or char not in _CALCULATOR_ASCII_CHARS:
+        return None
+    mapper = ctypes.windll.user32.VkKeyScanW
+    mapper.argtypes = [wintypes.WCHAR]
+    mapper.restype = ctypes.c_short
+    packed = int(mapper(char))
+    if packed == -1:
+        raise ValueError(f"No virtual-key mapping for Calculator character {char!r}")
+    vk = packed & 0xFF
+    modifiers = (packed >> 8) & 0xFF
+    if modifiers & ~1:
+        raise ValueError(f"Unsupported keyboard modifiers for Calculator character {char!r}")
+    return vk, _map_vk_to_scan(vk), bool(modifiers & 1)
 
 
 def _make_mouse_input(dx: int = 0, dy: int = 0, mouse_data: int = 0, flags: int = 0) -> INPUT:
@@ -828,7 +876,57 @@ class Win32Actuator:
             raise AbortError(reason=reason, elapsed_ms=elapsed_ms)
 
     def _send(self, inputs: Sequence[INPUT]) -> int:
-        return int(self._send_input(inputs))
+        sent = int(self._send_input(inputs))
+        if sent != len(inputs):
+            raise InputDispatchError(len(inputs), sent)
+        return sent
+
+    def _send_unicode_batch(self, inputs: list[INPUT], units: list[int]) -> None:
+        try:
+            self._send(inputs)
+        except InputDispatchError as exc:
+            if 0 <= exc.sent < len(inputs) and exc.sent % 2:
+                unit = units[exc.sent // 2]
+                self._send(
+                    [
+                        _make_key_input(
+                            vk=0,
+                            scan=unit,
+                            flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        )
+                    ]
+                )
+            raise
+
+    def _send_calculator_character(self, char: str, *, char_delay_ms: float) -> bool:
+        mapping = _calculator_char_key(char)
+        if mapping is None:
+            return False
+        vk, scan, needs_shift = mapping
+        shift_scan = _map_vk_to_scan(VK_LSHIFT) if needs_shift else 0
+        try:
+            with self._lock:
+                if needs_shift:
+                    self._held_modifiers.append(VK_LSHIFT)
+                    self._send([_make_key_input(vk=VK_LSHIFT, scan=shift_scan)])
+                self._held_modifiers.append(vk)
+                self._send(
+                    [
+                        _make_key_input(vk=vk, scan=scan),
+                        _make_key_input(vk=vk, scan=scan, flags=KEYEVENTF_KEYUP),
+                    ]
+                )
+                self._held_modifiers.remove(vk)
+                if needs_shift:
+                    self._send(
+                        [_make_key_input(vk=VK_LSHIFT, scan=shift_scan, flags=KEYEVENTF_KEYUP)]
+                    )
+                    self._held_modifiers.remove(VK_LSHIFT)
+            if char_delay_ms > 0:
+                time.sleep(float(char_delay_ms) / 1000.0)
+            return True
+        finally:
+            self.release_all(force_all_modifiers=False)
 
     def release_all(self, *, force_all_modifiers: bool = True) -> float:
         """Guarantee release of any held mouse buttons and modifier keys. Returns ms elapsed."""
@@ -1002,35 +1100,69 @@ class Win32Actuator:
             self.release_all(force_all_modifiers=False)
 
     def type_text(self, text: str, *, char_delay_ms: float = 0.0) -> dict[str, Any]:
-        """Type arbitrary Unicode text via KEYEVENTF_UNICODE (UTF-16 surrogate aware)."""
+        """Type Calculator ASCII keys with VK/scan-code pairs; use Unicode for other text."""
         t0 = time.perf_counter()
         payload = str(text or "")
         if not payload:
             return {"ok": True, "chars": 0, "latency_ms": 0.0}
         try:
             self._check_abort()
-            raw_u16 = payload.encode("utf-16-le")
-            units = [int.from_bytes(raw_u16[i : i + 2], "little") for i in range(0, len(raw_u16), 2)]
-            if char_delay_ms <= 0:
-                batch: list[INPUT] = []
-                for unit in units:
-                    batch.append(_make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE))
-                    batch.append(_make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-                # Send in bounded chunks so abort checks stay responsive (<10 ms).
-                for idx in range(0, len(batch), 32):
-                    self._check_abort()
-                    self._send(batch[idx : idx + 32])
-            else:
-                delay_s = float(char_delay_ms) / 1000.0
-                for unit in units:
-                    self._check_abort()
-                    self._send(
-                        [
-                            _make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE),
-                            _make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
-                        ]
-                    )
-                    time.sleep(delay_s)
+            unicode_units: list[int] = []
+
+            def flush_unicode() -> None:
+                if not unicode_units:
+                    return
+                if char_delay_ms <= 0:
+                    for idx in range(0, len(unicode_units), 16):
+                        self._check_abort()
+                        chunk_units = unicode_units[idx : idx + 16]
+                        batch: list[INPUT] = []
+                        for unit in chunk_units:
+                            batch.append(_make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE))
+                            batch.append(_make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+                        self._send_unicode_batch(batch, chunk_units)
+                else:
+                    delay_s = float(char_delay_ms) / 1000.0
+                    for unit in unicode_units:
+                        self._check_abort()
+                        self._send_unicode_batch(
+                            [
+                                _make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE),
+                                _make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                            ],
+                            [unit],
+                        )
+                        time.sleep(delay_s)
+                unicode_units.clear()
+
+            for char in payload:
+                self._check_abort()
+                if char in _CALCULATOR_ASCII_CHARS and IS_WINDOWS:
+                    flush_unicode()
+                    self._send_calculator_character(char, char_delay_ms=char_delay_ms)
+                    continue
+                raw_u16 = char.encode("utf-16-le")
+                char_units = [
+                    int.from_bytes(raw_u16[i : i + 2], "little")
+                    for i in range(0, len(raw_u16), 2)
+                ]
+                if char_delay_ms > 0:
+                    flush_unicode()
+                    for unit in char_units:
+                        self._check_abort()
+                        self._send_unicode_batch(
+                            [
+                                _make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE),
+                                _make_key_input(vk=0, scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                            ],
+                            [unit],
+                        )
+                        time.sleep(float(char_delay_ms) / 1000.0)
+                else:
+                    unicode_units.extend(char_units)
+                    if len(unicode_units) >= 16:
+                        flush_unicode()
+            flush_unicode()
             return {"ok": True, "chars": len(payload), "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
         finally:
             self.release_all(force_all_modifiers=False)
@@ -1040,14 +1172,15 @@ class Win32Actuator:
         t0 = time.perf_counter()
         vk = resolve_vk(key)
         ext = KEYEVENTF_EXTENDEDKEY if vk in EXTENDED_VKS else 0
+        scan = _map_vk_to_scan(vk)
         try:
             self._check_abort()
             with self._lock:
                 self._held_modifiers.append(vk)
-                self._send([_make_key_input(vk=vk, flags=ext)])
+                self._send([_make_key_input(vk=vk, scan=scan, flags=ext)])
             time.sleep(0.01)
             with self._lock:
-                self._send([_make_key_input(vk=vk, flags=ext | KEYEVENTF_KEYUP)])
+                self._send([_make_key_input(vk=vk, scan=scan, flags=ext | KEYEVENTF_KEYUP)])
                 if vk in self._held_modifiers:
                     self._held_modifiers.remove(vk)
             return {"ok": True, "key": str(key), "vk": vk, "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
