@@ -13,8 +13,10 @@ automatic fallback to `HyperdriveStreamExecutor` on any predicate mismatch.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,7 +33,11 @@ from jarvis_one.platform.paths import REPO_ROOT
 
 from .live_vision_bus import LiveVisionBus, crop_for_vision
 from .privacy_guard import get_foreground_window_info
-from .stream_executor import HyperdriveStreamExecutor, StreamRunResult
+from .stream_executor import (
+    HyperdriveStreamExecutor,
+    StreamRunResult,
+    _POST_ACTION_OBSERVATION_VERBS,
+)
 from .uia_delta import UIADeltaTracker, UIASnapshot, compute_uia_delta
 
 DEFAULT_FSM_DIR = REPO_ROOT / "skills" / "gui_fsm"
@@ -77,6 +83,37 @@ def _parameterize_slots(obj: Any, concrete_slots: dict[str, str]) -> Any:
     if isinstance(obj, dict):
         return {k: _parameterize_slots(v, concrete_slots) for k, v in obj.items()}
     return obj
+
+
+def _validate_fsm(fsm: PreActFSM) -> None:
+    """Reject malformed state graphs before persistence, loading, or replay."""
+    if not fsm.states:
+        raise ValueError("PreAct FSM must contain at least one state")
+    if not isinstance(fsm.start_state, str) or fsm.start_state not in fsm.states:
+        raise ValueError(f"PreAct FSM start state {fsm.start_state!r} does not exist")
+    for state_id, state in fsm.states.items():
+        if not state_id or state.state_id != state_id:
+            raise ValueError(f"PreAct FSM state key mismatch for {state_id!r}")
+        if not isinstance(state.predicate, dict) or not isinstance(state.branches, list):
+            raise ValueError(f"PreAct FSM state {state_id!r} has malformed predicates or branches")
+        if state.action is not None and not isinstance(state.action, dict):
+            raise ValueError(f"PreAct FSM action for {state_id!r} must be an object")
+        if state.next_state and (
+            not isinstance(state.next_state, str) or state.next_state not in fsm.states
+        ):
+            raise ValueError(f"PreAct FSM next state {state.next_state!r} does not exist")
+        for branch in state.branches:
+            if not isinstance(branch, dict) or not isinstance(branch.get("when") or {}, dict):
+                raise ValueError(f"PreAct FSM branch for {state_id!r} is malformed")
+            target = branch.get("goto")
+            if not isinstance(target, str) or target not in fsm.states:
+                raise ValueError(f"PreAct FSM branch target {target!r} does not exist")
+        if (
+            state.action
+            and state.action.get("op") == "done"
+            and (state.next_state or state.branches)
+        ):
+            raise ValueError(f"PreAct FSM done state {state_id!r} must be terminal")
 
 
 def _to_gray(img: np.ndarray) -> np.ndarray:
@@ -275,19 +312,28 @@ def compile_run_to_fsm(
     fsm_dir: Optional[Path] = None,
     examples: Optional[Sequence[str]] = None,
 ) -> tuple[PreActFSM, Path]:
-    """Compile a verified `StreamRunResult` into `skills/gui_fsm/<slug>.json` + crop PNGs."""
+    """Persist an execution-verified `StreamRunResult` as a PreAct FSM and crop PNGs."""
     if not run_result.ok:
         raise ValueError("Cannot compile an unverified/failed StreamRunResult into a PreAct FSM")
+    if run_result.aborted or run_result.failed_steps:
+        raise ValueError("Cannot compile an aborted or partially failed StreamRunResult")
 
     safe_slug = _slugify(slug)
     root = Path(fsm_dir) if fsm_dir else DEFAULT_FSM_DIR
-    root.mkdir(parents=True, exist_ok=True)
-    crops_dir = root / safe_slug / "crops"
     concrete_slots = dict(slots or {})
     slot_names = list(dict.fromkeys(_SLOT_RE.findall(goal_pattern) + list(concrete_slots.keys())))
 
     states: dict[str, PreActState] = {}
     records = list(run_result.executed)
+    if not records or records[-1].op != "done" or not records[-1].ok:
+        raise ValueError("Cannot compile a run without a successful terminal done action")
+    if not any(rec.ok and rec.op not in ("done", "confirm") for rec in records):
+        raise ValueError("Cannot compile a run without a successful non-confirm action")
+    if any(not rec.ok for rec in records):
+        raise ValueError("Cannot compile a run containing an unsuccessful action")
+
+    root.mkdir(parents=True, exist_ok=True)
+    crops_dir = root / safe_slug / "crops"
     for i, rec in enumerate(records):
         sid = f"s{i}"
         pred: dict[str, Any] = {}
@@ -300,7 +346,13 @@ def compile_run_to_fsm(
             # Save grayscale VisualSkill crop capped at <= 256 px
             crop_img = crop_for_vision(state_crops[i], pred.get("region_norm"), max_size=256, pad_norm=0.0)
             gray_crop = _to_gray(crop_img)
-            _save_gray_png(crop_file, gray_crop)
+            crops_dir.mkdir(parents=True, exist_ok=True)
+            crop_tmp = crop_file.with_name(f".{crop_file.stem}.{uuid.uuid4().hex}.tmp.png")
+            try:
+                _save_gray_png(crop_tmp, gray_crop)
+                os.replace(crop_tmp, crop_file)
+            finally:
+                crop_tmp.unlink(missing_ok=True)
             pred["visual_crop"] = str(crop_file.relative_to(root)).replace("\\", "/")
             pred.setdefault("visual_threshold", 0.80)
 
@@ -315,10 +367,16 @@ def compile_run_to_fsm(
         slot_names=slot_names,
         start_state="s0" if records else "",
         states=states,
-        examples=list(examples or [run_result.goal]),
+        examples=list([run_result.goal] if examples is None else examples),
     )
     out_path = root / f"{safe_slug}.json"
-    out_path.write_text(json.dumps(fsm.to_dict(), indent=2), encoding="utf-8")
+    _validate_fsm(fsm)
+    tmp_path = out_path.with_name(f".{out_path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp_path.write_text(json.dumps(fsm.to_dict(), indent=2), encoding="utf-8")
+        os.replace(tmp_path, out_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
     fsm.source_path = out_path
     return fsm, out_path
 
@@ -343,8 +401,12 @@ def evaluate_predicate(
     want_title = str(predicate.get("window_title_contains") or "").strip().lower()
     want_proc = str(predicate.get("process_name") or "").strip().lower()
     want_ctrl = str(predicate.get("control_name") or "").strip().lower()
+    want_ctrl_id = str(predicate.get("control_automation_id") or "").strip().casefold()
+    want_ctrl_text = str(predicate.get("control_text_contains") or "").strip().casefold()
+    want_ctrl_value = str(predicate.get("control_value_equals") or "").strip()
+    wants_control = bool(want_ctrl or want_ctrl_id or want_ctrl_text or want_ctrl_value)
 
-    if want_title or want_proc or want_ctrl:
+    if want_title or want_proc or wants_control:
         if snapshot is not None:
             fg_title, fg_proc = snapshot.title, snapshot.process_name
             snap = snapshot
@@ -357,12 +419,32 @@ def evaluate_predicate(
             return False, f"window_title_mismatch: expected '{want_title}' in '{fg_title}'", details
         if want_proc and want_proc not in fg_proc.lower():
             return False, f"process_mismatch: expected '{want_proc}' got '{fg_proc}'", details
-        if want_ctrl:
+        if wants_control:
             if snap is None and uia is not None:
                 snap = uia.snapshot_foreground()
-            names = [c.name.lower() for c in (snap.controls if snap else [])]
-            if not any(want_ctrl in n for n in names):
+            if snap is None or snap.blocked or snap.skipped_reason:
+                reason = snap.skipped_reason if snap is not None else "snapshot_unavailable"
+                return False, f"control_snapshot_unavailable:{reason}", details
+            controls = list(snap.controls)
+            if want_ctrl_id:
+                controls = [c for c in controls if c.automation_id.casefold() == want_ctrl_id]
+            if want_ctrl:
+                controls = [c for c in controls if want_ctrl in c.name.casefold()]
+            if not controls:
                 return False, f"control_missing: '{want_ctrl}'", details
+            if want_ctrl_text and not any(
+                want_ctrl_text in f"{control.name} {control.value}".casefold()
+                for control in controls
+            ):
+                return False, f"control_text_mismatch: expected '{want_ctrl_text}'", details
+            if want_ctrl_value and not any(
+                control.value.strip() == want_ctrl_value for control in controls
+            ):
+                return False, f"control_value_mismatch: expected '{want_ctrl_value}'", details
+            details["matched_controls"] = [
+                {"name": control.name, "automation_id": control.automation_id, "value": control.value}
+                for control in controls
+            ]
 
     # 2. Optional VisualSkill reference PNG crop match (<15 ms)
     crop_rel = predicate.get("visual_crop")
@@ -396,7 +478,7 @@ class PreActStore:
 
     def __init__(self, fsm_dir: Optional[Path] = None) -> None:
         self.fsm_dir = Path(fsm_dir) if fsm_dir else DEFAULT_FSM_DIR
-        self._cache: dict[str, tuple[float, PreActFSM]] = {}
+        self._cache: dict[str, tuple[int, int, PreActFSM]] = {}
 
     def list_fsms(self) -> list[PreActFSM]:
         if not self.fsm_dir.is_dir():
@@ -406,16 +488,21 @@ class PreActStore:
         for path in sorted(self.fsm_dir.glob("*.json")):
             seen.add(path.stem)
             try:
-                mtime = path.stat().st_mtime
+                stat = path.stat()
                 cached = self._cache.get(path.stem)
-                if cached and cached[0] == mtime:
-                    found.append(cached[1])
+                if cached and cached[:2] == (stat.st_mtime_ns, stat.st_size):
+                    found.append(cached[2])
                     continue
                 data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or data.get("schema") != "jarvis.preact_fsm.v1":
+                    self._cache.pop(path.stem, None)
+                    continue
                 fsm = PreActFSM.from_dict(data, source_path=path)
-                self._cache[path.stem] = (mtime, fsm)
+                _validate_fsm(fsm)
+                self._cache[path.stem] = (stat.st_mtime_ns, stat.st_size, fsm)
                 found.append(fsm)
             except Exception:  # noqa: BLE001
+                self._cache.pop(path.stem, None)
                 continue
         for stale in list(self._cache.keys()):
             if stale not in seen:
@@ -456,9 +543,13 @@ class PreActReplayer:
         prev_snap: Optional[UIASnapshot],
         curr_snap: Optional[UIASnapshot],
         frame_bgr: Optional[np.ndarray],
-    ) -> None:
-        if self.critic is None or not hasattr(self.critic, "log_gui_failure"):
-            return
+    ) -> dict[str, Any]:
+        if self.critic is None:
+            from jarvis_one.platform.critic_harness import GroundedCritic
+
+            self.critic = GroundedCritic()
+        if not hasattr(self.critic, "log_gui_failure"):
+            return {"ok": False, "error": "critic_missing_log_gui_failure"}
         delta_txt = compute_uia_delta(prev_snap, curr_snap).format_compact(wrap_ring3=False) if curr_snap else ""
         crop_path = ""
         if frame_bgr is not None:
@@ -471,17 +562,16 @@ class PreActReplayer:
                 crop_path = str(out_p)
             except Exception:  # noqa: BLE001
                 crop_path = ""
-        try:
-            self.critic.log_gui_failure(
-                fsm_slug=fsm.slug,
-                state_id=state.state_id,
-                predicate=state.predicate,
-                reason=reason,
-                uia_delta=delta_txt,
-                failure_crop_path=crop_path,
-            )
-        except Exception:  # noqa: BLE001
-            pass
+        event = self.critic.log_gui_failure(
+            fsm_slug=fsm.slug,
+            state_id=state.state_id,
+            predicate=state.predicate,
+            reason=reason,
+            uia_delta=delta_txt,
+            failure_crop_path=crop_path,
+            run_id=str(getattr(self.executor, "active_run_id", "") or ""),
+        )
+        return {"ok": True, "event": event}
 
     def replay(
         self,
@@ -495,11 +585,24 @@ class PreActReplayer:
     ) -> dict[str, Any]:
         """Replay a compiled FSM checking every predicate with 0 LLM calls."""
         t0 = time.monotonic()
+        try:
+            _validate_fsm(fsm)
+        except ValueError as exc:
+            return {
+                "ok": False,
+                "mode": "preact_invalid_fsm",
+                "fsm_slug": fsm.slug,
+                "error": str(exc),
+                "llm_calls": 0,
+                "steps_executed": [],
+                "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+            }
         bind_slots = dict(slots or {})
         state_id = fsm.start_state
         steps_executed: list[dict[str, Any]] = []
         prev_snap: Optional[UIASnapshot] = None
         visited_count = 0
+        completed = False
 
         while state_id and visited_count < self.max_steps:
             state = fsm.states.get(state_id)
@@ -509,16 +612,25 @@ class PreActReplayer:
 
             snap = snapshot_fn() if snapshot_fn is not None else None
             frame = frame_fn() if frame_fn is not None else None
-            ok_pred, pred_err, pred_detail = evaluate_predicate(
-                state.predicate,
-                uia=self.executor.uia,
-                vision_bus=self.executor.vision_bus,
-                fsm_dir=self.store.fsm_dir,
-                snapshot=snap,
-                frame_bgr=frame,
-            )
+            check_bus = self.executor.vision_bus
+            owns_check_bus = False
+            if frame is None and state.predicate.get("visual_crop") and check_bus is None:
+                check_bus = LiveVisionBus(privacy_blinder=self.executor.privacy_blinder)
+                owns_check_bus = True
+            try:
+                ok_pred, pred_err, pred_detail = evaluate_predicate(
+                    state.predicate,
+                    uia=self.executor.uia,
+                    vision_bus=check_bus,
+                    fsm_dir=self.store.fsm_dir,
+                    snapshot=snap,
+                    frame_bgr=frame,
+                )
+            finally:
+                if owns_check_bus and check_bus is not None:
+                    check_bus.stop()
             if not ok_pred:
-                self._record_gui_failure(
+                gui_harvest = self._record_gui_failure(
                     fsm=fsm,
                     state=state,
                     reason=pred_err,
@@ -526,6 +638,18 @@ class PreActReplayer:
                     curr_snap=snap,
                     frame_bgr=frame,
                 )
+                if not gui_harvest.get("ok"):
+                    return {
+                        "ok": False,
+                        "mode": "gui_harvest_logging_failed",
+                        "fsm_slug": fsm.slug,
+                        "failed_state": state_id,
+                        "mismatch_reason": pred_err,
+                        "gui_harvest": gui_harvest,
+                        "llm_calls": 0,
+                        "steps_executed": steps_executed,
+                        "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+                    }
                 if fallback_to_stream and goal:
                     fb = self.executor.run_stream_goal(goal)
                     return {
@@ -536,6 +660,7 @@ class PreActReplayer:
                         "mismatch_reason": pred_err,
                         "llm_calls": fb.turns,
                         "steps_before_fallback": len(steps_executed),
+                        "gui_harvest": gui_harvest,
                         "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
                         "stream_result": fb.to_dict(),
                     }
@@ -546,6 +671,7 @@ class PreActReplayer:
                     "failed_state": state_id,
                     "mismatch_reason": pred_err,
                     "predicate_detail": pred_detail,
+                    "gui_harvest": gui_harvest,
                     "llm_calls": 0,
                     "steps_executed": steps_executed,
                     "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
@@ -572,7 +698,10 @@ class PreActReplayer:
 
             if state.action is not None:
                 bound_action = _substitute_slots(state.action, bind_slots)
-                act_res, route = self.executor.execute_action(bound_action)
+                try:
+                    act_res, route = self.executor.execute_action(bound_action)
+                except Exception as exc:  # noqa: BLE001
+                    act_res, route = {"ok": False, "error": f"action_exception:{exc}"}, "control"
                 steps_executed.append(
                     {
                         "state_id": state_id,
@@ -582,6 +711,15 @@ class PreActReplayer:
                         "result": act_res,
                     }
                 )
+                if (
+                    act_res.get("ok")
+                    and bound_action.get("op") in _POST_ACTION_OBSERVATION_VERBS
+                    and not act_res.get("dry_run")
+                    and route != "overlay"
+                ):
+                    invalidate = getattr(self.executor.uia, "invalidate_cache", None)
+                    if callable(invalidate):
+                        invalidate()
                 if not act_res.get("ok"):
                     self._record_gui_failure(
                         fsm=fsm,
@@ -614,9 +752,28 @@ class PreActReplayer:
                     }
                 if bound_action.get("op") in ("launch", "focus"):
                     time.sleep(0.08)
+                if bound_action.get("op") == "done":
+                    completed = True
+                    break
 
             prev_snap = snap
             state_id = state.next_state or ""
+
+        if not completed:
+            reason = (
+                "max_steps_exceeded"
+                if state_id and visited_count >= self.max_steps
+                else "terminal_done_not_reached"
+            )
+            return {
+                "ok": False,
+                "mode": "preact_incomplete",
+                "fsm_slug": fsm.slug,
+                "error": reason,
+                "llm_calls": 0,
+                "steps_executed": steps_executed,
+                "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+            }
 
         return {
             "ok": True,
