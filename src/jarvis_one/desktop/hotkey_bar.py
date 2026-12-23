@@ -267,6 +267,12 @@ class OptionalVoiceBridge:
             return False
         if self.on_transcript is not None:
             self.on_transcript(cleaned, False)
+        return self._dispatch_early_intent(cleaned, confidence)
+
+    def _dispatch_early_intent(self, text: str, confidence: float) -> bool:
+        cleaned = str(text or "").strip()
+        if not cleaned:
+            return False
         if confidence >= 0.85 and self.on_early_intent is not None:
             first_word = cleaned.lower().split(" ", 1)[0]
             if first_word in ("open", "launch", "focus", "switch", "show"):
@@ -338,9 +344,10 @@ class OptionalVoiceBridge:
                 if hasattr(plug, "transcribe_array"):
                     res = plug.transcribe_array(audio, sample_rate=sample_rate)
                     txt = str((res or {}).get("text") or "").strip()
-                    if txt and self.on_transcript is not None:
-                        self.on_transcript(txt, True)
-                        self.handle_partial(txt, confidence=0.9)
+                    if txt:
+                        if self.on_transcript is not None:
+                            self.on_transcript(txt, True)
+                        self._dispatch_early_intent(txt, confidence=0.9)
         except Exception:  # noqa: BLE001
             pass
 

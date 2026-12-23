@@ -27,6 +27,12 @@ _ZOOM_OUT_RE = re.compile(r"^zoom\s+out$", re.IGNORECASE)
 _ZOOM_RESET_RE = re.compile(r"^(?:reset\s+zoom|zoom\s+reset)$", re.IGNORECASE)
 _PRESS_RE = re.compile(r"^press\s+([a-z0-9_+ -]+)$", re.IGNORECASE)
 _OPEN_RE = re.compile(r"^open\s+(.+)$", re.IGNORECASE)
+_OVERLAY_CLEAR_RE = re.compile(
+    r"^(?:clear|erase|remove|dismiss)\s+(?:(?:all|the)\s+)?"
+    r"(?:overlay(?:\s+(?:annotations?|notes?|ink))?|annotations?|"
+    r"screen\s+annotations?|on-screen\s+annotations?|ink\s+marks?)$",
+    re.IGNORECASE,
+)
 
 _REPEAT_WORDS = frozenset({"again", "repeat", "more", "do it again", "same again"})
 _LITTLE_MORE_WORDS = frozenset({"a little more", "little more", "slightly more", "bit more"})
@@ -133,6 +139,8 @@ class InstantDesktopGrammar:
             return GrammarMatch(True, {"op": "hotkey", "keys": ["ctrl", "minus"]}, "instant_grammar:zoom", False, (time.perf_counter() - t0) * 1000.0)
         if _ZOOM_RESET_RE.match(low):
             return GrammarMatch(True, {"op": "hotkey", "keys": ["ctrl", "0"]}, "instant_grammar:zoom", False, (time.perf_counter() - t0) * 1000.0)
+        if _OVERLAY_CLEAR_RE.match(low):
+            return GrammarMatch(True, {"op": "ink_clear"}, "instant_grammar:overlay_clear", False, (time.perf_counter() - t0) * 1000.0)
 
         mp = _PRESS_RE.match(low)
         if mp:

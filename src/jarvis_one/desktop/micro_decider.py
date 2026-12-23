@@ -54,20 +54,25 @@ class MicroDecider:
 
     def _ask_fast_llm(self, question: str, context: dict[str, Any]) -> bool:
         prompt = f"Question: {question}\nContext: {json.dumps(context, default=str)[:300]}\nReply ONLY JSON: {{\"answer\": true}}"
-        if self._llm_fn is not None:
-            raw = self._llm_fn(prompt)
-        else:
-            payload = {
-                "model": self.model,
-                "temperature": 0.0,
-                "max_tokens": 16,
-                "chat_template_kwargs": {"enable_thinking": False},
-                "messages": [{"role": "user", "content": prompt}],
-            }
-            with httpx.Client(timeout=8.0) as client:
-                resp = client.post(self.endpoint, json=payload)
-                resp.raise_for_status()
-                raw = str(resp.json()["choices"][0]["message"]["content"] or "")
+        try:
+            if self._llm_fn is not None:
+                raw = self._llm_fn(prompt)
+            else:
+                payload = {
+                    "model": self.model,
+                    "temperature": 0.0,
+                    "max_tokens": 16,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                    "messages": [{"role": "user", "content": prompt}],
+                }
+                with httpx.Client(timeout=8.0) as client:
+                    resp = client.post(self.endpoint, json=payload)
+                    resp.raise_for_status()
+                    raw = str(resp.json()["choices"][0]["message"]["content"] or "")
+        except Exception:  # noqa: BLE001
+            # A dropped local backend must degrade to an honest false decision,
+            # never crash desktop Phase J control or wake the large brain.
+            return False
         m = re.search(r"\{[^}]*\}", raw)
         if m:
             try:
