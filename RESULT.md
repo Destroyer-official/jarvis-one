@@ -39,6 +39,7 @@ The working tree changed from 36 status entries at P096 to 55 later. Results spa
 
 **Latest closure findings — updated 2026-12-23**
 
+- Tier 3 P001–P358 audit: P001–P090 all NOT RUN; P091–P180 last-recorded 47 PASS, 17 PARTIAL, 24 FAIL, 2 inconclusive; P181–P270 23 PASS, 46 PARTIAL, 16 FAIL, 5 NOT RUN; P271–P358 5 PASS, 57 PARTIAL, 26 NOT RUN. These are existing component/suite evidence counts, not live pass^1 or pass^3 executions of all 358 prompts.
 - A 64-bit UIA `SysAllocString`/`SysFreeString` ABI bug was fixed and verified by a pointer-width regression. A live dynamic Notepad run independently read exact `JARVIS_DYNAMIC_OK_2026`, and the scratch window was closed safely.
 - Live dynamic Calculator planning now preserves the requested HWND, rejects UIA/HWND mismatch, activates foreground windows with `AllowSetForegroundWindow`, uses strict JSON-schema output, and applies a general app-agnostic arithmetic fallback for no-editable-control snapshots. Run 1 independently read exact `Display is 63`, compiled FSM `auto_dd88171171248c573cb8`, and saved crop `s3.png`. Run 2 replayed with **0 LLM calls in 576.63 ms** and independently read exact `Display is 63`.
 - A minimized-Calculator replay mismatch dispatched **0 actions** and logged one `critic_events` GUI-HARVEST row (`stage=gui_harvest`, `failure_class=gui_predicate_mismatch`). The disposable FSM/crop artifact was removed after proof.

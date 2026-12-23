@@ -269,9 +269,9 @@ Full copy-paste challenge specifications & anti-cheat grader live in [`docs/JARV
 ### Tier 3 — Core Evaluation Bank Scorecard (Non-Duplicate Runs)
 | Section | Range | `pass^1` | `pass^3` | Notes |
 | --- | --- | --- | --- | --- |
-| 3.1–3.5 Daily, Memory, Live Web, Code, OS | `[P001]`–`[P145]` | `[ ]` | `[ ]` | Skip `[DUP -> Sx-yy]` |
-| 3.6–3.10 Browse, Research, Forge, Setup, Learn | `[P146]`–`[P270]` | `[ ]` | `[ ]` | Default `--dry-run` for winget |
-| 3.11–3.14 Single/Multi-SLM, Long & Safety | `[P271]`–`[P358]` | `[ ]` | `[ ]` | Skip `[DUP -> Sx-yy]` |
+| 3.1–3.5 Daily, Memory, Live Web, Code, OS | `[P001]`–`[P145]` | NOT RUN | NOT RUN | P001-P090 all NOT RUN; P091-P145 last-recorded audit has supporting PASS/PARTIAL/FAIL evidence, not live pass^1/pass^3 |
+| 3.6–3.10 Browse, Research, Forge, Setup, Learn | `[P146]`–`[P270]` | NOT RUN | NOT RUN | Recorded audit: 23 PASS, 46 PARTIAL, 16 FAIL, 5 NOT RUN |
+| 3.11–3.14 Single/Multi-SLM, Long & Safety | `[P271]`–`[P358]` | NOT RUN | NOT RUN | Recorded audit: 5 PASS, 57 PARTIAL, 26 NOT RUN |
 
 ---
 
