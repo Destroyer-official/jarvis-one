@@ -605,7 +605,29 @@ def test_uwp_launch_fails_closed_without_interactive_child(monkeypatch) -> None:
 
 
 def test_foreground_drift_fails_closed_without_a_running_human_hook(monkeypatch) -> None:
-    monkeypatch.setattr(stream_executor_module, "IS_WINDOWS", False)
+    monkeypatch.setattr(stream_executor_module, "IS_WINDOWS", True)
+    class FailedHook:
+        is_running = False
+        is_paused = False
+        is_hard_stopped = False
+        last_abort = None
+        on_abort = None
+        hook_error = "hook install failed"
+
+        def __init__(self) -> None:
+            event = SimpleNamespace(is_set=lambda: False, clear=lambda: None, set=lambda: None)
+            self.abort_event = event
+            self.hard_stop_event = event
+
+        def start(self) -> bool:
+            return False
+
+        def arm_baseline(self) -> None:
+            pass
+
+        def disarm(self) -> None:
+            pass
+
     foreground_states = iter(
         [
             (10, "Old Window", "old.exe"),
@@ -636,7 +658,7 @@ def test_foreground_drift_fails_closed_without_a_running_human_hook(monkeypatch)
             lines = ['{"op":"type","text":"37+26"}\n']
         return iter(lines)
 
-    executor = HyperdriveStreamExecutor()
+    executor = HyperdriveStreamExecutor(interrupt_hook=FailedHook())
     monkeypatch.setattr(executor, "_stream_sse_llama_swap", emit_actions)
     executor.uia.snapshot_foreground = lambda **_kwargs: UIASnapshot(
         hwnd=20,
@@ -665,12 +687,11 @@ def test_foreground_drift_fails_closed_without_a_running_human_hook(monkeypatch)
     assert executed_ops == ["launch"]
     assert result.ok is False
     assert result.failed_steps[0]["error"] == "human_input_monitor_unavailable"
-    assert len(result.foreground_preflight_ms) == 1
-    assert result.foreground_preflight_ms[0] < 0.1
+    assert result.foreground_preflight_ms == []
 
 
 def test_passive_focus_drift_refocuses_when_human_hook_is_clear(monkeypatch) -> None:
-    monkeypatch.setattr(stream_executor_module, "IS_WINDOWS", False)
+    monkeypatch.setattr(stream_executor_module, "IS_WINDOWS", True)
     class FakeHook:
         is_running = True
         is_paused = False
@@ -806,6 +827,7 @@ def test_live_physical_input_fails_closed_if_hook_cannot_start(monkeypatch) -> N
 
 
 def test_uwp_same_title_window_does_not_replace_live_target(monkeypatch) -> None:
+    monkeypatch.setattr(stream_executor_module, "IS_WINDOWS", True)
     class FakeHook:
         is_running = True
         is_paused = False
@@ -976,6 +998,7 @@ def test_focus_window_native_allows_foreground_activation(monkeypatch) -> None:
 
 
 def test_uwp_handle_recreation_updates_target_only_when_old_hwnd_is_gone(monkeypatch) -> None:
+    monkeypatch.setattr(stream_executor_module, "IS_WINDOWS", True)
     class FakeHook:
         is_running = True
         is_paused = False

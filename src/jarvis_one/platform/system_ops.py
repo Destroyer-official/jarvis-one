@@ -910,6 +910,19 @@ def open_target(
             except Exception as exc:  # noqa: BLE001
                 return {"available": False, "ok": False, "reason": str(exc)}
             return {"available": True, "ok": True, "kind": kind, "target": raw_path, "mechanism": mechanism}
+        if os.name != "nt" and Path(normalized_path).exists():
+            raw_path = normalized_path
+            kind = "path"
+            try:
+                if opener is not None:
+                    opener(raw_path)
+                    mechanism = "injected-opener"
+                else:
+                    os.startfile(raw_path)  # noqa: S606 - validated local path
+                    mechanism = "os.startfile"
+            except Exception as exc:  # noqa: BLE001
+                return {"available": False, "ok": False, "reason": str(exc)}
+            return {"available": True, "ok": True, "kind": kind, "target": raw_path, "mechanism": mechanism}
     parsed = urllib.parse.urlparse(value)
     if parsed.scheme in {"http", "https"}:
         kind = "url"
