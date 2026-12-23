@@ -1246,7 +1246,6 @@ class WorklistOrchestrator:
                         "source": "plugin",
                     }
                 )
-            return catalog
         plugins = getattr(self.registry, "plugins", None) or {}
         failures = getattr(self.registry, "failures", None) or {}
         for name, plugin in plugins.items():

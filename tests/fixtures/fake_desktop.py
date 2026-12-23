@@ -68,6 +68,7 @@ class FakeDesktopHarness:
             only_app=only_app,
             clock_profiler=self.profiler,
             stream_fn=self._default_scripted_stream,
+            require_post_action_observation=False,
         )
 
     def _fake_frame(self) -> np.ndarray:
@@ -94,9 +95,10 @@ class FakeDesktopHarness:
         return {"ok": True, "pattern": "ValuePattern", "cursor_moved": False, "chars": len(str(text)), "fake": True, "latency_ms": 0.3}
 
     def _default_scripted_stream(self, _msgs: list[dict[str, str]], _model: str) -> tuple[Iterator[str], dict[str, int]]:
+        if "Recent executed:" in _msgs[1]["content"]:
+            return iter(['{"op":"done","result":"fake_complete"}\n']), {"cache_n": 180, "prompt_n": 20}
         lines = [
             '{"op":"scroll","dy":-4}\n',
             '{"op":"ui_invoke","name":"Save"}\n',
-            '{"op":"done","result":"fake_complete"}\n',
         ]
         return iter(lines), {"cache_n": 180, "prompt_n": 20}

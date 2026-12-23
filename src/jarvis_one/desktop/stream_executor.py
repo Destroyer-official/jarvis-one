@@ -1080,6 +1080,7 @@ class HyperdriveStreamExecutor:
         barrier_recovery: Any = None,
         measure_app_response: bool = False,
         stream_fn: Optional[Callable[[list[dict[str, str]], str], tuple[Iterator[str], dict[str, int]]]] = None,
+        require_post_action_observation: bool = True,
     ) -> None:
         self.endpoint = endpoint
         self.model = model
@@ -1105,6 +1106,7 @@ class HyperdriveStreamExecutor:
         self.critic = critic
         self.barrier_recovery = barrier_recovery
         self.measure_app_response = bool(measure_app_response)
+        self.require_post_action_observation = bool(require_post_action_observation)
         self.active_run_id: str = ""
         self.active_goal: str = ""
         self.grammar = InstantDesktopGrammar()
@@ -2322,7 +2324,7 @@ class HyperdriveStreamExecutor:
                     and snap.hwnd
                 ):
                     run_target_hwnd = snap.hwnd
-                if use_planner_context and awaiting_post_action_observation:
+                if self.require_post_action_observation and awaiting_post_action_observation:
                     if snap.blocked or snap.skipped_reason or not snap.hwnd or not snap.controls:
                         res.failed_steps.append(
                             {
@@ -2637,13 +2639,18 @@ class HyperdriveStreamExecutor:
                                 "detail": "A desktop run cannot report success before executing an action.",
                             }
                             route = "control"
-                        elif op == "done" and awaiting_post_action_observation:
+                        elif (
+                            self.require_post_action_observation
+                            and op == "done"
+                            and awaiting_post_action_observation
+                        ):
                             history.append(
                                 "Completion withheld: a fresh UIA screen observation is required after the latest desktop action."
                             )
                             break
                         elif (
-                            expected_result
+                            use_planner_context
+                            and expected_result
                             and (
                                 (claimed_result and claimed_result != expected_result)
                                 or not _snapshot_confirms_numeric_result(snap, expected_result)
@@ -2732,8 +2739,7 @@ class HyperdriveStreamExecutor:
                     if ok and op not in ("done", "confirm"):
                         self.grammar.record_verified(action)
                     if (
-                        use_planner_context
-                        and ok
+                        ok
                         and op in _POST_ACTION_OBSERVATION_VERBS
                         and not act_res.get("dry_run")
                         and route != "overlay"
@@ -2898,7 +2904,7 @@ class HyperdriveStreamExecutor:
 
         res.total_ms = (time.monotonic() - t_start) * 1000.0
         if (
-            use_planner_context
+            self.require_post_action_observation
             and awaiting_post_action_observation
             and not res.aborted
             and not res.failed_steps
