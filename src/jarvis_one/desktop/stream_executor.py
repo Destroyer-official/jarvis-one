@@ -2322,7 +2322,7 @@ class HyperdriveStreamExecutor:
                     and snap.hwnd
                 ):
                     run_target_hwnd = snap.hwnd
-                if awaiting_post_action_observation:
+                if use_planner_context and awaiting_post_action_observation:
                     if snap.blocked or snap.skipped_reason or not snap.hwnd or not snap.controls:
                         res.failed_steps.append(
                             {
@@ -2731,7 +2731,13 @@ class HyperdriveStreamExecutor:
                     prev_step_end_ts = time.monotonic()
                     if ok and op not in ("done", "confirm"):
                         self.grammar.record_verified(action)
-                    if ok and op in _POST_ACTION_OBSERVATION_VERBS and not act_res.get("dry_run") and route != "overlay":
+                    if (
+                        use_planner_context
+                        and ok
+                        and op in _POST_ACTION_OBSERVATION_VERBS
+                        and not act_res.get("dry_run")
+                        and route != "overlay"
+                    ):
                         awaiting_post_action_observation = True
                     turn_actions += 1
                     if route == "api_priority":
@@ -2891,7 +2897,12 @@ class HyperdriveStreamExecutor:
                 self.overlay.clear()
 
         res.total_ms = (time.monotonic() - t_start) * 1000.0
-        if awaiting_post_action_observation and not res.aborted and not res.failed_steps:
+        if (
+            use_planner_context
+            and awaiting_post_action_observation
+            and not res.aborted
+            and not res.failed_steps
+        ):
             res.failed_steps.append(
                 {
                     "op": "done",

@@ -1125,10 +1125,22 @@ class WorklistOrchestrator:
         forbid_dangerous: bool = False,
     ) -> Optional[tuple[str, list[WorklistStep]]]:
         registered_tools = getattr(self.registry, "tools", None)
-        cache_key = (
-            tuple(sorted(registered_tools))
-            if isinstance(registered_tools, Mapping)
-            else ()
+        plugin_tool_names: list[str] = []
+        plugins = getattr(self.registry, "plugins", None) or {}
+        for plugin in plugins.values():
+            try:
+                plugin_tool_names.extend(spec.name for spec in plugin.tools())
+            except Exception:  # noqa: BLE001
+                continue
+        cache_key = tuple(
+            sorted(
+                (
+                    tuple(sorted(registered_tools))
+                    if isinstance(registered_tools, Mapping)
+                    else ()
+                )
+                + tuple(plugin_tool_names)
+            )
         )
         if self._tier0_catalog_cache is None or cache_key != self._tier0_catalog_key:
             self._tier0_catalog_cache = self.catalog()
