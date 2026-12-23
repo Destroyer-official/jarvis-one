@@ -3493,7 +3493,20 @@ class WorklistOrchestrator:
                 call_args.setdefault("dry_run", False)
                 if not call_args.get("confirm") and call_args.get("action"):
                     call_args["confirm"] = str(call_args["action"]).lower()
-        result = await self.registry.run_tool(tool_name, **call_args)
+        try:
+            result = await self.registry.run_tool(tool_name, **call_args)
+        except KeyError:
+            if tool_name == "system.file_write":
+                from .system_ops import write_text_file  # noqa: PLC0415
+
+                return write_text_file(
+                    str(call_args.get("path") or ""),
+                    str(call_args.get("content") or ""),
+                    append=bool(call_args.get("append", False)),
+                    overwrite=bool(call_args.get("overwrite", True)),
+                    full_pc_access=bool(getattr(self, "full_pc_access", False)),
+                )
+            raise
         if tool_name in {"forge.enable", "forge.disable", "forge.remove", "forge.upgrade"}:
             refresh_fn = getattr(self.registry, "refresh_discovery", None)
             if callable(refresh_fn):
