@@ -37,7 +37,7 @@ def test_run_smart_chains_instant_preact_and_stream_with_clocks_and_undo(tmp_pat
     assert r_inst["llm_calls"] == 0
 
     # 2. Live stream fallback (populates UndoJournal + real non-zero app_response_ms clock!)
-    r_str = fake.executor.run_smart("save document alpha", semantic_router=router, fsm_dir=tmp_path, max_turns=1)
+    r_str = fake.executor.run_smart("save document alpha", semantic_router=router, fsm_dir=tmp_path, max_turns=2)
     assert r_str["ok"] is True
     assert r_str["tier"] == "stream_executor"
     rid, recs = fake.profiler.last_run_records()

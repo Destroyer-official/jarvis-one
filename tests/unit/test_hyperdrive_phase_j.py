@@ -83,10 +83,24 @@ def test_instant_grammar_sub_1ms_and_stateful_repeat_back() -> None:
     assert r1 is not None and r1["ok"] is True and r1["latency_ms"] < 5.0
 
 
+def test_instant_grammar_routes_explicit_overlay_clear_without_fallback() -> None:
+    fake = FakeDesktopHarness(mode="background")
+    fake.overlay.show_note(0.5, 0.5, "Temporary annotation")
+
+    result = fake.executor.run_smart("clear the overlay")
+
+    assert result["tier"] == "instant_grammar"
+    assert result["llm_calls"] == 0
+    assert result["action"] == {"op": "ink_clear"}
+    assert result["result"]["cleared"] == 1
+    assert fake.overlay.list_annotations() == []
+    assert fake.executor.grammar.match("clear the document").matched is False
+
+
 def test_six_clocks_profiler_and_replay_table(tmp_path: Path) -> None:
     clocks_file = tmp_path / "desktop_clocks.jsonl"
     fake = FakeDesktopHarness(mode="background", clocks_path=clocks_file)
-    run = fake.executor.run_stream_goal("scroll and save", max_turns=1, check_foreground_drift=False)
+    run = fake.executor.run_stream_goal("scroll and save", max_turns=2, check_foreground_drift=False)
     assert run.ok is True
     rid, recs = fake.profiler.last_run_records()
     assert rid and len(recs) == 3
@@ -108,6 +122,16 @@ def test_micro_decider_deterministic_and_gguf_fast_fallback() -> None:
     # Ambiguous question falls back to gguf-fast
     d_amb = md.is_speech_for_me("hmm maybe check that", session_active=False, allow_llm=True)
     assert d_amb.source == "gguf-fast" and d_amb.answer is True
+
+
+def test_micro_decider_backend_drop_degrades_without_crash() -> None:
+    def _drop_backend(_prompt: str) -> str:
+        raise ConnectionError("llama-swap :8080 unavailable")
+
+    md = MicroDecider(llm_fn=_drop_backend)
+    decision = md.is_speech_for_me("hmm maybe check that", session_active=False, allow_llm=True)
+    assert decision.answer is False
+    assert decision.source == "gguf-fast"
 
 
 def test_companion_marker_all_supported_states() -> None:

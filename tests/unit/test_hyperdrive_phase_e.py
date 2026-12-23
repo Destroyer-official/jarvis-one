@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import json
-import threading
+import sys
 import time
+from types import ModuleType
 
 import httpx
 
 from jarvis_one.desktop.hotkey_bar import (
-    FloatingBarState,
     MOD_ALT,
     MOD_CONTROL,
-    OptionalVoiceBridge,
     VK_SPACE,
+    FloatingBarState,
+    OptionalVoiceBridge,
     compute_dock_geometry,
     dispatch_control,
     dispatch_steer,
@@ -29,11 +30,11 @@ from jarvis_one.desktop.stream_executor import (
 )
 from jarvis_one.desktop.uia_delta import UIAControl, UIASnapshot
 from jarvis_one.desktop.win32_actuation import (
-    ControlState,
-    HumanInterruptHook,
     VK_ESCAPE,
     VK_F12,
     WM_KEYDOWN,
+    ControlState,
+    HumanInterruptHook,
     Win32Actuator,
 )
 
@@ -125,6 +126,37 @@ def test_teach_to_act_handoff_zero_clicks_then_click() -> None:
     assert route_act == "physical_input"
     assert len(sent) > 0
 
+    sent.clear()
+    seen_msgs = []
+
+    def follow_up_stream(msgs, _model):
+        seen_msgs.append(msgs)
+        if len(seen_msgs) == 1:
+            return iter(['{"op":"click","x":0.15,"y":0.32}\n']), {}
+        return iter(['{"op":"done","result":"clicked"}\n']), {}
+
+    ex.set_mode("background")
+    ex._stream_fn = follow_up_stream
+    result = ex.run_stream_goal("click it for me", max_turns=2, check_foreground_drift=False)
+
+    assert result.ok is True
+    assert result.executed[-2].op == "click"
+    assert "Previously guided target, re-confirmed" in seen_msgs[0][1]["content"]
+    assert "Scientific" in seen_msgs[0][1]["content"]
+    assert len(sent) > 0
+
+    stale_context = ex._guided_target_context(
+        "click it",
+        UIASnapshot(
+            hwnd=2,
+            title="Other Window",
+            process_name="other.exe",
+            controls=[UIAControl("Button:Scientific:", "Button", "Scientific", center_norm=(0.15, 0.32))],
+        ),
+    )
+    assert "not confirmed" in stale_context
+    assert "0.15" not in stale_context
+
 
 def test_live_mid_task_steering_flushes_and_redirects_under_1s() -> None:
     seen_msgs: list[list[dict[str, str]]] = []
@@ -133,9 +165,18 @@ def test_live_mid_task_steering_flushes_and_redirects_under_1s() -> None:
     ex = _make_exec(hook=hook)
     ex.set_action_speed("fast")
     # Stub UIA snapshot so unit test measures pure steering latency (<50 ms) regardless of foreground Electron app
-    ex.uia.snapshot_foreground = lambda **kw: UIASnapshot(  # type: ignore[method-assign]
-        hwnd=1, title="Notepad", process_name="notepad.exe", controls=[]
-    )
+    snapshot_values = iter(["", "draft notes", "Desktop\\notes.txt"])
+
+    def read_snapshot(**_kw):
+        value = next(snapshot_values, "Desktop\\notes.txt")
+        return UIASnapshot(
+            hwnd=1,
+            title="Notepad",
+            process_name="notepad.exe",
+            controls=[UIAControl("Edit:Text:", "Edit", "Text", value=value)],
+        )
+
+    ex.uia.snapshot_foreground = read_snapshot  # type: ignore[method-assign]
 
     def _stream(msgs, model):
         seen_msgs.append(msgs)
@@ -148,11 +189,12 @@ def test_live_mid_task_steering_flushes_and_redirects_under_1s() -> None:
                 yield '{"op":"type","text":"SHOULD_BE_FLUSHED"}\n'
                 yield '{"op":"done","result":"stale"}\n'
             return _gen1(), {"cache_n": 300, "prompt_n": 40}
-        def _gen2():
-            yield '{"op":"hotkey","keys":["ctrl","s"]}\n'
-            yield '{"op":"type","text":"Desktop\\\\notes.txt"}\n'
-            yield '{"op":"done","result":"saved_to_desktop"}\n'
-        return _gen2(), {"cache_n": 320, "prompt_n": 25}
+        if turn_idx["n"] == 2:
+            def _gen2():
+                yield '{"op":"hotkey","keys":["ctrl","s"]}\n'
+                yield '{"op":"type","text":"Desktop\\\\notes.txt"}\n'
+            return _gen2(), {"cache_n": 320, "prompt_n": 25}
+        return iter(['{"op":"done","result":"saved_to_desktop"}\n']), {"cache_n": 320, "prompt_n": 25}
 
     ex._stream_fn = _stream
     t0 = time.perf_counter()
@@ -233,7 +275,7 @@ def test_decoupled_action_speed_vs_model_speed_timing() -> None:
     assert ex.actuator.glide_default_ms == ACTION_SPEED_PROFILES["deliberate"]["glide_ms"]
     r_delib = ex.run_stream_goal("move slow", initial_actions=actions, check_foreground_drift=False)
     assert r_delib.ok is True
-    assert r_delib.total_ms > r_fast.total_ms + 500.0
+    assert sum(r_delib.inter_action_gaps_ms) > sum(r_fast.inter_action_gaps_ms) + 500.0
 
     # Independent Model Speed switch leaves Action Speed unchanged!
     ex.set_model_speed("deep")
@@ -271,3 +313,27 @@ def test_floating_bar_dock_shortcuts_voice_and_http_helpers() -> None:
     assert dispatch_control("set_speed", extra={"action_speed": "fast"}, transport=tr)["ok"] is True
     assert captured[0] == ("/api/desktop/steer", {"instruction": "save to Desktop"})
     assert captured[1] == ("/api/desktop/control", {"action": "set_speed", "action_speed": "fast"})
+
+
+def test_voice_final_transcript_is_delivered_once(monkeypatch) -> None:
+    class _FakeSherpaPlugin:
+        def transcribe_array(self, _audio, *, sample_rate):
+            assert sample_rate == 16000
+            return {"text": "open calculator"}
+
+    plugin_module = ModuleType("jarvis_one.plugins.stt_sherpa.plugin")
+    plugin_module.SherpaSTTPlugin = _FakeSherpaPlugin
+    monkeypatch.setitem(sys.modules, plugin_module.__name__, plugin_module)
+
+    transcripts: list[tuple[str, bool]] = []
+    early_intents: list[str] = []
+    bridge = OptionalVoiceBridge(
+        on_transcript=lambda text, is_final: transcripts.append((text, is_final)),
+        on_early_intent=early_intents.append,
+    )
+    bridge._backend = "moonshine-base-en-int8"
+
+    bridge._transcribe_buffer(object(), 16000)
+
+    assert transcripts == [("open calculator", True)]
+    assert early_intents == ["open calculator"]
