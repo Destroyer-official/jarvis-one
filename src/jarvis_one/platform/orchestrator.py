@@ -145,6 +145,37 @@ _PINNED_UNIVERSAL_TOOLS: tuple[str, ...] = (
 
 _UNIVERSAL_EXEC_CATALOG: tuple[dict[str, Any], ...] = (
     {
+        "name": "system.file_write",
+        "description": "Write or create a named text file with explicit content.",
+        "category": "system",
+        "safety": "caution",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute or explicit output path."},
+                "content": {"type": "string", "description": "Exact UTF-8 file content."},
+            },
+            "required": ["path", "content"],
+        },
+        "source": "builtin",
+    },
+    {
+        "name": "system.shell",
+        "description": "Execute a bounded PowerShell or shell command with explicit arguments.",
+        "category": "system",
+        "safety": "dangerous",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "Shell command to execute."},
+                "cwd": {"type": "string", "description": "Optional working directory."},
+                "timeout": {"type": "number", "description": "Bounded timeout in seconds."},
+            },
+            "required": ["command"],
+        },
+        "source": "builtin",
+    },
+    {
         "name": "exec_python",
         "description": "Execute Python code in the persistent warm worker (<1 ms) for files, PDFs, JSON, APIs, and math (delete-only [y/N] AST guard).",
         "category": "coding",
