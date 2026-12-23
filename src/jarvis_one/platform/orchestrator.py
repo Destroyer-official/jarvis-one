@@ -5028,9 +5028,22 @@ class WorklistOrchestrator:
                     if self._is_tier0_reflex_run(run)
                     else self.catalog()
                 )
+                catalog_by_name = {item["name"]: item for item in catalog}
+                for core_name, core_safety in (
+                    ("system.file_write", "caution"),
+                    ("system.shell", "dangerous"),
+                ):
+                    if core_name not in catalog_by_name:
+                        catalog_by_name[core_name] = {
+                            "name": core_name,
+                            "description": core_name,
+                            "category": "system",
+                            "safety": core_safety,
+                            "parameters": {},
+                        }
                 pre_err = self._verify_step_preconditions(
                     step,
-                    {item["name"]: item for item in catalog},
+                    catalog_by_name,
                 )
                 if pre_err:
                     result = {"ok": False, "reason": pre_err}
