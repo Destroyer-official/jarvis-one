@@ -6,10 +6,9 @@ Requirements: 10.1, 10.2, 10.4
 """
 
 import sys
-import time
 import logging
 import subprocess
-from typing import Optional, Tuple, List, Dict, Any
+from typing import Optional, Tuple, List, Any
 from dataclasses import dataclass
 
 # Mouse and keyboard control
@@ -442,6 +441,9 @@ class DesktopControlModule:
             True if successful, False otherwise
         """
         if not WIN32_AVAILABLE:
+            if getattr(self, "safe_mode", False):
+                self.logger.info(f"[SAFE MODE] Would focus window: {window.title}")
+                return True
             self.logger.warning("Window management not available (pywin32 required)")
             return False
         
@@ -510,6 +512,9 @@ class DesktopControlModule:
             True if successful, False otherwise
         """
         if not WIN32_AVAILABLE:
+            if getattr(self, "safe_mode", False):
+                self.logger.info(f"[SAFE MODE] Would minimize window: {window.title}")
+                return True
             self.logger.warning("Window management not available (pywin32 required)")
             return False
         
@@ -536,6 +541,9 @@ class DesktopControlModule:
             True if successful, False otherwise
         """
         if not WIN32_AVAILABLE:
+            if getattr(self, "safe_mode", False):
+                self.logger.info(f"[SAFE MODE] Would maximize window: {window.title}")
+                return True
             self.logger.warning("Window management not available (pywin32 required)")
             return False
         
@@ -562,6 +570,9 @@ class DesktopControlModule:
             True if successful, False otherwise
         """
         if not WIN32_AVAILABLE:
+            if getattr(self, "safe_mode", False):
+                self.logger.info(f"[SAFE MODE] Would restore window: {window.title}")
+                return True
             self.logger.warning("Window management not available (pywin32 required)")
             return False
         
@@ -588,6 +599,9 @@ class DesktopControlModule:
             True if successful, False otherwise
         """
         if not WIN32_AVAILABLE:
+            if getattr(self, "safe_mode", False):
+                self.logger.info(f"[SAFE MODE] Would close window: {window.title}")
+                return True
             self.logger.warning("Window management not available (pywin32 required)")
             return False
         
@@ -616,6 +630,9 @@ class DesktopControlModule:
             True if successful, False otherwise
         """
         if not WIN32_AVAILABLE:
+            if getattr(self, "safe_mode", False):
+                self.logger.info(f"[SAFE MODE] Would move window '{window.title}' to ({x}, {y})")
+                return True
             self.logger.warning("Window management not available (pywin32 required)")
             return False
         
@@ -648,6 +665,9 @@ class DesktopControlModule:
             True if successful, False otherwise
         """
         if not WIN32_AVAILABLE:
+            if getattr(self, "safe_mode", False):
+                self.logger.info(f"[SAFE MODE] Would resize window '{window.title}' to {width}x{height}")
+                return True
             self.logger.warning("Window management not available (pywin32 required)")
             return False
         

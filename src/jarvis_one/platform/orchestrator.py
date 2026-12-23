@@ -1488,7 +1488,11 @@ class WorklistOrchestrator:
         for idx, item in enumerate(all_tools):
             if wants_shell_file and item["name"].startswith("agent."):
                 continue
-            hay = _tokenize(f"{item['name'].replace('.', ' ').replace(':', ' ')} {item['category']} {item['description']}")
+            hay = _tokenize(
+                f"{item['name'].replace('.', ' ').replace(':', ' ')} "
+                f"{item.get('category', '')} "
+                f"{item.get('description', '')}"
+            )
             overlap = len(goal_tokens & hay)
             score = overlap * 3.0 + sem_boosts.get(item["name"], 0.0)
             if item["category"] in boost_categories:
@@ -4075,10 +4079,15 @@ class WorklistOrchestrator:
 
     @staticmethod
     def _explicit_paths(goal: str) -> list[Path]:
-        """Resolve absolute Windows paths explicitly included in a request."""
+        """Resolve absolute Windows or POSIX paths explicitly included in a request."""
         found: list[Path] = []
         text = goal or ""
-        starts = list(re.finditer(r"(?<![\w])(?:[A-Za-z]:[\\/]|\\\\)", text))
+        starts = list(
+            re.finditer(
+                r"(?<![\w])(?:[A-Za-z]:[\\/]|\\\\|/[^ \r\n\t\"'<>|?*]+)",
+                text,
+            )
+        )
         for index, match in enumerate(starts):
             segment_end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
             segment = re.split(r"[\r\n\t\"'<>|?*]", text[match.start():segment_end], maxsplit=1)[0]
