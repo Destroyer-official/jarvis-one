@@ -25,6 +25,8 @@ def test_llm_forge_prompt_has_tier3_utilities():
     assert "do not retain raw Markdown" in prompt
     assert "Add `import html` at module scope" in prompt
     assert "PluginContext` exposes `settings`, `config`, and optional `folder`" in prompt
+    assert "probe_loopback_latency" in prompt
+    assert "Never probe non-loopback hosts" in prompt
 
 
 def test_download_http_rejects_wrong_checksum_before_rename(tmp_path, monkeypatch):

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import socket
+import threading
 
 import pytest
 
 from jarvis_one.platform import plugin_forge as forge_ops
 from jarvis_one.platform.events import EventBus
-from jarvis_one.platform.plugin import PluginContext
+from jarvis_one.platform.plugin import PluginContext, probe_loopback_latency
 from jarvis_one.plugins.plugin_forge.plugin import PluginForgePlugin
 
 
@@ -66,6 +68,31 @@ def test_create_gates(tmp_path):
     assert denied["decision"] == "approval_required"
     bad_name = asyncio.run(plugin._tool_create(name="Bad Name", approved=True))
     assert bad_name["allowed"] is False
+
+
+def test_probe_loopback_latency_measures_only_a_loopback_handshake():
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def accept_one():
+        connection, _ = listener.accept()
+        connection.close()
+
+    accept_thread = threading.Thread(target=accept_one, daemon=True)
+    accept_thread.start()
+    try:
+        latency_ms = probe_loopback_latency(port)
+    finally:
+        listener.close()
+        accept_thread.join(timeout=1)
+
+    assert latency_ms >= 0
+    with pytest.raises(ValueError, match="port"):
+        probe_loopback_latency(0)
+    with pytest.raises(ValueError, match="timeout"):
+        probe_loopback_latency(port, timeout=3)
 
 
 def test_create_dry_run_writes_nothing(tmp_path):

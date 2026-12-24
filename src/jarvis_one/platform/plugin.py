@@ -8,6 +8,9 @@ into its existing ToolRegistry and MCP surface.
 
 from __future__ import annotations
 
+import math
+import socket
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable, Optional
@@ -15,6 +18,23 @@ from typing import Any, Awaitable, Callable, Iterable, Optional
 from .events import Event, EventBus
 
 SAFETY_LEVELS = ("safe", "caution", "dangerous")
+
+
+def probe_loopback_latency(port: int, *, timeout: float = 0.25) -> float:
+    """Measure a TCP handshake to 127.0.0.1 without sending application data."""
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("port must be an integer from 1 to 65535")
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or not 0 < timeout <= 2.0
+    ):
+        raise ValueError("timeout must be greater than 0 and at most 2 seconds")
+
+    started = time.perf_counter()
+    with socket.create_connection(("127.0.0.1", port), timeout=float(timeout)):
+        return (time.perf_counter() - started) * 1000.0
 
 
 @dataclass
