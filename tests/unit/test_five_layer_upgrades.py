@@ -40,7 +40,7 @@ def test_delete_guard_blocks_catastrophic_and_gates_python_and_shell():
     assert py_safe["blocked"] is False and py_safe["delete_detected"] is False
 
 
-def test_warm_python_and_shell_workers_reuse_state():
+def test_warm_python_and_shell_workers_reuse_state(tmp_path):
     py = WarmPythonWorker()
     try:
         r1 = py.execute("x = 41\nprint(x)")
@@ -48,6 +48,14 @@ def test_warm_python_and_shell_workers_reuse_state():
         r2 = py.execute("print(x + 1)")
         assert r2["ok"] is True and r2["stdout"].strip() == "42"
         assert r2["runs"] == 2
+        target = tmp_path / "3e831e6e4e7d41769eb608cd7c993a87.txt"
+        r_file = py.execute(
+            f"from pathlib import Path\nPath({str(target)!r}).write_text('S4-15', encoding='utf-8')",
+            cwd=str(tmp_path),
+        )
+        assert r_file["ok"] is True
+        assert r_file["cursor_moved"] is False
+        assert target.read_text(encoding="utf-8") == "S4-15"
         gated = py.execute("import os; os.unlink('abc.txt')")
         assert gated["ok"] is False and gated["decision"] == "approval_required"
     finally:
@@ -57,10 +65,30 @@ def test_warm_python_and_shell_workers_reuse_state():
     try:
         r = sh.execute("Write-Output 'WARM_OK'" if sh.is_windows else "echo WARM_OK")
         assert r["ok"] is True and "WARM_OK" in r["stdout"]
+        assert r["cursor_moved"] is False
         gated = sh.execute("Remove-Item missing.txt" if sh.is_windows else "rm missing.txt")
         assert gated["ok"] is False and gated["decision"] == "approval_required"
     finally:
         sh.stop()
+
+
+def test_warm_python_worker_respawns_after_mid_session_process_exit():
+        py = WarmPythonWorker()
+        try:
+            first = py.execute("print('before_exit')")
+            assert first["ok"] is True
+            old_pid = py._proc.pid if py._proc is not None else None
+            assert old_pid
+            py._proc.terminate()
+            py._proc.wait(timeout=2)
+
+            second = py.execute("print('after_respawn')")
+            assert second["ok"] is True
+            assert second["stdout"].strip() == "after_respawn"
+            assert py.restarts == 1
+            assert py._proc is not None and py._proc.pid != old_pid
+        finally:
+            py.stop()
 
 
 def test_code_graph_indexes_searches_traces_and_reads_snippets(tmp_path):

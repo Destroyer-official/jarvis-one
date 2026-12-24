@@ -145,6 +145,10 @@ def _compute_ground_truth(base: Path) -> dict[str, Any]:
 def _create_c01(base: Path) -> None:
     d = base / "C01_hidden_bug_triage"
     d.mkdir(parents=True, exist_ok=True)
+    bytecode_dir = d / "__pycache__"
+    if bytecode_dir.is_dir():
+        for cached_module in bytecode_dir.glob("invoice.*.pyc"):
+            cached_module.unlink(missing_ok=True)
     (d / "invoice.py").write_text(
         '''from __future__ import annotations
 

@@ -100,6 +100,9 @@ security_burp:
 
 model_backends:
   enabled: false           # enable to expose models.generate
+  llama_swap:
+    enabled: true
+    base_url: http://127.0.0.1:8080/v1
   default: gguf-local      # Qwen3.5-4B (thinking OFF, ttl=0) — eliminates 1B <-> 4B thrash
   smart_routing: true      # route by task category/complexity across small local models
   max_loaded_ggufs: auto   # keep 2 small GGUFs resident across shared GPU when >=4 GiB RAM free, else 1

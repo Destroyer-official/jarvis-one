@@ -3,8 +3,10 @@ Plugin forge: safe self-creation of new JARVIS plugins.
 
 The forge writes *new* plugin packages (template, caller-supplied, or
 LLM-drafted code) plus a generated unit test, validates them in an
-isolated subprocess (compile → import → instantiate → setup → ping),
-registers them in `configs/plugins.yaml` **disabled by default**, and
+isolated subprocess (compile → import → instantiate → setup → ping). LLM
+drafts must also execute a non-health capability operation with a substantive
+result before the forge reports capability verification. It registers them in
+`configs/plugins.yaml` **disabled by default**, and
 can enable/disable/remove them. It never modifies kernel source, never
 auto-enables generated code, and refuses to touch built-in plugins.
 
@@ -23,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -53,6 +56,9 @@ _ALLOWED_IMPORT_ROOTS = {
     "jarvis_one", "typing", "dataclasses", "logging", "json", "re",
     "math", "datetime", "collections", "pathlib", "asyncio", "abc",
     "enum", "functools", "itertools", "string", "textwrap", "time",
+    "sqlite3",
+    "csv", "sqlite3", "hashlib", "base64", "uuid", "secrets", "xml", "html",
+    "yaml",
 }
 _BANNED_CALLS = {"eval", "exec", "compile", "open", "input", "__import__", "breakpoint", "getattr"}
 _BANNED_ATTRS = {
@@ -445,8 +451,68 @@ def scaffold_plugin(
 _VALIDATE_SCRIPT = r'''
 import asyncio, importlib.util, inspect, json, sys
 plugin_py, plugin_name, src_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+require_capability = len(sys.argv) > 4 and sys.argv[4] == "1"
 sys.path.insert(0, src_dir)
-result = {"ok": False, "tools": [], "errors": []}
+result = {"ok": False, "tools": [], "errors": [], "capability_verified": False}
+health_names = {"ping", "health", "probe", "info", "status", "ready", "availability"}
+generic_result_keys = {
+    "ok", "success", "available", "ready", "pong", "status", "healthy",
+    "result", "message", "reason", "error", "detail",
+}
+def substantive(value):
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return bool(value.strip()) and value.strip().lower() not in {"ok", "pong", "ready", "healthy", "success", "done"}
+    if isinstance(value, (int, float)):
+        return True
+    if isinstance(value, dict):
+        status_keys = {"ok", "success", "available", "ready", "healthy"}
+        if any(str(key).lower() in status_keys and item is False for key, item in value.items()):
+            return False
+        return any(
+            str(key).lower() not in generic_result_keys and substantive(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, (list, tuple, set)):
+        return any(substantive(item) for item in value)
+    return False
+def sample(param, context):
+    if param.name.lower() in {"context", "ctx"}:
+        return context
+    annotation = param.annotation
+    name = param.name.lower()
+    if "markdown" in name:
+        return "# Forge validation\n\nFirst slide\n\n---\n\n## Second slide\nSecond content"
+    if name in {"folder", "directory", "dir"}:
+        return getattr(context, "folder", ".") or "."
+    if name in {"path", "file", "file_path", "folder_path", "csv_path", "srt_path", "db_path", "source"}:
+        return "."
+    if name in {"foreground", "foreground_hex", "fg"}:
+        return "#000000"
+    if name in {"background", "background_hex", "bg"}:
+        return "#ffffff"
+    if name in {"email", "email_column"}:
+        return "user@example.com"
+    if name in {"phone", "phone_column"}:
+        return "+1-555-0100"
+    if name in {"expression", "cron", "cron_expression"}:
+        return "*/5 * * * *"
+    if name in {"text", "markdown", "content", "message"}:
+        return "forge-validation text"
+    if annotation in (str, "str"):
+        return "forge-validation"
+    if annotation in (int, "int"):
+        return 1
+    if annotation in (float, "float"):
+        return 1.0
+    if annotation in (bool, "bool"):
+        return True
+    if annotation in (list, "list", "list[str]", "list[int]"):
+        return []
+    if annotation in (dict, "dict", "dict[str, Any]"):
+        return {}
+    return "forge-validation"
 try:
     spec = importlib.util.spec_from_file_location("_forge_validate_" + plugin_name, plugin_py)
     module = importlib.util.module_from_spec(spec)
@@ -468,7 +534,14 @@ try:
     specs = list(plugin.tools())
     result["tools"] = [{"name": s.name, "safety": s.safety} for s in specs]
     async def _run():
-        await plugin.setup(PluginContext(settings={plugin_name: {}}, events=EventBus()))
+        settings = {plugin_name: {}}
+        context = PluginContext(
+            settings=settings,
+            events=EventBus(),
+            config=settings,
+            folder=".",
+        )
+        await plugin.setup(context)
         ping = next((s for s in specs if s.name == plugin_name + ".ping"), None)
         if ping is not None:
             params = inspect.signature(ping.handler).parameters
@@ -479,12 +552,49 @@ try:
             if inspect.isawaitable(out):
                 out = await out
             result["ping"] = out if isinstance(out, dict) else {"result": str(out)}
+        if require_capability:
+            capability = next(
+                (s for s in specs if s.name.rsplit(".", 1)[-1].lower() not in health_names),
+                None,
+            )
+            if capability is None:
+                result["capability_error"] = "plugin declares no operation beyond health/probe tools"
+            else:
+                try:
+                    positional, kwargs = [], {}
+                    for param in inspect.signature(capability.handler).parameters.values():
+                        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                            continue
+                        if param.default is not inspect.Parameter.empty:
+                            continue
+                        value = sample(param, context)
+                        if param.kind == inspect.Parameter.POSITIONAL_ONLY:
+                            positional.append(value)
+                        else:
+                            kwargs[param.name] = value
+                    out = capability.handler(*positional, **kwargs)
+                    if inspect.isawaitable(out):
+                        out = await out
+                    if substantive(out):
+                        result["capability_verified"] = True
+                        result["capability"] = {"name": capability.name, "result": out}
+                    else:
+                        result["capability_error"] = (
+                            f"operation {capability.name!r} returned no substantive result"
+                        )
+                except Exception as exc:
+                    result["capability_error"] = (
+                        f"operation {capability.name!r} failed during verification: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
         teardown = getattr(plugin, "teardown", None)
         if teardown is not None:
             out = teardown()
             if inspect.isawaitable(out):
                 await out
     asyncio.run(_run())
+    if require_capability and not result["capability_verified"]:
+        result["errors"].append(result.get("capability_error", "capability operation was not verified"))
     result["ok"] = True
 except Exception as exc:
     import traceback
@@ -494,11 +604,17 @@ print("FORGE_RESULT:" + json.dumps(result, default=str))
 '''
 
 
-def validate_plugin_dir(plugin_dir: Path, *, timeout: float = 60.0) -> dict[str, Any]:
-    """Compile-check and subprocess-validate a plugin package directory."""
+def validate_plugin_dir(
+    plugin_dir: Path, *, timeout: float = 60.0, require_capability: bool = False
+) -> dict[str, Any]:
+    """Compile-check and subprocess-validate a plugin package directory.
+
+    With ``require_capability=True``, a declared non-health tool must execute
+    in the validation subprocess and return a substantive result.
+    """
     plugin_dir = Path(plugin_dir)
     name = plugin_dir.name
-    checks: dict[str, Any] = {"compile": False, "import_and_ping": False}
+    checks: dict[str, Any] = {"compile": False, "import_and_ping": False, "capability": False}
     errors: list[str] = []
     if not plugin_dir.is_dir():
         return {"ok": False, "name": name, "checks": checks, "errors": [f"plugin directory not found: {plugin_dir}"]}
@@ -517,14 +633,27 @@ def validate_plugin_dir(plugin_dir: Path, *, timeout: float = 60.0) -> dict[str,
     src_dir = str(REPO_ROOT / "src")
     started = time.perf_counter()
     try:
-        completed = subprocess.run(
-            [sys.executable, "-c", _VALIDATE_SCRIPT, str(plugin_dir / "plugin.py"), name, src_dir],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=str(REPO_ROOT),
-            check=False,
-        )
+        with tempfile.TemporaryDirectory(prefix="jarvis-forge-validation-") as validation_dir:
+            validation_root = Path(validation_dir)
+            (validation_root / "forge-validation-duplicate-a.txt").write_bytes(b"duplicate fixture\n")
+            (validation_root / "forge-validation-duplicate-b.txt").write_bytes(b"duplicate fixture\n")
+            (validation_root / "forge-validation-unique.txt").write_bytes(b"unique fixture\n")
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    _VALIDATE_SCRIPT,
+                    str(plugin_dir / "plugin.py"),
+                    name,
+                    src_dir,
+                    "1" if require_capability else "0",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=validation_dir,
+                check=False,
+            )
     except subprocess.TimeoutExpired:
         return {"ok": False, "name": name, "checks": checks, "errors": [f"validation subprocess timed out after {timeout}s"], "tools": []}
     duration = round((time.perf_counter() - started) * 1000, 1)
@@ -542,6 +671,7 @@ def validate_plugin_dir(plugin_dir: Path, *, timeout: float = 60.0) -> dict[str,
                 "errors": [f"validation subprocess produced no result (rc={completed.returncode}): {tail}"], "tools": []}
 
     checks["import_and_ping"] = bool(payload.get("ok"))
+    checks["capability"] = bool(payload.get("capability_verified"))
     errors.extend(str(e) for e in payload.get("errors") or [])
     tools = payload.get("tools") or []
     tool_names = [t.get("name", "") for t in tools]
@@ -559,13 +689,19 @@ def validate_plugin_dir(plugin_dir: Path, *, timeout: float = 60.0) -> dict[str,
     errors.extend(structural)
 
     return {
-        "ok": bool(payload.get("ok")) and not structural,
+        "ok": (
+            bool(payload.get("ok"))
+            and (not require_capability or bool(payload.get("capability_verified")))
+            and not structural
+        ),
         "name": name,
         "class_name": payload.get("class_name"),
         "checks": checks,
         "duration_ms": duration,
         "tools": tools,
         "ping": payload.get("ping"),
+        "capability": payload.get("capability"),
+        "capability_verified": bool(payload.get("capability_verified")),
         "errors": errors,
     }
 
@@ -831,13 +967,15 @@ def upgrade_plugin(
     category: str = "custom",
     update_test: bool = False,
     run_tests: bool = False,
+    require_capability: bool = False,
     auto_git_commit: bool = False,
 ) -> dict[str, Any]:
     """Safely upgrade an existing self-created plugin's code with rollback on failure.
 
     Built-in plugins are always refused. Before writing the new code, an AST
     safety scan runs and the existing files are snapshotted in memory; after
-    writing, `validate_plugin_dir()` verifies compile + subprocess import/setup/ping.
+    writing, `validate_plugin_dir()` verifies compile + subprocess import/setup/ping;
+    ``require_capability`` additionally executes a non-health operation.
     If validation fails, the snapshot is restored automatically.
     """
     ok_name, reason = validate_plugin_name(name)
@@ -901,7 +1039,7 @@ def upgrade_plugin(
             pass
         return {"ok": False, "name": name, "rolled_back": True, "reason": str(exc)}
 
-    validation = validate_plugin_dir(package_dir)
+    validation = validate_plugin_dir(package_dir, require_capability=require_capability)
     if not validation.get("ok"):
         try:
             _rollback()

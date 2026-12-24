@@ -149,14 +149,16 @@ def fuse_uia_and_vision(
 class CascadeResult:
     ok: bool
     uncertain: bool
-    stage: str  # stage1_fast_path | stage2_detail_confirmed | stage2_context_preserved | stage2_uncertain
+    stage: str  # stage1_fast_path | stage2_detail_confirmed | stage2_context_preserved
+    # Also: stage2_uncertain | grounding_failed
     point_norm: Optional[tuple[float, float]]
-    p_context: tuple[float, float]
-    p_detail: tuple[float, float]
+    p_context: Optional[tuple[float, float]]
+    p_detail: Optional[tuple[float, float]]
     dist_ratio: float
     tau_s: float
     second_opinion: Optional[tuple[float, float]] = None
     highlight_region: Optional[tuple[float, float, float, float]] = None
+    error: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -164,13 +166,37 @@ class CascadeResult:
             "uncertain": self.uncertain,
             "stage": self.stage,
             "point_norm": [round(self.point_norm[0], 4), round(self.point_norm[1], 4)] if self.point_norm else None,
-            "p_context": [round(self.p_context[0], 4), round(self.p_context[1], 4)],
-            "p_detail": [round(self.p_detail[0], 4), round(self.p_detail[1], 4)],
+            "p_context": (
+                [round(self.p_context[0], 4), round(self.p_context[1], 4)] if self.p_context else None
+            ),
+            "p_detail": (
+                [round(self.p_detail[0], 4), round(self.p_detail[1], 4)] if self.p_detail else None
+            ),
             "dist_ratio": round(self.dist_ratio, 4),
             "tau_s": self.tau_s,
             "second_opinion": [round(self.second_opinion[0], 4), round(self.second_opinion[1], 4)] if self.second_opinion else None,
             "highlight_region": [round(v, 4) for v in self.highlight_region] if self.highlight_region else None,
+            "error": self.error,
         }
+
+
+def _validated_point(point: Any, *, label: str) -> tuple[float, float]:
+    if not isinstance(point, (tuple, list)) or len(point) != 2:
+        raise ValueError(f"{label} must contain exactly two coordinates")
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float, np.number))
+        for value in point
+    ):
+        raise ValueError(f"{label} coordinates must be numeric")
+    try:
+        x, y = float(point[0]), float(point[1])
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(f"{label} coordinates must be finite numbers") from exc
+    if not math.isfinite(x) or not math.isfinite(y):
+        raise ValueError(f"{label} coordinates must be finite")
+    if not 0.0 <= x <= 1.0 or not 0.0 <= y <= 1.0:
+        raise ValueError(f"{label} coordinates must be within [0, 1]")
+    return x, y
 
 
 def _norm_dist_ratio(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -203,11 +229,26 @@ class GroundCascade:
         second_opinion_candidates: Sequence[tuple[float, float]] = (),
         second_opinion_fn: Optional[Callable[[np.ndarray, str], Optional[tuple[float, float]]]] = None,
     ) -> CascadeResult:
+        def failed(error: Exception) -> CascadeResult:
+            return CascadeResult(
+                ok=False,
+                uncertain=True,
+                stage="grounding_failed",
+                point_norm=None,
+                p_context=None,
+                p_detail=None,
+                dist_ratio=0.0,
+                tau_s=self.tau_s,
+                error=f"grounding_failed: {error}",
+            )
+
         # Stage 1a: Context pass (<= 768 px)
         ctx_img = crop_for_vision(frame_bgr, None, max_size=self.context_max_px, pad_norm=0.0)
-        p_c = context_fn(ctx_img, query)
-        cx, cy = max(0.0, min(1.0, float(p_c[0]))), max(0.0, min(1.0, float(p_c[1])))
-        p_c = (cx, cy)
+        try:
+            p_c = _validated_point(context_fn(ctx_img, query), label="context")
+        except Exception as exc:  # noqa: BLE001
+            return failed(exc)
+        cx, cy = p_c
 
         # Stage 1b: Detail crop centered around p_C (<= 512 px)
         r = self.detail_half_norm
@@ -218,8 +259,10 @@ class GroundCascade:
         rw, rh = max(0.05, rx2 - rx1), max(0.05, ry2 - ry1)
         det_img = crop_for_vision(frame_bgr, (rx1, ry1, rw, rh), max_size=self.detail_max_px, pad_norm=0.0)
 
-        p_d_local = detail_fn(det_img, query)
-        dlx, dly = max(0.0, min(1.0, float(p_d_local[0]))), max(0.0, min(1.0, float(p_d_local[1])))
+        try:
+            dlx, dly = _validated_point(detail_fn(det_img, query), label="detail")
+        except Exception as exc:  # noqa: BLE001
+            return failed(exc)
         # Map Detail local coord back into full window normalized space
         p_d = (rx1 + dlx * rw, ry1 + dly * rh)
 
@@ -239,13 +282,21 @@ class GroundCascade:
         # Stage 2: Disagreement (> tau_s) -> Selective second opinion (OmniParser / VisualSkill)
         p_so: Optional[tuple[float, float]] = None
         if second_opinion_fn is not None:
-            p_so = second_opinion_fn(frame_bgr, query)
+            try:
+                opinion = second_opinion_fn(frame_bgr, query)
+                p_so = _validated_point(opinion, label="second opinion") if opinion is not None else None
+            except Exception as exc:  # noqa: BLE001
+                return failed(exc)
         if p_so is None and second_opinion_candidates:
             # Pick nearest candidate to either p_C or p_D
-            p_so = min(
-                second_opinion_candidates,
-                key=lambda pt: min(_norm_dist_ratio(pt, p_c), _norm_dist_ratio(pt, p_d)),
-            )
+            candidates = []
+            for candidate in second_opinion_candidates:
+                try:
+                    candidates.append(_validated_point(candidate, label="second-opinion candidate"))
+                except (TypeError, ValueError):
+                    continue
+            if candidates:
+                p_so = min(candidates, key=lambda pt: min(_norm_dist_ratio(pt, p_c), _norm_dist_ratio(pt, p_d)))
 
         if p_so is not None:
             d_c = _norm_dist_ratio(p_so, p_c)
@@ -336,10 +387,12 @@ def query_vlm_point_local(
         resp.raise_for_status()
         txt = str(resp.json()["choices"][0]["message"]["content"] or "")
     m = re.search(r"\{[^}]*\}", txt)
-    if m:
+    if not m:
+        raise ValueError("Unparseable VLM coordinate response")
+    try:
         obj = json.loads(m.group(0))
-        return (float(obj["x"]), float(obj["y"]))
-    nums = re.findall(r"0?\.\d+|1\.0", txt)
-    if len(nums) >= 2:
-        return (float(nums[0]), float(nums[1]))
-    raise ValueError(f"Unparseable VLM coordinate response: {txt!r}")
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid JSON in VLM coordinate response") from exc
+    if not isinstance(obj, dict) or "x" not in obj or "y" not in obj:
+        raise ValueError("VLM coordinate response must include x and y")
+    return _validated_point((obj["x"], obj["y"]), label="VLM")

@@ -42,6 +42,7 @@ import asyncio
 import os
 import re
 import sys
+from datetime import datetime
 
 import pytest
 
@@ -234,10 +235,13 @@ def test_mcp_apps_dashboard_roundtrip():
     assert fields["builtin_tool_count"] == 3  # sampling x2 + dashboard
     assert fields["plugin_count"] >= 1
 
-    # Regenerated per read: same counts, fresh timestamp.
+    # Each response is timestamped; wall-clock resolution may make
+    # consecutive reads share the same timestamp.
     second_fields = _html_fields(session["second_text"])
     assert second_fields == fields
-    assert _generated_at(session["second_text"]) != _generated_at(html_text)
+    for generated_at in (_generated_at(html_text), _generated_at(session["second_text"])):
+        timestamp = datetime.fromisoformat(generated_at)
+        assert timestamp.utcoffset() is not None
 
     # Unknown URIs are honest INVALID_PARAMS errors, not empty pages.
     code, message = session["bad_uri_error"]

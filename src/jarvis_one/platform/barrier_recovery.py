@@ -26,7 +26,8 @@ _CAPTCHA_RE = re.compile(
 _LOGIN_RE = re.compile(
     r"(?i)(?:sign\s+in\s+to\s+continue|log\s+in\s+required|two-factor\s+authentication|"
     r"enter\s+(?:your\s+)?(?:verification|2fa|mfa|otp)\s+code|authentication\s+required|"
-    r"<input\b[^>]*\btype\s*=\s*[\"']?password\b|name=[\"']password[\"'])"
+    r"<input\b[^>]*\btype\s*=\s*[\"']?\s*password\s*[\"']?[^>]*>|"
+    r"<input\b[^>]*\bname\s*=\s*[\"']?\s*password\s*[\"']?[^>]*>)"
 )
 _PAYWALL_RE = re.compile(
     r"(?i)(?:subscribe\s+to\s+continue\s+reading|members-only\s+story|paywall|create\s+a\s+free\s+account\s+to\s+read)"
@@ -230,6 +231,8 @@ class BarrierRecoveryController:
             prompt = f"Security halt: {barrier.detail}. Verify URL before continuing."
         elif barrier.barrier_type == "captcha_challenge":
             prompt = "CAPTCHA needed — solve it and click Resume"
+        elif barrier.barrier_type == "login_wall":
+            prompt = "Login/2FA needed — complete authentication, then click Resume"
         else:
             prompt = "Login/CAPTCHA needed — solve it and click Resume"
 

@@ -34,6 +34,9 @@ _SKIP_DIRS = frozenset(
         "build",
         "legacy",
         "integrations",
+        "apps",
+        "web",
+        "burp",
     }
 )
 

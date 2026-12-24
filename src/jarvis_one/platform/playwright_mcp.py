@@ -22,7 +22,15 @@ from urllib.parse import urlparse
 
 from jarvis_one.platform.paths import DATA_DIR, REPO_ROOT
 
-_STATE: dict[str, Any] = {"pw": None, "browser": None, "page": None}
+_STATE: dict[str, Any] = {
+    "pw": None,
+    "browser": None,
+    "context": None,
+    "page": None,
+    "tabs": [],
+    "active_tab": 0,
+}
+PLAYWRIGHT_PIN = "playwright>=1.40,<2"
 
 
 def _validate_browser_url(url: str) -> Optional[str]:
@@ -69,7 +77,12 @@ async def _ensure_page(width: int = 1280, height: int = 800) -> tuple[Any, Optio
             await pw.stop()
             return None, f"could not launch Chromium/Chrome/Edge: {last_err}"
         try:
-            page = await browser.new_page(viewport={"width": width, "height": height})
+            context = None
+            if hasattr(browser, "new_context"):
+                context = await browser.new_context(viewport={"width": width, "height": height})
+                page = await context.new_page()
+            else:
+                page = await browser.new_page(viewport={"width": width, "height": height})
         except Exception as exc:  # noqa: BLE001
             try:
                 await browser.close()
@@ -79,7 +92,10 @@ async def _ensure_page(width: int = 1280, height: int = 800) -> tuple[Any, Optio
             return None, f"could not open browser page: {exc}"
         _STATE["pw"] = pw
         _STATE["browser"] = browser
+        _STATE["context"] = context
         _STATE["page"] = page
+        _STATE["tabs"] = [page]
+        _STATE["active_tab"] = 0
         return page, None
     except Exception as exc:  # noqa: BLE001
         return None, f"browser startup failed: {exc}"
@@ -88,9 +104,17 @@ async def _ensure_page(width: int = 1280, height: int = 800) -> tuple[Any, Optio
 async def _close_browser() -> dict[str, Any]:
     page = _STATE.pop("page", None)
     browser = _STATE.pop("browser", None)
+    context = _STATE.pop("context", None)
     pw = _STATE.pop("pw", None)
-    _STATE.update({"pw": None, "browser": None, "page": None})
-    for handle, method in ((page, "close"), (browser, "close"), (pw, "stop")):
+    _STATE.update({
+        "pw": None,
+        "browser": None,
+        "context": None,
+        "page": None,
+        "tabs": [],
+        "active_tab": 0,
+    })
+    for handle, method in ((page, "close"), (context, "close"), (browser, "close"), (pw, "stop")):
         if handle is not None:
             try:
                 await getattr(handle, method)()
@@ -102,9 +126,51 @@ async def _close_browser() -> dict[str, Any]:
 async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "browser_close":
         return await _close_browser()
+    if name == "browser_new_tab":
+        page, err = await _ensure_page(
+            width=max(320, min(int(args.get("width") or 1280), 3840)),
+            height=max(240, min(int(args.get("height") or 800), 2160)),
+        )
+        if page is None:
+            return {"ok": False, "available": False, "error": err}
+        context = _STATE.get("context")
+        browser = _STATE.get("browser")
+        try:
+            tab = await context.new_page() if context is not None else await browser.new_page()
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"could not create tab: {type(exc).__name__}: {exc}"}
+        tabs = list(_STATE.get("tabs") or [])
+        tabs.append(tab)
+        _STATE["tabs"] = tabs
+        _STATE["active_tab"] = len(tabs) - 1
+        _STATE["page"] = tab
+        url = str(args.get("url") or "").strip()
+        if url:
+            url_err = _validate_browser_url(url)
+            if url_err:
+                return {"ok": False, "error": url_err}
+            response = await tab.goto(url, wait_until=str(args.get("wait_until") or "domcontentloaded"), timeout=max(250, min(int(args.get("timeout_ms") or 25000), 300000)))
+        return {"ok": True, "tab": len(tabs) - 1, "tabs": len(tabs), "url": tab.url if hasattr(tab, "url") else url}
+    if name == "browser_select_tab":
+        try:
+            index = int(args.get("index"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "index must be an integer"}
+        tabs = list(_STATE.get("tabs") or [])
+        if index < 0 or index >= len(tabs):
+            return {"ok": False, "error": f"tab index out of range: {index}"}
+        tab = tabs[index]
+        if getattr(tab, "is_closed", lambda: False)():
+            return {"ok": False, "error": f"tab is closed: {index}"}
+        _STATE["active_tab"] = index
+        _STATE["page"] = tab
+        return {"ok": True, "tab": index, "tabs": len(tabs), "url": tab.url, "title": await tab.title()}
 
-    width = max(320, min(int(args.get("width") or 1280), 3840))
-    height = max(240, min(int(args.get("height") or 800), 2160))
+    try:
+        width = max(320, min(int(args.get("width") or 1280), 3840))
+        height = max(240, min(int(args.get("height") or 800), 2160))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "width and height must be integers"}
     page, err = await _ensure_page(width=width, height=height)
     if page is None:
         return {"ok": False, "available": False, "error": err or "browser unavailable"}
@@ -115,46 +181,137 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         if url_err:
             return {"ok": False, "error": url_err}
         wait_until = str(args.get("wait_until") or "domcontentloaded")
-        await page.goto(url, wait_until=wait_until, timeout=25_000)
+        try:
+            timeout_ms = max(250, min(int(args.get("timeout_ms") or 25_000), 300_000))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "timeout_ms must be an integer"}
+        try:
+            response = await page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+        except Exception as exc:  # noqa: BLE001
+            await _close_browser()
+            return {"ok": False, "error": f"page navigation failed: {type(exc).__name__}: {exc}", "timeout": "TimeoutError" in type(exc).__name__}
 
     if name == "browser_open":
         if not url:
             return {"ok": False, "error": "url is required"}
         title = await page.title()
         text = await page.inner_text("body")
-        return {
+        status_code = getattr(response, "status", lambda: None)() if "response" in locals() and response is not None else None
+        try:
+            challenge = await page.evaluate(
+                """() => {
+                    const pw = document.querySelector('input[type=password]');
+                    const html = (document.documentElement?.innerText || '').toLowerCase();
+                    const challenge = /captcha|verify you are human|security challenge|sign in|log in/.test(html);
+                    return {password_field: !!pw, captcha_text: challenge};
+                }"""
+            )
+        except Exception:  # noqa: BLE001
+            challenge = {}
+        result = {
             "ok": True,
             "url": page.url,
             "title": title,
             "excerpt": str(text or "").strip()[:2500],
+            "status_code": status_code,
         }
+        if status_code in {403, 404, 429}:
+            result["ok"] = False
+            result["error"] = f"HTTP {status_code} returned by target page"
+        if challenge and (challenge.get("password_field") or challenge.get("captcha_text")):
+            result["requires_user_action"] = True
+            result["challenge"] = "CAPTCHA or login wall detected; pause and ask the user to complete it"
+        return result
 
     if name == "browser_extract":
         selector = str(args.get("selector") or "body").strip() or "body"
-        max_chars = max(200, min(int(args.get("max_chars") or 4000), 12000))
+        scroll_to = str(args.get("scroll_to") or "").strip()
+        if scroll_to:
+            try:
+                target = page.get_by_text(scroll_to, exact=False).first
+                await target.scroll_into_view_if_needed(timeout=10_000)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": f"could not scroll to target: {type(exc).__name__}: {exc}"}
+        try:
+            max_chars = max(200, min(int(args.get("max_chars") or 4000), 12000))
+            max_links = max(1, min(int(args.get("max_links") or 2000), 20000))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "max_chars and max_links must be integers"}
         title = await page.title()
         loc = page.locator(selector)
-        if await loc.count() > 1:
+        count = await loc.count()
+        if count > 1:
             blocks = []
-            for i in range(await loc.count()):
+            for i in range(count):
                 try:
                     blocks.append(await loc.nth(i).inner_text(timeout=10_000))
                 except Exception:  # noqa: BLE001
                     continue
             text = "\n\n".join(blocks)
-        else:
+        elif count == 1:
             text = await loc.first.inner_text(timeout=10_000)
+        else:
+            text = ""
+        root_selector = json.dumps(selector)
         links = await page.eval_on_selector_all(
             "a[href]",
-            "els => els.slice(0, 20).map(a => ({text: (a.innerText || '').trim().slice(0, 80), href: a.href}))",
+            f"""els => {{
+                const root = document.querySelector({root_selector});
+                const scoped = root
+                    ? els.filter(a => root === a || root.contains(a))
+                    : els;
+                return scoped.slice(0, {max_links}).map(a => ({{
+                    text: (a.innerText || '').trim().slice(0, 80),
+                    href: a.href,
+                    fragment: (() => {{ try {{ return new URL(a.href).hash || ''; }} catch (_) {{ return ''; }} }})()
+                }}));
+            }}""",
         )
-        return {
+        result = {
             "ok": True,
             "url": page.url,
             "title": title,
             "text": str(text or "").strip()[:max_chars],
             "links": links,
         }
+        if scroll_to:
+            result["scroll_target"] = scroll_to
+            result["scrollY"] = await page.evaluate("() => window.scrollY")
+        mode = str(args.get("format") or "").strip().lower()
+        if mode == "table" or bool(args.get("tables")):
+            tables = await page.eval_on_selector_all(
+                str(args.get("table_selector") or "table"),
+                """tables => tables.map(table => {
+                    const rows = Array.from(table.querySelectorAll('tr'));
+                    const normalized = rows.map(row =>
+                        Array.from(row.querySelectorAll('th,td')).map(cell =>
+                            (cell.innerText || '').trim().replace(/\\s+/g, ' ')
+                        )
+                    ).filter(row => row.length);
+                    return {
+                        headers: normalized[0] || [],
+                        rows: normalized.slice(1)
+                    };
+                })""",
+            )
+            result["tables"] = tables
+            result["table_count"] = len(tables)
+        if mode == "code_blocks" or bool(args.get("code_blocks")):
+            code_blocks = await page.eval_on_selector_all(
+                str(args.get("code_selector") or "pre"),
+                """blocks => blocks.map(block => {
+                    const code = block.querySelector('code');
+                    const cls = code ? (code.className || '') : '';
+                    const match = cls.match(/(?:language|lang)-([\\w+-]+)/);
+                    return {
+                        language: match ? match[1] : '',
+                        code: (code ? code.textContent : block.textContent) || ''
+                    };
+                })""",
+            )
+            result["code_blocks"] = code_blocks
+            result["code_block_count"] = len(code_blocks)
+        return result
 
     if name == "browser_click":
         selector = str(args.get("selector") or "").strip()
@@ -200,7 +357,13 @@ _TOOLS: list[types.Tool] = [
         description="Open a web URL in Playwright headless browser and return page title and text excerpt.",
         input_schema={
             "type": "object",
-            "properties": {"url": {"type": "string"}, "wait_until": {"type": "string"}},
+            "properties": {
+                "url": {"type": "string"},
+                "wait_until": {"type": "string"},
+                "width": {"type": "integer", "minimum": 320, "maximum": 3840},
+                "height": {"type": "integer", "minimum": 240, "maximum": 2160},
+                "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
+            },
             "required": ["url"],
         },
     ),
@@ -213,6 +376,14 @@ _TOOLS: list[types.Tool] = [
                 "url": {"type": "string"},
                 "selector": {"type": "string"},
                 "max_chars": {"type": "integer"},
+                "max_links": {"type": "integer", "minimum": 1, "maximum": 20000},
+                "format": {"type": "string", "enum": ["text", "table", "code_blocks"]},
+                "table_selector": {"type": "string"},
+                "code_selector": {"type": "string"},
+                "scroll_to": {"type": "string"},
+                "width": {"type": "integer", "minimum": 320, "maximum": 3840},
+                "height": {"type": "integer", "minimum": 240, "maximum": 2160},
+                "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
             },
         },
     ),
@@ -221,7 +392,13 @@ _TOOLS: list[types.Tool] = [
         description="Click an element matched by selector (optionally navigating to url first).",
         input_schema={
             "type": "object",
-            "properties": {"selector": {"type": "string"}, "url": {"type": "string"}},
+            "properties": {
+                "selector": {"type": "string"},
+                "url": {"type": "string"},
+                "width": {"type": "integer", "minimum": 320, "maximum": 3840},
+                "height": {"type": "integer", "minimum": 240, "maximum": 2160},
+                "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
+            },
             "required": ["selector"],
         },
     ),
@@ -235,6 +412,9 @@ _TOOLS: list[types.Tool] = [
                 "text": {"type": "string"},
                 "submit": {"type": "boolean"},
                 "url": {"type": "string"},
+                "width": {"type": "integer", "minimum": 320, "maximum": 3840},
+                "height": {"type": "integer", "minimum": 240, "maximum": 2160},
+                "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
             },
             "required": ["selector", "text"],
         },
@@ -257,6 +437,29 @@ _TOOLS: list[types.Tool] = [
         name="browser_close",
         description="Close the Playwright browser session.",
         input_schema={"type": "object", "properties": {}},
+    ),
+    types.Tool(
+        name="browser_new_tab",
+        description="Create a new Playwright tab, optionally navigate to a URL.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "wait_until": {"type": "string"},
+                "width": {"type": "integer", "minimum": 320, "maximum": 3840},
+                "height": {"type": "integer", "minimum": 240, "maximum": 2160},
+                "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_select_tab",
+        description="Activate an existing Playwright tab by zero-based index.",
+        input_schema={
+            "type": "object",
+            "properties": {"index": {"type": "integer", "minimum": 0}},
+            "required": ["index"],
+        },
     ),
 ]
 

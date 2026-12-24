@@ -19,6 +19,7 @@ from jarvis_one.platform.package_manager import (
     is_valid_appx_fullname,
     is_valid_msi_guid,
     is_valid_winget_id,
+    preview_package_action,
     preview_uninstall,
     resolve_package,
     uninstall_package,
@@ -57,6 +58,32 @@ def test_strict_identifier_validators_block_injection():
     assert is_valid_appx_fullname("Acme.QuantaNote_1.2.3.0_x64__8wekyb3d8bbwe")
     assert not is_valid_appx_fullname("Acme.App; Remove-Item C:\\")
     assert not is_valid_appx_fullname("Acme.App | Out-Null")
+
+
+@pytest.mark.parametrize(
+    ("action", "expected_verb"),
+    (("install", "install"), ("upgrade", "upgrade")),
+)
+def test_preview_package_action_is_typed_and_side_effect_free(action, expected_verb):
+    dispatched = []
+    plan = preview_package_action(action, "Acme.ZyloxPad")
+
+    assert plan["status"] == "dry_run"
+    assert plan["dry_run"] is True
+    assert plan["changed"] is False
+    assert plan["argv"][1] == expected_verb
+    assert plan["argv"][4] == "Acme.ZyloxPad"
+    assert dispatched == []
+
+
+def test_preview_package_action_rejects_invalid_action_and_id():
+    invalid_action = preview_package_action("purge", "Acme.ZyloxPad")
+    assert invalid_action["status"] == "invalid_action"
+    assert invalid_action["changed"] is False
+
+    invalid_id = preview_package_action("install", "Acme.ZyloxPad && whoami")
+    assert invalid_id["status"] == "invalid_query"
+    assert invalid_id["reason"] == "invalid_winget_id"
 
 
 def test_registry_record_never_exposes_raw_uninstall_string():

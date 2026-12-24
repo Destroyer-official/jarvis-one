@@ -72,6 +72,40 @@ def test_system_manifest_digital_twin(tmp_path: Path):
     assert "Host:" in m.format_brief()
 
 
+def test_system_manifest_hardware_includes_uptime(tmp_path: Path, monkeypatch):
+    import jarvis_one.platform.system_manifest as manifest_module
+
+    class FakePsutil:
+        @staticmethod
+        def cpu_count(logical=True):
+            return 8 if logical else 4
+
+        @staticmethod
+        def cpu_percent(interval=None):
+            return 12.5
+
+        @staticmethod
+        def virtual_memory():
+            return type("VM", (), {"total": 16 * 1024**3, "available": 8 * 1024**3, "percent": 50.0})()
+
+        @staticmethod
+        def boot_time():
+            return 0.0
+
+    monkeypatch.setattr(manifest_module, "_psutil", lambda: FakePsutil)
+    m = SystemManifest(
+        db_path=tmp_path / "system_manifest.sqlite",
+        git_roots=[tmp_path],
+        git_max_repos=10,
+        git_max_depth=2,
+    )
+    hardware = m._collect_hardware()
+    assert hardware["uptime_seconds"] >= 0
+    assert hardware["boot_time"]
+    assert m.git_max_repos == 10
+    assert m.git_max_depth == 2
+
+
 def test_activity_timeline_privacy_denylist_fts_and_retention(tmp_path: Path):
     tl = ActivityTimeline(db_path=tmp_path / "activity.sqlite", enabled=True, retention_days=14)
 

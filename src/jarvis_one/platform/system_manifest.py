@@ -47,11 +47,15 @@ class SystemManifest:
         db_path: Optional[Path] = None,
         *,
         git_roots: Optional[Sequence[Path | str]] = None,
+        git_max_repos: int = 25,
+        git_max_depth: int = 3,
     ) -> None:
         self.db_path = Path(db_path) if db_path else (DATA_DIR / "system_manifest.sqlite")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         default_root = Path(r"D:\code") if Path(r"D:\code").is_dir() else REPO_ROOT.parent
         self.git_roots = [Path(r) for r in (git_roots or [default_root])]
+        self.git_max_repos = max(1, min(int(git_max_repos), 500))
+        self.git_max_depth = max(0, min(int(git_max_depth), 20))
         self._lock = threading.Lock()
         self._init_db()
 
@@ -100,6 +104,11 @@ class SystemManifest:
                         "ram_percent": round(float(vm.percent), 1),
                     }
                 )
+                boot_time = getattr(ps, "boot_time", None)
+                if callable(boot_time):
+                    boot = float(boot_time())
+                    info["uptime_seconds"] = max(0, int(time.time() - boot))
+                    info["boot_time"] = datetime.fromtimestamp(boot, tz=timezone.utc).isoformat()
             except Exception:  # noqa: BLE001
                 pass
         return info
@@ -165,17 +174,35 @@ class SystemManifest:
         out.sort(key=lambda r: (0 if r["priority"] else 1, r["port"]))
         return out[:60]
 
-    def _collect_git_repos(self, *, max_repos: int = 25, max_depth: int = 3) -> list[dict[str, Any]]:
+    def _collect_git_repos(
+        self,
+        *,
+        max_repos: Optional[int] = None,
+        max_depth: Optional[int] = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
         repos: list[dict[str, Any]] = []
         seen: set[str] = set()
+        cap = self.git_max_repos if max_repos is None else max(1, min(int(max_repos), 500))
+        depth_cap = self.git_max_depth if max_depth is None else max(0, min(int(max_depth), 20))
+        page_offset = max(0, int(offset))
+        collected_offset = 0
+        stopped_by_limit = False
 
         def _walk(root: Path, depth: int) -> None:
-            if len(repos) >= max_repos or depth > max_depth or not root.is_dir():
+            nonlocal stopped_by_limit, collected_offset
+            if len(repos) >= cap or depth > depth_cap or not root.is_dir():
                 return
             if (root / ".git").exists():
                 key = str(root.resolve())
                 if key not in seen:
                     seen.add(key)
+                    if collected_offset < page_offset:
+                        collected_offset += 1
+                        return
+                    if len(repos) >= cap:
+                        stopped_by_limit = True
+                        return
                     branch = ""
                     dirty = 0
                     try:
@@ -258,8 +285,19 @@ class SystemManifest:
             "ports": self._collect_listening_ports(),
             "services": self._collect_services(),
         }
+        git_scan_metadata: dict[str, Any] = {}
         if include_git:
-            sections["git_repos"] = self._collect_git_repos()
+            repos = self._collect_git_repos()
+            sections["git_repos"] = repos
+            git_scan_metadata = {
+                "ok": True,
+                "root_count": len(self.git_roots),
+                "roots": [str(r) for r in self.git_roots],
+                "max_repos": self.git_max_repos,
+                "max_depth": self.git_max_depth,
+                "returned": len(repos),
+                "stale": False,
+            }
         if include_apps:
             sections["apps"] = self._collect_apps()
 
@@ -282,6 +320,7 @@ class SystemManifest:
             "updated_at": now,
             "elapsed_ms": elapsed_ms,
             "counts": {k: (len(v) if isinstance(v, list) else 1) for k, v in sections.items()},
+            "git_scan": git_scan_metadata,
         }
 
     def snapshot(self) -> dict[str, Any]:

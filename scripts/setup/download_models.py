@@ -84,6 +84,18 @@ def _download_ranges(spec: dict[str, Any], tmp: Path) -> None:
 
 def _download_http(spec: dict[str, Any], target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
+    required = int(spec.get("bytes") or 0)
+    if required > 0:
+        try:
+            usage = shutil.disk_usage(target.parent)
+            reserve_bytes = 1024 * 1024 * 1024
+            if usage.free <= reserve_bytes + required:
+                raise ValueError(
+                    f"Insufficient disk space before download: free={usage.free}, "
+                    f"required={required + reserve_bytes}"
+                )
+        except OSError as exc:
+            raise ValueError(f"Unable to inspect disk space before download: {exc}") from exc
     req = urllib.request.Request(spec["url"], headers={"User-Agent": "jarvis-one-setup/1.0"})
     with tempfile.TemporaryDirectory(dir=target.parent) as stage:
         tmp = Path(stage) / "artifact"

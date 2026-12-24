@@ -165,6 +165,22 @@ def test_from_settings_propagates_n_gpu_layers(tmp_path):
     assert registry.get("g-cpu").n_gpu_layers == 0
 
 
+def test_repository_gguf_backends_use_loopback_llama_swap():
+    import yaml
+    from pathlib import Path
+
+    settings_path = Path(__file__).resolve().parents[2] / "configs" / "jarvis.yaml"
+    settings = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    assert settings["model_backends"]["llama_swap"] == {
+        "enabled": True,
+        "base_url": "http://127.0.0.1:8080/v1",
+    }
+
+    registry = ChatBackendRegistry.from_settings(settings, include_kernel=False)
+    for name in ("gguf-fast", "gguf-lfm", "gguf-local", "gguf-brain", "gguf-coder", "gguf-thinker"):
+        assert registry.get(name).api_base == "http://127.0.0.1:8080/v1"
+
+
 def test_adaptive_max_loaded_ggufs(monkeypatch):
     monkeypatch.delenv("JARVIS_MAX_LOADED_GGUFS", raising=False)
     monkeypatch.setattr(chat_backends, "_available_ram_bytes", lambda: int(5.0 * (1024**3)))
@@ -175,6 +191,73 @@ def test_adaptive_max_loaded_ggufs(monkeypatch):
 
     reg = ChatBackendRegistry.from_settings({"model_backends": {"max_loaded_ggufs": "auto", "legacy": [{"name": "g", "path": "a.gguf"}]}}, include_kernel=False)
     assert reg.get("g").max_loaded is None
+
+
+def test_llama_swap_retries_http_500_then_succeeds(monkeypatch):
+    import httpx
+
+    completions = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal completions
+        if request.url.path.endswith("/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "gguf-local"}]})
+        if request.url.path.endswith("/v1/chat/completions"):
+            completions += 1
+            if completions == 1:
+                return httpx.Response(500, json={"error": "cold-load transient"})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Recovered answer"}}]})
+        return httpx.Response(404)
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(chat_backends.asyncio, "sleep", no_sleep)
+    backend = chat_backends.OpenAICompatChatBackend(
+        name="gguf-local",
+        base_url="http://127.0.0.1:8080/v1",
+        model="gguf-local",
+        _transport=httpx.MockTransport(handler),
+    )
+
+    result = asyncio.run(backend.generate("hello"))
+    assert result["content"] == "Recovered answer"
+    assert completions == 2
+
+
+def test_llama_swap_empty_reasoning_budget_response_is_rejected():
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "gguf-brain"}]})
+        if request.url.path.endswith("/v1/chat/completions"):
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {
+                            "content": "",
+                            "reasoning_content": "The model spent the complete budget reasoning.",
+                        }
+                    }]
+                },
+            )
+        return httpx.Response(404)
+
+    backend = chat_backends.OpenAICompatChatBackend(
+        name="gguf-brain",
+        base_url="http://127.0.0.1:8080/v1",
+        model="gguf-brain",
+        _transport=httpx.MockTransport(handler),
+    )
+
+    try:
+        asyncio.run(backend.generate("hello"))
+    except chat_backends.ChatBackendError as exc:
+        assert "empty response" in str(exc)
+    else:
+        raise AssertionError("empty response with exhausted reasoning budget was accepted")
 
 
 def test_openai_compat_and_gguf_delegation_with_mock_transport():

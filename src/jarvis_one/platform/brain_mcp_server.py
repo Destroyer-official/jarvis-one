@@ -180,6 +180,7 @@ BRAIN_TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "query": {"type": "string", "default": ""},
                 "memory_id": {"type": "string", "default": ""},
+                "node_id": {"type": "integer", "minimum": 1},
                 "entity": {"type": "string", "default": ""},
                 "slot": {"type": "string", "default": ""},
                 "category": {"type": "string", "default": ""},
@@ -361,11 +362,17 @@ class SingleOwnerBrainMCP:
             agent_id = str(args.get("agent_id") or "vscode").strip()
             eff_ring = _resolve_agent_trust_ring(agent_id, args.get("trust_ring"))
             mem_id = str(args.get("memory_id") or args.get("node_id") or "")
+            node_id_raw = args.get("node_id")
+            try:
+                node_id = int(node_id_raw) if node_id_raw is not None else None
+            except (TypeError, ValueError):
+                node_id = None
             async with self._write_lock:
                 return await asyncio.to_thread(
                     self.memory.brain_forget,
                     str(args.get("query") or ""),
                     memory_id=mem_id,
+                    node_id=node_id,
                     entity=str(args.get("entity") or ""),
                     slot=str(args.get("slot") or ""),
                     category=str(args.get("category") or ""),

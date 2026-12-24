@@ -26,6 +26,7 @@ def test_health_reports_kernel_and_memory(client):
     assert "memory" in payload
     assert "archival_vector" in payload["memory"]
     assert "gpu_offload_supported" in payload
+    assert "models" in payload
 
 
 def test_ready_and_metrics_endpoints(client):

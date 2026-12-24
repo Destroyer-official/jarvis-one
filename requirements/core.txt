@@ -39,13 +39,15 @@ Pillow
 numpy
 
 # ── Research / documents ────────────────────────────────────────────────────
-ddgs>=6.0.0
+ddgs>=9.16.1
 beautifulsoup4
 newspaper3k
 requests
 pypdf
 python-docx
 playwright>=1.40.0
+curl-cffi>=0.13.0
+trafilatura>=2.0.0
 arxiv>=2.0.0
 PyGithub>=2.0.0
 

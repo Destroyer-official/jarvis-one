@@ -95,6 +95,7 @@ def _cache_lock():
 
 
 _EMBEDDER_CACHE: dict[str, Any] = {}
+_LLAMA_SWAP_CLIENT_CACHE: dict[tuple[str, str], LlamaSwapEmbeddingClient] = {}
 
 
 class LlamaSwapEmbeddingClient:
@@ -152,12 +153,16 @@ class LlamaSwapEmbeddingClient:
         return 768
 
 
-def _llama_swap_embedder_ready(base_url: str = "http://127.0.0.1:8080/v1", model: str = "embedder") -> bool:
+def _llama_swap_embedder_ready(
+    base_url: str = "http://127.0.0.1:8080/v1",
+    model: str = "embedder",
+    timeout: float = 5.0,
+) -> bool:
     import json
     import urllib.request
 
     try:
-        with urllib.request.urlopen(f"{base_url.rstrip('/')}/models", timeout=0.6) as resp:
+        with urllib.request.urlopen(f"{base_url.rstrip('/')}/models", timeout=timeout) as resp:
             if resp.status != 200:
                 return False
             data = json.loads(resp.read().decode("utf-8"))
@@ -175,8 +180,18 @@ def load_sentence_transformer(model_path: str | Any, **kwargs: Any):
     mode = str(os.environ.get("JARVIS_EMBEDDER_MODE") or "auto").strip().lower()
     base_url = str(os.environ.get("JARVIS_LLAMA_SWAP_URL") or "http://127.0.0.1:8080/v1").strip()
     if mode in {"llama-swap", "auto"}:
-        if _llama_swap_embedder_ready(base_url):
-            return LlamaSwapEmbeddingClient(base_url=base_url)
+        key = (base_url.rstrip("/"), "embedder")
+        with _cache_lock():
+            client = _LLAMA_SWAP_CLIENT_CACHE.get(key)
+        if client is not None:
+            return client
+        if _llama_swap_embedder_ready(*key):
+            with _cache_lock():
+                client = _LLAMA_SWAP_CLIENT_CACHE.setdefault(
+                    key,
+                    LlamaSwapEmbeddingClient(base_url=key[0], model=key[1]),
+                )
+            return client
 
     resolved = str(model_path)
     try:

@@ -135,7 +135,9 @@ def test_run_reports_unready_router():
 
 def test_run_executes_pipeline_and_clamps_depth():
     plugin = make_plugin(max_depth=2)
-    pipeline = FakePipeline("final report")
+    source_url = "https://research.example/reference"
+    pipeline = FakePipeline(f"Final report citing {source_url}")
+    pipeline.sources = [{"title": "Reference", "url": source_url}]
     plugin.pipeline_factory = lambda router: pipeline
 
     result = asyncio.run(
@@ -145,9 +147,27 @@ def test_run_executes_pipeline_and_clamps_depth():
     assert result["available"] is True
     assert result["decision"] == "completed"
     assert result["depth"] == 2
-    assert result["report"] == "final report"
-    assert result["chars"] == len("final report")
+    assert result["report"] == f"Final report citing {source_url}"
+    assert result["chars"] == len(result["report"])
     assert pipeline.calls == [("quantum computing", 2)]
+
+
+def test_run_rejects_report_omitting_a_retrieved_source():
+    plugin = make_plugin(max_depth=2)
+    cited_url = "https://research.example/cited"
+    uncited_url = "https://research.example/uncited"
+    pipeline = FakePipeline(f"Report cites {cited_url}")
+    pipeline.sources = [
+        {"title": "Cited", "url": cited_url},
+        {"title": "Omitted", "url": uncited_url},
+    ]
+    plugin.pipeline_factory = lambda router: pipeline
+
+    result = asyncio.run(plugin._tool_run("quantum computing", approved=True))
+
+    assert result["available"] is False
+    assert result["decision"] == "incomplete_report"
+    assert result["uncited_sources"] == [uncited_url]
 
 
 def test_run_returns_pipeline_error_honestly():
@@ -236,6 +256,108 @@ def test_fetch_url_ssrf_and_html_extraction(monkeypatch):
     assert fetched["title"] == "Example Doc"
     assert "Hello JARVIS" in fetched["text"]
     assert "evil()" not in fetched["text"]
+
+
+def test_extract_pdf_text_preserves_page_boundaries(monkeypatch):
+    plugin = make_plugin()
+
+    class _FakePage:
+        def __init__(self, text):
+            self.text = text
+
+        def extract_text(self):
+            return self.text
+
+    class _FakeReader:
+        def __init__(self, payload):
+            self.pages = [_FakePage("Heading\nTable row"), _FakePage("Second page")]
+
+    monkeypatch.setitem(__import__("sys").modules, "pypdf", type("PypdfModule", (), {"PdfReader": _FakeReader}))
+
+    extracted = plugin._extract_pdf_text(b"%PDF-1.7")
+    assert "Page 1\nHeading\nTable row" in extracted
+    assert "Page 2\nSecond page" in extracted
+
+
+def test_fetch_url_follows_public_redirect_and_blocks_private_destination(monkeypatch):
+    import socket
+    from jarvis_one.plugins.research_deep import plugin as rd_mod
+
+    plugin = make_plugin()
+
+    def resolve(host, port, type=None):
+        ip = "127.0.0.1" if host == "internal.test" else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    monkeypatch.setattr(rd_mod.socket, "getaddrinfo", resolve)
+
+    class _FakeResp:
+        encoding = "utf-8"
+
+        def __init__(self, status_code, headers, text=""):
+            self.status_code = status_code
+            self.headers = headers
+            self.text = text
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self, chunk_size):
+            if self.text:
+                yield self.text.encode()
+
+    class _FakeClient:
+        responses = []
+        requests = []
+
+        def __init__(self, **kwargs):
+            self.responses = type(self).responses
+            self.requests = type(self).requests
+            self.index = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method, url, headers=None):
+            self.requests.append(url)
+            response = self.responses[self.index]
+            self.index += 1
+            return response
+
+    monkeypatch.setattr(rd_mod.httpx, "AsyncClient", _FakeClient)
+    _FakeClient.requests = []
+    _FakeClient.responses = [
+        _FakeResp(307, {"location": "/latest", "content-type": "text/plain"}),
+        _FakeResp(200, {"content-type": "text/plain"}, "Final document"),
+    ]
+
+    followed = asyncio.run(
+        plugin._tool_fetch_url(url="https://example.com/start", approved=True)
+    )
+    assert followed["ok"] is True
+    assert followed["url"] == "https://example.com/latest"
+    assert followed["text"] == "Final document"
+    assert _FakeClient.requests == [
+        "https://example.com/start",
+        "https://example.com/latest",
+    ]
+
+    _FakeClient.requests = []
+    _FakeClient.responses = [
+        _FakeResp(302, {"location": "http://internal.test/private"}),
+    ]
+    blocked = asyncio.run(
+        plugin._tool_fetch_url(url="https://example.com/start", approved=True)
+    )
+    assert blocked["decision"] == "blocked_ssrf"
+    assert blocked["url"] == "http://internal.test/private"
+    assert _FakeClient.requests == ["https://example.com/start"]
 
 
 def test_transient_empty_search_recovers_with_attributed_source(monkeypatch):

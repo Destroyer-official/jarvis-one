@@ -111,6 +111,25 @@ class WebResearchPipeline:
 
     def _real_web_search(self, query: str) -> List[Dict[str, str]]:
         """Perform real web search using SearchAgent."""
+        try:
+            import asyncio
+            from jarvis_one.platform.paths import DATA_DIR
+            from jarvis_one.platform.research_swarm import ParallelSearchRouter
+
+            intent = "news" if any(
+                token in query.lower()
+                for token in ("latest", "today", "live", "breaking", "news")
+            ) else "docs"
+            router = ParallelSearchRouter(cache_db=DATA_DIR / "external_sources.sqlite")
+            rows = asyncio.run(router.search(query, intent=intent, limit=3))
+            if rows:
+                return [
+                    {"title": row.title, "url": row.url, "snippet": row.snippet}
+                    for row in rows
+                ]
+        except Exception as exc:
+            logger.warning(f"ParallelSearchRouter failed: {exc}")
+
         search_agent = self._get_search_agent()
         if not search_agent:
             logger.warning("Search agent unavailable for web research")

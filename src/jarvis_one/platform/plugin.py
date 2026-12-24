@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from .events import Event, EventBus
 
@@ -55,6 +55,8 @@ class PluginContext:
     models: Any = None
     safety: Any = None
     logger: Any = None
+    config: Any = None
+    folder: Optional[str] = None
     # Set by PluginRegistry: resolve/execute another plugin's tool by name.
     # The scheduler plugin uses these to run stored jobs safely.
     tool_resolver: Any = None

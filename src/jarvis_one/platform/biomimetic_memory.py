@@ -661,7 +661,9 @@ class BiomimeticMemory:
         return {
             "ok": True,
             "forgotten_node_ids": forgotten_nodes,
+            "forgotten_nodes": forgotten_nodes,
             "forgotten_triple_ids": forgotten_triples,
+            "forgotten_triples": forgotten_triples,
             "tombstoned_count": len(tombstoned),
         }
 
@@ -830,7 +832,10 @@ class BiomimeticMemory:
             lex_scores: dict[int, float] = {}
             for r in rows:
                 nid = int(r["id"])
-                c_toks = _tokens(f"{r['entity']} {r['slot']} {r['content']}")
+                c_toks = _tokens(
+                    f"{r['entity']} {r['slot']} {r['source_agent']} "
+                    f"{r['room']} {r['content']}"
+                )
                 lex = _jaccard(q_toks, c_toks) if q_toks else 0.25
                 if q_toks and str(query).strip().lower() in str(r["content"]).lower():
                     lex = max(lex, 0.55)

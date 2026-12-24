@@ -21,7 +21,7 @@ import re
 import socket
 import time
 from typing import Any, Callable, Mapping, Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 import yaml
@@ -131,8 +131,9 @@ class ResearchDeepPlugin(JarvisPlugin):
                 name="research.deep_run",
                 description=(
                     "Run an approval-gated deep web research loop: generate "
-                    "queries, search, extract and synthesize a report. Requires "
-                    "a ready local model and network access."
+                    "queries, search, extract and synthesize a report citing "
+                    "every retrieved source. Requires a ready local model and "
+                    "network access."
                 ),
                 handler=self._tool_run,
                 parameters={
@@ -282,6 +283,39 @@ class ResearchDeepPlugin(JarvisPlugin):
         report = str(report or "")
         if not report.strip():
             return {"available": False, "decision": "empty_report", "reason": "No report generated"}
+        sources = list(getattr(pipeline, "sources", []) or [])
+        if not sources:
+            return {
+                "available": False,
+                "decision": "incomplete_report",
+                "reason": "research pipeline returned no source metadata",
+                "topic": topic,
+                "report": report,
+            }
+        source_urls = [
+            str(source.get("url") or "").strip()
+            for source in sources
+            if isinstance(source, Mapping)
+        ]
+        if len(source_urls) != len(sources) or any(not url for url in source_urls):
+            return {
+                "available": False,
+                "decision": "incomplete_report",
+                "reason": "research pipeline returned malformed source metadata",
+                "topic": topic,
+                "report": report,
+            }
+        uncited_sources = list(dict.fromkeys(url for url in source_urls if url not in report))
+        if uncited_sources:
+            return {
+                "available": False,
+                "decision": "incomplete_report",
+                "reason": "report omitted one or more retrieved source citations",
+                "topic": topic,
+                "sources": sources,
+                "uncited_sources": uncited_sources,
+                "report": report,
+            }
         duration = int((time.perf_counter() - started) * 1000)
         await self._publish(
             "research.deep_completed",
@@ -293,7 +327,7 @@ class ResearchDeepPlugin(JarvisPlugin):
             "topic": topic,
             "depth": depth_used,
             "backend": (status.get("available") or [None])[0],
-            "sources": list(getattr(pipeline, "sources", [])),
+            "sources": sources,
             "chars": len(report),
             "duration_ms": duration,
             "report": report,
@@ -338,6 +372,23 @@ class ResearchDeepPlugin(JarvisPlugin):
         cleaned = html.unescape(re.sub(r"\s+", " ", cleaned)).strip()
         return title, cleaned
 
+    @staticmethod
+    def _extract_pdf_text(payload: bytes) -> str:
+        try:
+            from io import BytesIO
+            from pypdf import PdfReader
+
+            reader = PdfReader(BytesIO(payload))
+            pages = []
+            for index, page in enumerate(reader.pages, start=1):
+                text = str(page.extract_text() or "").strip()
+                if text:
+                    pages.append(f"Page {index}\n{text}")
+            return "\n\n".join(pages).strip()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("PDF text extraction failed: %s", exc)
+            return ""
+
     async def _tool_fetch_url(
         self,
         url: str = "",
@@ -369,34 +420,110 @@ class ResearchDeepPlugin(JarvisPlugin):
 
         async def download():
             async with httpx.AsyncClient(timeout=req_timeout, follow_redirects=False) as client:
-                async with client.stream("GET", valid_url, headers={"User-Agent": "JARVIS-ONE/1.0"}) as response:
-                    body = bytearray()
-                    async for chunk in response.aiter_bytes(chunk_size=65536):
-                        if len(body) + len(chunk) > 2 * 1024 * 1024:
-                            raise ValueError("Document exceeds 2 MiB download limit")
-                        body.extend(chunk)
-                    return response, body.decode(response.encoding or "utf-8", errors="replace")
+                current_url = valid_url
+                for redirect_count in range(6):
+                    async with client.stream(
+                        "GET",
+                        current_url,
+                        headers={"User-Agent": "JARVIS-ONE/1.0"},
+                    ) as response:
+                        if response.status_code in {301, 302, 303, 307, 308}:
+                            location = str(response.headers.get("location") or "").strip()
+                            if not location:
+                                return {
+                                    "available": False,
+                                    "decision": "redirect_invalid",
+                                    "reason": "Redirect response did not include a Location header",
+                                    "url": current_url,
+                                    "status_code": response.status_code,
+                                }
+                            if redirect_count == 5:
+                                return {
+                                    "available": False,
+                                    "decision": "too_many_redirects",
+                                    "reason": "Document exceeded the five-redirect limit",
+                                    "url": current_url,
+                                    "status_code": response.status_code,
+                                }
+                            next_url = urljoin(current_url, location)
+                            try:
+                                checked_url, redirect_error = await asyncio.wait_for(
+                                    asyncio.to_thread(
+                                        self._validate_public_http_url,
+                                        next_url,
+                                    ),
+                                    timeout=5,
+                                )
+                            except (ValueError, OSError, asyncio.TimeoutError) as exc:
+                                return {
+                                    "available": False,
+                                    "decision": "blocked_ssrf",
+                                    "reason": str(exc) or "Redirect destination validation timed out",
+                                    "url": next_url,
+                                    "status_code": response.status_code,
+                                }
+                            if checked_url is None:
+                                return {
+                                    "available": False,
+                                    "decision": "blocked_ssrf",
+                                    "reason": redirect_error,
+                                    "url": next_url,
+                                    "status_code": response.status_code,
+                                }
+                            current_url = checked_url
+                            continue
+
+                        body = bytearray()
+                        async for chunk in response.aiter_bytes(chunk_size=65536):
+                            if len(body) + len(chunk) > 20 * 1024 * 1024:
+                                raise ValueError("Document exceeds 20 MiB download limit")
+                            body.extend(chunk)
+                        return (
+                            response,
+                            bytes(body),
+                            current_url,
+                        )
+                raise RuntimeError("Redirect loop exited without a final response")
 
         try:
-            resp, raw_text = await asyncio.wait_for(download(), timeout=req_timeout)
+            fetched = await asyncio.wait_for(download(), timeout=req_timeout)
         except asyncio.TimeoutError:
             return {"available": False, "decision": "timeout", "reason": "Document download timed out"}
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "decision": "error", "reason": f"{type(exc).__name__}: {exc}", "url": valid_url}
+        if isinstance(fetched, Mapping):
+            return dict(fetched)
+        resp, raw_body, final_url = fetched
         content_type = str(resp.headers.get("content-type") or "")
-        if "html" in content_type.lower() or "<html" in raw_text[:400].lower():
-            title, extracted = self._extract_html_text(raw_text)
+        raw_text = raw_body.decode(resp.encoding or "utf-8", errors="replace")
+        if "application/pdf" in content_type.lower() or raw_body[:5].lstrip().startswith(b"%PDF"):
+            extracted = self._extract_pdf_text(raw_body)
+            if not extracted:
+                return {
+                    "available": False,
+                    "decision": "pdf_extract_failed",
+                    "reason": "PDF text extraction failed or returned no text",
+                    "url": final_url,
+                    "status_code": resp.status_code,
+                    "content_type": content_type,
+                }
+            title = ""
         else:
-            title, extracted = "", re.sub(r"\s+", " ", raw_text).strip()
+            title = ""
+            extracted = ""
+            if "html" in content_type.lower() or "<html" in raw_text[:400].lower():
+                title, extracted = self._extract_html_text(raw_text)
+            else:
+                extracted = re.sub(r"\s+", " ", raw_text).strip()
         truncated = len(extracted) > cap
         page_text = extracted[:cap]
         from jarvis_one.platform.injection_guard import TrustLevel, scan_content, wrap_untrusted
 
-        xpia = scan_content(page_text, origin=f"web:{valid_url}", trust_level=TrustLevel.UNTRUSTED_DATA)
+        xpia = scan_content(page_text, origin=f"web:{final_url}", trust_level=TrustLevel.UNTRUSTED_DATA)
         return {
             "available": True,
             "ok": 200 <= resp.status_code < 300,
-            "url": valid_url,
+            "url": final_url,
             "status_code": resp.status_code,
             "content_type": content_type,
             "title": title,
@@ -406,7 +533,7 @@ class ResearchDeepPlugin(JarvisPlugin):
             "xpia_flagged": xpia.flagged,
             "xpia_risk_score": round(xpia.risk_score, 3),
             "xpia_findings": [f.to_dict() for f in xpia.findings],
-            "tagged_text": wrap_untrusted(page_text, origin=f"web:{valid_url}"),
+            "tagged_text": wrap_untrusted(page_text, origin=f"web:{final_url}"),
         }
 
     async def _publish(self, event_type: str, payload: dict[str, Any]) -> None:

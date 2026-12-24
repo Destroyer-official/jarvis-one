@@ -146,7 +146,9 @@ def test_shell_delete_defense_and_safe_delete_prompt(tmp_path: Path, monkeypatch
     assert len(trashed) == 1
 
 
-def test_semantic_temporal_history_procedural_reflexion_and_downrank(tmp_path: Path) -> None:
+def test_semantic_temporal_history_procedural_reflexion_and_downrank(
+    tmp_path: Path,
+) -> None:
     store = SemanticStore(db_path=str(tmp_path / "sem.sqlite"))
     assert store.add_fact("user", "editor", "VSCode")
     assert store.add_fact("user", "editor", "Cursor")

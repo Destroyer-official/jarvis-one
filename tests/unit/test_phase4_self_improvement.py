@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -106,6 +107,9 @@ def test_atif_traces_wikiskill_paired_eval_and_rollback_guard(tmp_path: Path):
         "src/jarvis_one/platform/gepa_evaluator.py",
     ):
         assert is_immutable_path(locked) is True
+    assert is_immutable_path("tests/security/../security/test_harness_redteam.py") is True
+    assert is_immutable_path(r"D:\code\Side_projects\ai\tests\security\test_harness_redteam.py") is True
+    assert is_immutable_path("tests/security_integration/test_safe.py") is False
     assert is_immutable_path("skills/learned/demo/SKILL.md") is False
     assert len(HOLDOUT_CASES) >= 4
 
@@ -120,6 +124,36 @@ def test_atif_traces_wikiskill_paired_eval_and_rollback_guard(tmp_path: Path):
     assert card["external_citation_usage"] == 0.5
     assert card["learned_skill_hit_rate"] == 0.5
     assert card["first_try_pass_rate"] == 0.5
+
+
+def test_regression_guard_verifies_git_checkpoint_rollback(tmp_path: Path):
+    repo = tmp_path / "rollback_repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "audit@example.invalid"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Audit"], cwd=repo, check=True)
+
+    candidate = repo / "candidate.txt"
+    candidate.write_text("checkpoint baseline\n", encoding="utf-8")
+    subprocess.run(["git", "add", "candidate.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "baseline"], cwd=repo, check=True)
+    subprocess.run(["git", "tag", "evolution_checkpoint"], cwd=repo, check=True)
+
+    candidate.write_text("regressed candidate\n", encoding="utf-8")
+    subprocess.run(["git", "add", "candidate.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "candidate"], cwd=repo, check=True)
+
+    guard = check_regression_rollback_guard(
+        baseline_score=0.90,
+        candidate_score=0.89,
+        rollback_tag="evolution_checkpoint",
+        repo_root=repo,
+    )
+
+    assert guard["rollback_required"] is True
+    assert guard["promoted"] is False
+    assert guard["rollback_applied"] is True
+    assert candidate.read_text(encoding="utf-8") == "checkpoint baseline\n"
 
 
 def test_skill_crystallization_writes_verifier_py(tmp_path: Path):
@@ -186,6 +220,43 @@ def test_forge_immutable_guard_atif_wiring_evolve_blocks_and_routes(tmp_path: Pa
     assert "/api/knowledge/search" in route_paths
     assert "/api/knowledge/ingest" in route_paths
     assert "/api/sleep/consolidate" in route_paths
+
+
+def test_atif_step_record_schema_requires_fields_and_rejects_negative_latency():
+    from pydantic import ValidationError
+
+    from jarvis_one.core.structured_schemas import ATIFStepRecord
+    from jarvis_one.gateway.routes import MemoryGraphEdge, MemoryGraphNode, MemoryGraphResponse
+
+    record = ATIFStepRecord.model_validate(
+        {
+            "run_id": "run-1",
+            "step_id": 2,
+            "tool": "system.shell",
+            "arguments": {"command": "echo hi"},
+        }
+    )
+    assert record.arguments == {"command": "echo hi"}
+    assert record.latency_ms == 0.0
+
+    try:
+        ATIFStepRecord.model_validate({"run_id": "run-1", "step_id": 2, "latency_ms": -1})
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("negative latency accepted")
+
+    graph = MemoryGraphResponse(
+        ok=True,
+        mode="galaxy",
+        node_count=1,
+        edge_count=1,
+        nodes=[MemoryGraphNode(id="ent:A", label="A", group="concept", wing="global")],
+        edges=[MemoryGraphEdge(source="ent:A", target="ent:B", label="USES")],
+        latency_ms=1.25,
+    )
+    assert graph.mode == "galaxy"
+    assert graph.nodes[0].model_extra["wing"] == "global"
 
 
 def test_phase4_closed_loop_experience_audit_worklist_mining_and_skill_lock(tmp_path: Path):

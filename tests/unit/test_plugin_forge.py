@@ -18,6 +18,7 @@ def test_validate_plugin_name_rules():
 
 def test_scan_code_safety():
     assert forge.scan_code_safety("import logging\nX = 1\n")["ok"] is True
+    assert forge.scan_code_safety("import sqlite3\n")["ok"] is True
     bad = forge.scan_code_safety("import os\nos.system('ls')\n")
     assert bad["ok"] is False
     assert any("os" in f for f in bad["findings"])
@@ -185,6 +186,41 @@ def test_scan_bans_subprocess_creation_and_getattr():
     assert shell["ok"] is False
     dyn = forge.scan_code_safety("x = getattr(__import__('os'), 'sy' + 'stem')\n")
     assert dyn["ok"] is False
+
+
+def test_forge_allows_local_utility_stdlib_imports_and_context(tmp_path):
+    code = (
+        "from typing import Any\n"
+        "import csv, sqlite3, hashlib\n"
+        "from jarvis_one.platform.plugin import JarvisPlugin, PluginContext, ToolSpec\n"
+        "class UtilityProbePlugin(JarvisPlugin):\n"
+        "    name = 'utility_probe'\n"
+        "    async def setup(self, context: PluginContext) -> None:\n"
+        "        self.folder = context.folder\n"
+        "        self.config = context.config\n"
+        "    def tools(self):\n"
+        "        return [ToolSpec('utility_probe.digest', 'Digest text', self._digest, safety='safe')]\n"
+        "    async def _digest(self, text: str = 'forge') -> dict[str, Any]:\n"
+        "        return {'digest': hashlib.sha256(text.encode()).hexdigest(), 'folder': self.folder, 'configured': isinstance(self.config, dict), 'csv': csv.__name__, 'sqlite': sqlite3.__name__}\n"
+    )
+    result = forge.scaffold_plugin(
+        "utility_probe",
+        "Local utility probe",
+        "probe",
+        plugins_dir=tmp_path / "plugins",
+        tests_dir=tmp_path / "tests",
+        code=code,
+    )
+    assert result["ok"] is True
+    validation = forge.validate_plugin_dir(
+        tmp_path / "plugins" / "utility_probe",
+        require_capability=True,
+    )
+    assert validation["ok"] is True
+    assert validation["capability_verified"] is True
+    assert validation["capability"]["result"]["digest"]
+    assert validation["capability"]["result"]["folder"] == "."
+    assert validation["capability"]["result"]["configured"] is True
 
 
 def test_builtin_plugins_protected_and_upgrade_with_rollback(tmp_path):

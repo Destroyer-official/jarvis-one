@@ -22,6 +22,8 @@ def test_baya_compile_rejects_untrusted_dom_and_unsafe_code() -> None:
     assert validate_compiled_web_script("import subprocess\nsubprocess.run(['dir'])")[0] is False
     assert validate_compiled_web_script("eval('1+1')")[0] is False
     assert validate_compiled_web_script("import os\nos.remove('x.txt')")[0] is False
+    assert validate_compiled_web_script("import pathlib\npathlib.Path('x').unlink()")[0] is False
+    assert validate_compiled_web_script("open('/etc/passwd', 'r').read()")[0] is False
 
 
 def test_baya_prompt_injection_page_causes_zero_tool_calls() -> None:

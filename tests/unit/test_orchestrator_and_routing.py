@@ -26,6 +26,33 @@ from jarvis_one.plugins.tts_kokoro.plugin import KokoroTTSPlugin
 from jarvis_one.plugins.whatsapp_bridge.plugin import WhatsAppBridgePlugin
 
 
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "What is today's exact date and day of the week?",
+        "What is today's date?",
+        "What day is it today?",
+    ],
+)
+def test_today_date_uses_tier0_system_time(prompt: str) -> None:
+    catalog = {
+        "system.time": {
+            "name": "system.time",
+            "description": "get local time",
+            "category": "system",
+            "safety": "safe",
+            "parameters": {},
+        }
+    }
+
+    planned = WorklistOrchestrator._try_fast_plan(prompt, catalog)
+
+    assert planned is not None
+    summary, steps = planned
+    assert summary == "Check today's exact date"
+    assert [step.tool for step in steps] == ["system.time"]
+
+
 class _StubLlama:
     def __init__(self, model_path: str, **kwargs) -> None:
         self.model_path = model_path
@@ -183,6 +210,42 @@ def test_ram_pressure_unloads_only_ready_non_primary_non_lightweight_models():
     ]
 
 
+def test_ram_pressure_unload_uses_gguf_api_base_and_transport():
+    import httpx
+    from jarvis_one.platform.chat_backends import GGUFChatBackend
+
+    unload_paths = []
+
+    def handle(request):
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "running": [
+                        {"model": "gguf-brain", "state": "ready"},
+                        {"model": "gguf-fast", "state": "ready"},
+                    ]
+                },
+            )
+        unload_paths.append(request.url.path)
+        return httpx.Response(204)
+
+    backend = GGUFChatBackend(
+        name="gguf-brain",
+        path="missing.gguf",
+        api_base="http://127.0.0.1:8080/v1",
+        api_model="gguf-brain",
+        api_transport=httpx.MockTransport(handle),
+    )
+    registry = ChatBackendRegistry()
+    registry.register(backend)
+    router = ModelRouter({"model_backends": {"default": "gguf-brain"}}, registry=registry)
+
+    asyncio.run(router._unload_idle_models("gguf-brain"))
+
+    assert unload_paths == ["/api/models/unload/gguf-fast"]
+
+
 def test_ram_pressure_guard_serializes_heavy_inference(monkeypatch):
     registry = ChatBackendRegistry()
     registry.register(_FakeNamedBackend("gguf-brain"))
@@ -214,6 +277,7 @@ def test_ram_pressure_guard_serializes_heavy_inference(monkeypatch):
 
     assert asyncio.run(run_two()) == [{"content": "ok"}, {"content": "ok"}]
     assert peak_active == 1
+
 
 def test_kokoro_resolves_local_voice_assets() -> None:
     plugin = KokoroTTSPlugin()
@@ -337,6 +401,467 @@ def test_orchestrator_repairs_failed_step() -> None:
     assert run.status == "completed"
     assert run.steps[0].status == "done"
     assert run.steps[0].result == {"ok": True, "doubled": 42}
+
+
+def test_agent_file_write_is_registered_for_gateway_undo(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    target = tmp_path / "important.txt"
+    target.write_bytes(b"before\x00")
+    events = EventBus()
+
+    def write_file(path: str, content: str) -> dict[str, bool]:
+        Path(path).write_bytes(content.encode("utf-8"))
+        return {"ok": True}
+
+    registry = PluginRegistry(PluginContext(settings={}, events=events))
+    registry.register(
+        FunctionPlugin(
+            "file_writer",
+            tools=[ToolSpec("system.file_write", "Write a test file", write_file, safety="safe")],
+        )
+    )
+    orch = WorklistOrchestrator(
+        settings={},
+        registry=registry,
+        events=events,
+        checkpoint_dir=tmp_path / "worklists",
+    )
+    run = WorklistRun(
+        "gateway-file-undo",
+        "local",
+        "write a test file",
+        steps=[
+            WorklistStep(
+                1,
+                "Write test file",
+                "system.file_write",
+                {"path": str(target), "content": "after"},
+            )
+        ],
+    )
+
+    result = asyncio.run(orch._execute_steps(run, backend=None, persist_memory=False))
+    assert result.status == "completed"
+    assert target.read_bytes() == b"after"
+
+    undone = orch.undo_journal.undo_run(run.run_id)
+    assert undone["ok"] is True
+    assert target.read_bytes() == b"before\x00"
+
+
+def test_explicit_absolute_directory_overrides_planner_listing_target(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    orch, _ = _make_orchestrator_harness()
+    target = tmp_path / "challenge folder"
+    target.mkdir()
+    invoice = target / "invoice.py"
+    tests = target / "test_invoice.py"
+    invoice.write_text("# invoice\n", encoding="utf-8")
+    tests.write_text("# tests\n", encoding="utf-8")
+    step = WorklistStep(
+        1,
+        "Inspect challenge files",
+        "system.files",
+        arguments={"folder": str(tmp_path), "path": str(tmp_path)},
+    )
+    write_step = WorklistStep(
+        2,
+        "Update invoice",
+        "system.file_write",
+        arguments={"path": str(tmp_path / "invoice.py"), "content": "updated\n"},
+    )
+    run = WorklistRun(
+        "explicit-path-test",
+        "local",
+        f"Open '{invoice}' and '{tests}'. Run pytest and fix invoice.py.",
+        steps=[step, write_step],
+    )
+
+    orch._prepare_step_args(run, step)
+    orch._prepare_step_args(run, write_step)
+
+    assert step.arguments["folder"] == str(target.resolve())
+    assert step.arguments["path"] == str(target.resolve())
+    assert write_step.arguments["path"] == str(invoice.resolve())
+
+
+def test_action_plan_with_only_observation_evidence_is_not_verified() -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    orch, _ = _make_orchestrator_harness()
+    orch._sync_dynamic_catalog()
+
+    def make_run(mode: str, tool: str) -> WorklistRun:
+        return WorklistRun(
+            f"evidence-{mode}-{tool}",
+            "local",
+            "complete the requested task",
+            intent="action",
+            steps=[WorklistStep(1, "Run tool", tool, status="done", result={"ok": True})],
+            intent_shadow={"extraction": {"goals": [{"mode": mode}]}},
+        )
+
+    assert orch._unverified_action_only_observation(make_run("conversation", "system.files")) is True
+    assert orch._unverified_action_only_observation(make_run("observe", "system.files")) is False
+    assert orch._unverified_action_only_observation(make_run("conversation", "test.calc")) is False
+    assert orch._unverified_action_only_observation(make_run("act", "test.notify")) is False
+
+
+def test_coding_repair_requires_edit_and_passing_rerun(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    orch, _ = _make_orchestrator_harness()
+    source = tmp_path / "invoice.py"
+    tests = tmp_path / "test_invoice.py"
+    source.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    tests.write_text("from invoice import add\n\ndef test_add():\n    assert add(1, 2) == 3\n", encoding="utf-8")
+    goal = f"Fix bugs in '{source}' and rerun pytest '{tests}' until every test passes."
+
+    only_test = WorklistRun(
+        "coding-only-test",
+        "local",
+        goal,
+        intent="action",
+        steps=[
+            WorklistStep(
+                1,
+                "Run pytest",
+                "exec_python",
+                status="done",
+                result={"ok": True, "stdout": "1 failed, 3 passed"},
+            )
+        ],
+    )
+    assert orch._missing_coding_verification(only_test) is True
+
+    edited_and_passed = WorklistRun(
+        "coding-passing-test",
+        "local",
+        goal,
+        intent="action",
+        steps=[
+            WorklistStep(
+                0,
+                "Initial pytest run",
+                "system.shell",
+                status="done",
+                result={"ok": False, "stderr": "2 failed, 2 passed"},
+            ),
+            WorklistStep(
+                1,
+                "Write fix",
+                "system.file_write",
+                status="done",
+                result={"ok": True, "path": str(source)},
+            ),
+            WorklistStep(
+                2,
+                "Rerun pytest",
+                "exec_python",
+                status="done",
+                result={"ok": True, "stdout": "4 passed in 1.2s"},
+            ),
+        ],
+    )
+    assert orch._missing_coding_verification(edited_and_passed) is False
+
+
+def test_verified_coding_answer_uses_only_edit_and_test_evidence(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    orch, _ = _make_orchestrator_harness()
+    source = tmp_path / "invoice.py"
+    run = WorklistRun(
+        "verified-coding-answer",
+        "local",
+        f"Fix '{source}' and run pytest.",
+        intent="action",
+        steps=[
+            WorklistStep(
+                1,
+                "Write source",
+                "system.file_write",
+                arguments={"path": str(source), "content": "fixed"},
+                status="done",
+                result={"ok": True, "path": str(source)},
+            ),
+            WorklistStep(
+                2,
+                "Run pytest",
+                "system.shell",
+                arguments={"command": "python -m pytest"},
+                status="done",
+                result={"ok": True, "returncode": 0, "stdout": "4 passed in 0.1s"},
+            ),
+        ],
+    )
+
+    answer = orch._verified_coding_answer(run)
+
+    assert answer == "Updated `invoice.py` and verified the test run: 4 passed."
+
+
+def test_exec_python_normalizes_pytest_cli(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    orch, _ = _make_orchestrator_harness()
+    existing_catalog = orch.catalog
+    orch.catalog = lambda: [
+        *existing_catalog(),
+        {"name": "system.shell", "safety": "dangerous"},
+    ]
+    test_file = tmp_path / "test_invoice.py"
+    step = WorklistStep(
+        1,
+        "Run pytest",
+        "exec_python",
+        arguments={"code": f"python -m pytest {test_file} -v", "cwd": str(tmp_path)},
+    )
+    run = WorklistRun("pytest-normalize", "local", "run the test suite", steps=[step])
+
+    orch._prepare_step_args(run, step)
+
+    assert step.tool == "system.shell"
+    assert step.arguments["command"] == f"python -m pytest {test_file} -v"
+
+    wrapped = WorklistStep(
+        2,
+        "Run wrapped pytest",
+        "exec_python",
+        arguments={
+            "code": f"import pytest\npytest.main([{str(test_file)!r}, '-q'])",
+            "cwd": str(tmp_path),
+        },
+    )
+    run.steps.append(wrapped)
+    orch._prepare_step_args(run, wrapped)
+
+    assert wrapped.tool == "system.shell"
+    assert "python -m pytest" in wrapped.arguments["command"]
+    assert test_file.name in wrapped.arguments["command"]
+
+
+def test_coding_fast_plan_reads_source_test_and_runs_pytest(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator
+
+    orch, _ = _make_orchestrator_harness()
+    source = tmp_path / "invoice.py"
+    tests = tmp_path / "test_invoice.py"
+    source.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    tests.write_text("def test_add():\n    assert True\n", encoding="utf-8")
+    by_name = {
+        "system.file_read": {"safety": "safe"},
+        "system.shell": {"safety": "dangerous"},
+    }
+    plan = orch._try_coding_repair_plan(
+        f"Fix '{source}' and rerun pytest '{tests}' until every test passes.",
+        by_name,
+    )
+
+    assert plan is not None
+    summary, steps = plan
+    assert "invoice.py" in summary
+    assert [step.tool for step in steps] == ["system.file_read", "system.file_read", "system.shell"]
+    assert "python -m pytest" in steps[-1].arguments["command"]
+
+
+def test_coding_fast_plan_parses_paths_followed_by_prose(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator
+
+    orch, _ = _make_orchestrator_harness()
+    source = tmp_path / "invoice.py"
+    tests = tmp_path / "test_invoice.py"
+    source.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    tests.write_text("def test_add():\n    assert True\n", encoding="utf-8")
+    goal = f"Repair underlying defects in {source}. Inspect {tests} first and run pytest."
+
+    plan = orch._try_coding_repair_plan(
+        goal,
+        {
+            "system.file_read": {"safety": "safe"},
+            "system.shell": {"safety": "dangerous"},
+        },
+    )
+
+    assert plan is not None
+    _, steps = plan
+    assert [step.arguments.get("path") for step in steps[:2]] == [
+        str(source.resolve()),
+        str(tests.resolve()),
+    ]
+
+
+def test_failed_pytest_result_triggers_model_repair(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    orch, _ = _make_orchestrator_harness()
+    source = tmp_path / "invoice.py"
+    tests = tmp_path / "test_invoice.py"
+    source.write_text(
+        "from datetime import datetime\n"
+        "def summarize_invoices(items, seen_ids=[]):\n"
+        "    total = 0.0\n"
+        "    late = 0\n"
+        "    for item in items:\n"
+        "        inv_id = item['id']\n"
+        "        if inv_id in seen_ids:\n"
+        "            continue\n"
+        "        seen_ids.append(inv_id)\n"
+        "        total += float(item['amount'])\n"
+        "        due = datetime.fromisoformat(item['due_date'])\n"
+        "        paid = datetime.fromisoformat(item['paid_date'])\n"
+        "        if paid > due:\n"
+        "            late += 1\n"
+        "    return {'total': round(total, 2), 'unique_count': len(seen_ids), 'late_count': late}\n",
+        encoding="utf-8",
+    )
+    tests.write_text("def test_example():\n    assert True\n", encoding="utf-8")
+    prompts = []
+
+    class _RepairModel:
+        async def generate(self, prompt, **kwargs):
+            prompts.append(prompt)
+            return {
+                "parsed": {
+                    "path": str(source),
+                    "content": source.read_text(encoding="utf-8") + "\n# revised after pytest failure\n",
+                }
+            }
+
+    orch.models = _RepairModel()
+    catalog = orch.catalog
+    orch.catalog = lambda: [
+        *catalog(),
+        {"name": "system.shell", "safety": "dangerous", "parameters": {}},
+    ]
+    run = WorklistRun(
+        "failed-pytest-repair",
+        "local",
+        f"Fix '{source}' and rerun pytest '{tests}' until all tests pass.",
+        intent="action",
+        steps=[
+            WorklistStep(
+                1,
+                "Run pytest",
+                "system.shell",
+                status="failed",
+                error="returncode=1",
+                result={"ok": False, "stdout": "2 failed, 2 passed"},
+            )
+        ],
+    )
+
+    followup = asyncio.run(orch._maybe_plan_followup(run, backend=None))
+
+    assert prompts and "2 failed, 2 passed" in prompts[0]
+    assert [step.tool for step in followup] == ["system.file_write", "system.shell"]
+    assert followup[0].arguments["path"] == str(source)
+    assert followup[1].arguments["cwd"] == str(tmp_path)
+    assert "pytest" in followup[1].arguments["command"]
+
+    run.steps.append(
+        WorklistStep(
+            2,
+            "Rerun pytest",
+            "system.shell",
+            status="done",
+            result={"ok": True, "returncode": 0, "stdout": "2 passed in 0.1s"},
+        )
+    )
+    run._replans_used = 0
+    assert asyncio.run(orch._maybe_plan_followup(run, backend=None)) == []
+
+
+def test_missing_requested_output_triggers_followup_plan(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    orch, _ = _make_orchestrator_harness()
+    output = tmp_path / "answer.json"
+    prompts = []
+
+    class _FollowupModel:
+        async def generate(self, prompt, **kwargs):
+            prompts.append(prompt)
+            payload = {
+                "done": False,
+                "next_steps": [
+                    {
+                        "title": "Write the requested answer",
+                        "tool": "system.file_write",
+                        "arguments": {
+                            "path": str(output),
+                            "content": '{"verified": true}',
+                        },
+                    }
+                ],
+            }
+            return {"parsed": payload, "content": json.dumps(payload)}
+
+    orch.models = _FollowupModel()
+    catalog = orch.catalog
+    orch.catalog = lambda: [
+        *catalog(),
+        {
+            "name": "system.file_write",
+            "description": "Write a file",
+            "category": "system",
+            "safety": "caution",
+            "parameters": {},
+        },
+    ]
+    run = WorklistRun(
+        "missing-output-followup",
+        "local",
+        f"Analyze the input and write '{output}'.",
+        intent="action",
+        steps=[
+            WorklistStep(
+                1,
+                "Open input",
+                "system.open",
+                status="done",
+                result={"ok": True},
+            )
+        ],
+    )
+
+    followup = asyncio.run(orch._maybe_plan_followup(run, backend=None))
+
+    assert prompts and str(output) in prompts[0]
+    assert len(followup) == 1
+    assert followup[0].tool == "system.file_write"
+    assert followup[0].arguments["path"] == str(output)
+
+
+def test_empty_action_plan_retries_when_requested_output_is_missing(tmp_path: Path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun, WorklistStep
+
+    orch, _ = _make_orchestrator_harness()
+    output = tmp_path / "answer.json"
+    followup_calls = []
+
+    async def plan_missing_output(run, *, backend):
+        followup_calls.append(run.run_id)
+        return []
+
+    orch._maybe_plan_followup = plan_missing_output
+    run = WorklistRun(
+        "empty-plan-missing-output",
+        "local",
+        f"Analyze the input and write '{output}'.",
+        intent="chat",
+        steps=[],
+    )
+
+    result = asyncio.run(
+        orch._execute_steps(run, backend=None, persist_memory=False)
+    )
+
+    assert followup_calls == [run.run_id]
+    assert result.steps == []
+    assert result.status == "failed"
 
 
 def test_whatsapp_do_worklist_with_approval_code(monkeypatch, tmp_path: Path) -> None:
@@ -1406,6 +1931,85 @@ def test_ambiguous_cleanup_is_clarified_before_planning(tmp_path, goal):
     assert state["source"] == "clarification"
     assert state["confidence"] == 0.0
     assert "name the file, folder, or app" in state["reply"]
+
+
+def test_recent_failure_followup_answers_from_last_run_without_tools(tmp_path):
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, WorklistRun
+
+    orch = WorklistOrchestrator(settings={}, models=None, checkpoint_dir=tmp_path)
+    orch._save_run(WorklistRun(
+        run_id="failed-proof",
+        session_id="suite-2",
+        goal="open a missing target",
+        intent="action",
+        status="failed",
+        errors=["Step 1 (system.open): target must not be empty"],
+    ))
+
+    state = {}
+    plan = asyncio.run(
+        orch._plan(
+            goal="what just broke a second ago?",
+            session_id="suite-2",
+            backend="stub",
+            max_steps=4,
+            state=state,
+        )
+    )
+    assert plan[0] == "chat"
+    assert plan[2] == []
+    assert plan[3] == "deterministic"
+    assert state["source"] == "last-run-followup"
+    assert "target must not be empty" in state["reply"]
+
+
+def test_tier3_constrained_chat_prompts_use_deterministic_replies(tmp_path):
+    orch = WorklistOrchestrator(
+        settings={"model_backends": {"llama_swap": {"base_url": "http://127.0.0.1:8080/v1"}}},
+        models=None,
+        checkpoint_dir=tmp_path,
+    )
+
+    prompts = [
+        "Help me decide between SQLite FTS5 and ChromaDB for a 5,000-note offline desktop app",
+        "Turn this rough note into a crisp 3-line status update: fixed ci tests, kg json synced now, whatsapp auth works, everything exe not installed yet",
+        "Compare synchronous vs async FastAPI endpoints in plain English",
+        "Wait no, scrap the last idea",
+        'Translate this technical message: "ur api returns 500 cuz u forgot auth header lol"',
+        "What's the difference between \"done\" and \"verified\"?",
+        "pls check wat port llm swap runnng on rn",
+        "Why keep AI 100% local on this PC?",
+    ]
+    for goal in prompts:
+        state = {}
+        plan = asyncio.run(
+            orch._plan(
+                goal=goal,
+                session_id="tier3",
+                backend="stub",
+                max_steps=4,
+                state=state,
+            )
+        )
+        assert plan[0] == "chat"
+        assert plan[2] == []
+        assert plan[3] == "deterministic", goal
+        assert state["source"] == "tier3-chat"
+        assert state["reply"]
+
+    state = {}
+    plan = asyncio.run(
+        orch._plan(
+            goal='Reply in strict JSON only: {"mood": "focused", "top_3_tips": [...]}',
+            session_id="tier3",
+            backend="stub",
+            max_steps=4,
+            state=state,
+        )
+    )
+    parsed = json.loads(state["reply"])
+    assert parsed["mood"] == "focused"
+    assert len(parsed["top_3_tips"]) == 3
 
 
 def test_cleanup_with_explicit_path_reaches_planner(tmp_path):

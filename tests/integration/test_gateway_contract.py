@@ -74,6 +74,131 @@ def _assert_structured_json(response, *, statuses=(200,)):
     return payload
 
 
+def test_missing_undo_run_returns_404(client, monkeypatch, tmp_path):
+    """Suite 8-03: an unknown undo run must never return success-shaped HTTP 200."""
+    from jarvis_one.platform.undo_journal import UndoJournal
+
+    journal = UndoJournal(
+        db_path=tmp_path / "suite8-undo.sqlite",
+        snapshot_dir=tmp_path / "suite8-snapshots",
+    )
+    monkeypatch.setitem(gw_state._state, "undo_journal", journal)
+
+    response = client.post("/api/agent/undo/nonexistent_run_999")
+    payload = _assert_structured_json(response, statuses=(404,))
+    assert "no undo entries found" in str(payload["detail"])
+
+
+def test_chat_gateway_degrades_and_recovers_after_backend_drop(client, monkeypatch):
+    """An isolated backend disconnect must not take down chat or the gateway."""
+    from jarvis_one.platform.model_router import ModelRouterError
+
+    class Memory:
+        def __init__(self):
+            self.turns = []
+
+        def recall(self, *_args, **_kwargs):
+            return []
+
+        def remember(self, **turn):
+            self.turns.append(turn)
+
+        def health(self):
+            return {"ok": True}
+
+    class FlakyRouter:
+        def __init__(self):
+            self.calls = 0
+
+        async def chat(self, *_args, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise ModelRouterError("isolated llama-swap disconnect")
+            return {"content": "Backend recovered", "backend": "gguf-fast", "model": "test"}
+
+        async def status(self):
+            return {"ready": True, "available": ["gguf-fast"]}
+
+    memory = Memory()
+    router = FlakyRouter()
+    monkeypatch.setattr(gateway_routes, "get_memory", lambda: memory)
+    monkeypatch.setattr(gateway_routes, "get_models", lambda: router)
+    monkeypatch.setattr(gateway_routes, "get_orchestrator", lambda: None)
+
+    dropped = _assert_structured_json(
+        client.post("/api/chat", json={"session_id": "suite9-isolated", "message": "first request"}),
+    )
+    assert dropped["available"] is False
+    assert "isolated llama-swap disconnect" in dropped["degraded_reason"]
+    _assert_structured_json(client.get("/api/health"))
+
+    recovered = _assert_structured_json(
+        client.post("/api/chat", json={"session_id": "suite9-isolated", "message": "retry request"}),
+    )
+    assert recovered["available"] is True
+    assert recovered["response"] == "Backend recovered"
+    assert len(memory.turns) == 2
+
+
+def test_whatsapp_gateway_survives_isolated_bridge_drop_and_recovery(client, monkeypatch):
+    """A bridge outage must remain an honest status, not a gateway failure."""
+    import asyncio
+    import time
+
+    import httpx
+
+    from jarvis_one.platform.events import EventBus
+    from jarvis_one.platform.plugin import PluginContext
+    from jarvis_one.plugins.whatsapp_bridge.plugin import WhatsAppBridgePlugin
+
+    bridge_online = False
+
+    def bridge_handler(request):
+        if request.url.path != "/status":
+            return httpx.Response(404, json={})
+        if not bridge_online:
+            raise httpx.ConnectError("isolated bridge disconnect", request=request)
+        return httpx.Response(200, json={"status": "connected"})
+
+    events = EventBus()
+    plugin = WhatsAppBridgePlugin()
+    asyncio.run(
+        plugin.setup(
+            PluginContext(
+                settings={"whatsapp": {"enabled": True, "bridge_url": "http://127.0.0.1:18082"}},
+                events=events,
+            )
+        )
+    )
+    plugin.transport = httpx.MockTransport(bridge_handler)
+    plugin._unhealthy_since = time.monotonic() - 61
+    status_tool = next(tool for tool in plugin.tools() if tool.name == "whatsapp.status")
+
+    class Registry:
+        plugins = {"whatsapp_bridge": plugin}
+
+        async def ensure_tool(self, name):
+            return status_tool if name == "whatsapp.status" else None
+
+        def status(self):
+            return []
+
+    monkeypatch.setattr(gateway_routes, "get_plugin_registry", lambda: Registry())
+
+    offline = _assert_structured_json(client.get("/api/whatsapp/status"))
+    assert offline["reachable"] is False
+    assert "isolated bridge disconnect" in offline["last_error"]
+    _assert_structured_json(client.get("/api/health"))
+
+    bridge_online = True
+    recovered = _assert_structured_json(client.get("/api/whatsapp/status"))
+    assert recovered["available"] is True
+    assert [event.type for event in events.history] == [
+        "whatsapp.bridge_degraded",
+        "whatsapp.bridge_recovered",
+    ]
+
+
 # ── broad GET sample (system/*, models/*, security/*, forge, schedules, …) ──
 
 BROAD_GETS = [

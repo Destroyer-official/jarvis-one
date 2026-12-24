@@ -939,6 +939,86 @@ def _matching_running_windows(pkg: Mapping[str, Any], running_windows_fn: Option
     return matched
 
 
+def preview_package_action(
+    action: str,
+    package_id: str = "",
+    *,
+    query: str = "",
+    providers: Optional[Mapping[str, ProviderFn]] = None,
+    running_windows_fn: Optional[RunningWindowsFn] = None,
+) -> dict[str, Any]:
+    """Build a side-effect-free typed package action plan.
+
+    Supports install, upgrade, and uninstall previews without dispatching a command.
+    """
+    normalized = str(action or "").strip().casefold()
+    if normalized not in {"install", "upgrade", "uninstall"}:
+        return {
+            "ok": False,
+            "status": "invalid_action",
+            "dry_run": True,
+            "changed": False,
+            "reason": "unsupported_package_action",
+        }
+
+    if normalized == "uninstall":
+        search = str(query or package_id or "").strip()
+        if not search:
+            return {
+                "ok": False,
+                "status": "invalid_query",
+                "dry_run": True,
+                "changed": False,
+                "reason": "package_query_required",
+            }
+        preview = preview_uninstall(
+            search,
+            providers=providers,
+            running_windows_fn=running_windows_fn,
+        )
+        return {
+            "ok": True,
+            "status": "dry_run",
+            "dry_run": True,
+            "changed": False,
+            "action": normalized,
+            "plan": preview,
+        }
+
+    wid = str(package_id or "").strip()
+    if not is_valid_winget_id(wid):
+        return {
+            "ok": False,
+            "status": "invalid_query",
+            "dry_run": True,
+            "changed": False,
+            "action": normalized,
+            "reason": "invalid_winget_id",
+        }
+
+    winget_bin = shutil.which("winget") or "winget"
+    argv = [
+        winget_bin,
+        normalized,
+        "--exact",
+        "--id",
+        wid,
+        "--source",
+        "winget",
+        "--accept-source-agreements",
+        "--accept-package-agreements",
+    ]
+    return {
+        "ok": True,
+        "status": "dry_run",
+        "dry_run": True,
+        "changed": False,
+        "action": normalized,
+        "package_id": wid,
+        "argv": argv,
+    }
+
+
 def preview_uninstall(
     query: str,
     *,

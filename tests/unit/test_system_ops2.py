@@ -264,6 +264,48 @@ def test_startup_items_windows_fake_reg():
     assert names == {"JARVIS ONE Gateway", "SecurityHealth"}
 
 
+def test_startup_items_windows_includes_startup_folder(tmp_path):
+    fake = FakeWinreg()
+    startup = tmp_path / "Startup"
+    startup.mkdir()
+    (startup / "JARVIS.lnk").write_text("shortcut fixture", encoding="utf-8")
+    (startup / "desktop.ini").write_text("", encoding="utf-8")
+
+    result = system_ops.startup_items(
+        system_name="Windows",
+        winreg_module=fake,
+        startup_dirs=[startup],
+    )
+
+    assert result["items"] == [
+        {"name": "JARVIS", "command": str(startup / "JARVIS.lnk"), "source": str(startup)}
+    ]
+
+
+def test_defender_status_handles_success_and_invalid_class():
+    success = system_ops.defender_status(
+        system_name="Windows",
+        runner=lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout='{"RealTimeProtectionEnabled": true, "AntivirusEnabled": true}',
+            stderr="",
+        ),
+    )
+    assert success["available"] is True
+    assert success["status"] == "protected"
+
+    unavailable = system_ops.defender_status(
+        system_name="Windows",
+        runner=lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout="Get-MpComputerStatus: Invalid class",
+            stderr="",
+        ),
+    )
+    assert unavailable["available"] is False
+    assert unavailable["status"] == "unknown"
+
+
 def test_parse_sc_and_systemctl_and_launchctl():
     sc = system_ops._parse_sc_query(
         "SERVICE_NAME: Spooler\n        TYPE               : 20  WIN32_SHARE_PROCESS\n        STATE              : 4  RUNNING\n",

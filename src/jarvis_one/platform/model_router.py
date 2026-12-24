@@ -93,9 +93,43 @@ class ModelRouter:
         self._pressure_lock = threading.Lock()
         self._pressure_waiters = 0
         self._active_heavy_generations = 0
+        self._loaded_model: Optional[str] = None
+        self._loaded_model_lock = threading.Lock()
+        self._loaded_category: Optional[str] = None
         self._task_router: Any = None
         if self.smart_routing:
             self._init_task_router()
+
+    def _prefer_loaded_model(
+        self,
+        order: Sequence[str],
+        task_meta: Optional[Mapping[str, Any]],
+    ) -> list[str]:
+        """Prioritize the same warm llama-swap model before considering a swap."""
+        with self._loaded_model_lock:
+            loaded = self._loaded_model
+            loaded_category = self._loaded_category
+        if not loaded:
+            return list(order)
+        if order and order[0] == "gguf-fast":
+            return list(order)
+        category = task_meta.get("category") if isinstance(task_meta, Mapping) else None
+        if category and loaded_category and str(category) != loaded_category:
+            return list(order)
+        return _dedupe([loaded, *order]) if loaded in set(order) else list(order)
+
+    def _mark_loaded_model(self, name: str, task_meta: Optional[Mapping[str, Any]]) -> None:
+        with self._loaded_model_lock:
+            self._loaded_model = str(name)
+            self._loaded_category = (
+                str(task_meta.get("category"))
+                if isinstance(task_meta, Mapping) and task_meta.get("category")
+                else None
+            )
+
+    def current_loaded_model(self) -> Optional[str]:
+        with self._loaded_model_lock:
+            return self._loaded_model
 
     @staticmethod
     def _memory_percent() -> float:
@@ -107,7 +141,7 @@ class ModelRouter:
 
     async def _unload_idle_models(self, primary: str) -> None:
         backend = self.registry.get(primary)
-        base_url = getattr(backend, "base_url", None)
+        base_url = getattr(backend, "base_url", None) or getattr(backend, "api_base", None)
         if not isinstance(base_url, str) or not base_url:
             raise ModelRouterError(
                 f"cannot unload idle models for {primary!r}: backend has no llama-swap base URL"
@@ -117,7 +151,7 @@ class ModelRouter:
         path = parsed.path[:-3] if parsed.path.endswith("/v1") else parsed.path
         api_root = urlunsplit((parsed.scheme, parsed.netloc, path.rstrip("/"), "", ""))
         headers = backend._headers() if callable(getattr(backend, "_headers", None)) else {}
-        transport = getattr(backend, "_transport", None)
+        transport = getattr(backend, "_transport", None) or getattr(backend, "api_transport", None)
         async with httpx.AsyncClient(timeout=2.0, headers=headers, transport=transport) as client:
             running_response = await client.get(f"{api_root}/running")
             running_response.raise_for_status()
@@ -303,6 +337,7 @@ class ModelRouter:
         order, task_meta = self._order(
             backend, prompt=prompt, smart=smart, task_hint=task_hint
         )
+        order = self._prefer_loaded_model(order, task_meta)
         if fallback is None:
             fallback = backend is None
         if not fallback:
@@ -340,6 +375,7 @@ class ModelRouter:
             if task_meta is not None:
                 routing_info["task"] = task_meta
             result["routing"] = routing_info
+            self._mark_loaded_model(name, task_meta)
             return result
 
         detail = "; ".join(f"{a['backend']}: {a['error']}" for a in attempts) or "no backends configured"

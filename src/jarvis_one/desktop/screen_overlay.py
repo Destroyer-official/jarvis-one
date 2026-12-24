@@ -21,6 +21,8 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -81,6 +83,24 @@ NAMED_COLORS: dict[str, tuple[int, int, int]] = {
 
 def _rgb(r: int, g: int, b: int) -> int:
     return (int(r) & 0xFF) | ((int(g) & 0xFF) << 8) | ((int(b) & 0xFF) << 16)
+
+
+def _set_ex_transparent(ex_style: int, enabled: bool) -> int:
+    return ex_style | WS_EX_TRANSPARENT if enabled else ex_style & ~WS_EX_TRANSPARENT
+
+
+def _wants_ex_transparent(mode: str, boxes: list[OverlayBox]) -> bool:
+    return not (mode == "teach" and any(box.dismissible for box in boxes))
+
+
+def _iter_unique_rects(
+    rects: list[tuple[int, int, int, int]],
+) -> Iterator[tuple[int, int, int, int]]:
+    seen: set[tuple[int, int, int, int]] = set()
+    for rect in rects:
+        if rect not in seen:
+            seen.add(rect)
+            yield rect
 
 
 def parse_overlay_style(spec: str) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
@@ -215,6 +235,112 @@ class OverlayState:
     companion_pos: tuple[float, float] = (0.5, 0.06)
 
 
+class _GdiObjectCache:
+    """Cache GDI drawing resources for one paint frame at a time."""
+
+    def __init__(self) -> None:
+        self._objects: dict[tuple[Any, ...], Any] = {}
+        self._used: set[tuple[Any, ...]] = set()
+
+    def begin_frame(self) -> None:
+        self._used.clear()
+
+    def _get(self, key: tuple[Any, ...], create: Any) -> Any:
+        handle = self._objects.get(key)
+        if handle is None:
+            handle = create()
+            if not handle:
+                raise RuntimeError(f"Unable to create GDI object: {key[0]}")
+            self._objects[key] = handle
+        self._used.add(key)
+        return handle
+
+    @staticmethod
+    def _delete(win32gui: Any, handle: Any) -> None:
+        result = win32gui.DeleteObject(handle)
+        if result is False or result == 0:
+            raise OSError("DeleteObject failed for cached GDI object")
+
+    def brush(self, win32gui: Any, color: int) -> Any:
+        return self._get(("brush", color), lambda: win32gui.CreateSolidBrush(color))
+
+    def pen(self, win32gui: Any, win32con: Any, width: int, color: int) -> Any:
+        return self._get(
+            ("pen", width, color),
+            lambda: win32gui.CreatePen(win32con.PS_SOLID, width, color),
+        )
+
+    def font(
+        self,
+        win32gui: Any,
+        win32con: Any,
+        *,
+        height: int = -16,
+        face_name: str = "Segoe UI",
+    ) -> Any:
+        key = ("font", height, face_name, win32con.FW_NORMAL)
+
+        def create_font() -> Any:
+            logfont = win32gui.LOGFONT()
+            logfont.lfHeight = height
+            logfont.lfWidth = 0
+            logfont.lfEscapement = 0
+            logfont.lfOrientation = 0
+            logfont.lfWeight = win32con.FW_NORMAL
+            logfont.lfItalic = 0
+            logfont.lfUnderline = 0
+            logfont.lfStrikeOut = 0
+            logfont.lfCharSet = win32con.DEFAULT_CHARSET
+            logfont.lfOutPrecision = win32con.OUT_DEFAULT_PRECIS
+            logfont.lfClipPrecision = win32con.CLIP_DEFAULT_PRECIS
+            logfont.lfQuality = win32con.DEFAULT_QUALITY
+            logfont.lfPitchAndFamily = win32con.DEFAULT_PITCH | win32con.FF_DONTCARE
+            logfont.lfFaceName = face_name
+            return win32gui.CreateFontIndirect(logfont)
+
+        return self._get(
+            key,
+            create_font,
+        )
+
+    def end_frame(self, win32gui: Any) -> None:
+        first_error: Exception | None = None
+        for key in list(self._objects):
+            if key in self._used:
+                continue
+            try:
+                self._delete(win32gui, self._objects[key])
+            except Exception as exc:  # noqa: BLE001
+                first_error = first_error or exc
+            else:
+                del self._objects[key]
+        self._used.clear()
+        if first_error is not None:
+            raise first_error
+
+    def dispose(self, win32gui: Any) -> None:
+        first_error: Exception | None = None
+        for key, handle in list(self._objects.items()):
+            try:
+                self._delete(win32gui, handle)
+            except Exception as exc:  # noqa: BLE001
+                first_error = first_error or exc
+            else:
+                del self._objects[key]
+        self._used.clear()
+        if first_error is not None:
+            raise first_error
+
+
+@contextmanager
+def _selected_object(win32gui: Any, dc: Any, handle: Any) -> Iterator[None]:
+    previous = win32gui.SelectObject(dc, handle)
+    try:
+        yield
+    finally:
+        win32gui.SelectObject(dc, previous)
+
+
 class ScreenOverlay:
     """Click-through Execution & Interactive Teach Win32 GDI overlay (no focus steal)."""
 
@@ -234,7 +360,7 @@ class ScreenOverlay:
         self._mem_bmp: Any = None
         self._old_bmp: Any = None
         self._dirty_rects: list[tuple[int, int, int, int]] = []
-        self._transparent_flag: bool = True
+        self._gdi_cache = _GdiObjectCache()
 
     @property
     def error(self) -> Optional[str]:
@@ -552,9 +678,13 @@ class ScreenOverlay:
                 if b.expires_at <= now or not b.dismissible or b.dismiss_rect_px is None:
                     continue
                 x1, y1, x2, y2 = b.dismiss_rect_px
-                if x1 <= x_px <= x2 and y1 <= y_px <= y2:
+                if x1 <= x_px < x2 and y1 <= y_px < y2:
                     return b.ann_id
         return None
+
+    def hit_test_result(self, x_px: int, y_px: int) -> int:
+        """Accept only the dismiss affordance; return transparent everywhere else."""
+        return HTCLIENT if self.hit_test_dismiss(x_px, y_px) is not None else HTTRANSPARENT
 
     def clear_annotations(self) -> int:
         with self._lock:
@@ -585,19 +715,17 @@ class ScreenOverlay:
 
     def _draw_dismiss_x(self, win32gui: Any, win32con: Any, mem_dc: Any, x: int, y: int, fg_col: int, bg_col: int) -> tuple[int, int, int, int]:
         rect = (x, y, x + DISMISS_SIZE_PX, y + DISMISS_SIZE_PX)
-        br = win32gui.CreateSolidBrush(bg_col)
-        pen = win32gui.CreatePen(win32con.PS_SOLID, 2, fg_col)
-        old_br = win32gui.SelectObject(mem_dc, br)
-        old_pen = win32gui.SelectObject(mem_dc, pen)
-        win32gui.Rectangle(mem_dc, *rect)
-        win32gui.MoveToEx(mem_dc, x + 5, y + 5)
-        win32gui.LineTo(mem_dc, x + DISMISS_SIZE_PX - 4, y + DISMISS_SIZE_PX - 4)
-        win32gui.MoveToEx(mem_dc, x + DISMISS_SIZE_PX - 5, y + 5)
-        win32gui.LineTo(mem_dc, x + 4, y + DISMISS_SIZE_PX - 4)
-        win32gui.SelectObject(mem_dc, old_br)
-        win32gui.SelectObject(mem_dc, old_pen)
-        win32gui.DeleteObject(br)
-        win32gui.DeleteObject(pen)
+        br = self._gdi_cache.brush(win32gui, bg_col)
+        pen = self._gdi_cache.pen(win32gui, win32con, 2, fg_col)
+        with (
+            _selected_object(win32gui, mem_dc, br),
+            _selected_object(win32gui, mem_dc, pen),
+        ):
+            win32gui.Rectangle(mem_dc, *rect)
+            win32gui.MoveToEx(mem_dc, x + 5, y + 5)
+            win32gui.LineTo(mem_dc, x + DISMISS_SIZE_PX - 4, y + DISMISS_SIZE_PX - 4)
+            win32gui.MoveToEx(mem_dc, x + DISMISS_SIZE_PX - 5, y + 5)
+            win32gui.LineTo(mem_dc, x + 4, y + DISMISS_SIZE_PX - 4)
         return rect
 
     def _paint_hwnd(self, hwnd: int) -> float:
@@ -618,25 +746,29 @@ class ScreenOverlay:
             theme_bg = self._state.bg_color
 
         hdc, ps = win32gui.BeginPaint(hwnd)
+        old_font = None
+        cache_frame_started = False
         try:
+            self._gdi_cache.begin_frame()
+            cache_frame_started = True
             key_col = _rgb(*COLOR_KEY_RGB)
             if self._mem_dc is None:
                 self._mem_dc = win32gui.CreateCompatibleDC(hdc)
                 self._mem_bmp = win32gui.CreateCompatibleBitmap(hdc, width, height)
                 self._old_bmp = win32gui.SelectObject(self._mem_dc, self._mem_bmp)
-                init_brush = win32gui.CreateSolidBrush(key_col)
+                init_brush = self._gdi_cache.brush(win32gui, key_col)
                 win32gui.FillRect(self._mem_dc, (0, 0, width, height), init_brush)
-                win32gui.DeleteObject(init_brush)
             mem_dc = self._mem_dc
 
             prev_rects = self._dirty_rects
             if prev_rects:
-                key_brush = win32gui.CreateSolidBrush(key_col)
+                key_brush = self._gdi_cache.brush(win32gui, key_col)
                 for r in prev_rects:
                     win32gui.FillRect(mem_dc, r, key_brush)
-                win32gui.DeleteObject(key_brush)
             new_rects: list[tuple[int, int, int, int]] = []
 
+            font = self._gdi_cache.font(win32gui, win32con)
+            old_font = win32gui.SelectObject(mem_dc, font)
             win32gui.SetBkMode(mem_dc, win32con.TRANSPARENT)
             null_brush = win32gui.GetStockObject(win32con.NULL_BRUSH)
             old_brush = win32gui.SelectObject(mem_dc, null_brush)
@@ -658,15 +790,10 @@ class ScreenOverlay:
                     nx1 = max(8, min(width - card_w - 8, x1))
                     ny1 = max(48, min(height - card_h - 8, y1))
                     nx2, ny2 = nx1 + card_w, ny1 + card_h
-                    br = win32gui.CreateSolidBrush(bg_col)
-                    pen = win32gui.CreatePen(win32con.PS_SOLID, 2, fg_col)
-                    old_br = win32gui.SelectObject(mem_dc, br)
-                    old_pen = win32gui.SelectObject(mem_dc, pen)
-                    win32gui.RoundRect(mem_dc, nx1, ny1, nx2, ny2, 12, 12)
-                    win32gui.SelectObject(mem_dc, old_br)
-                    win32gui.SelectObject(mem_dc, old_pen)
-                    win32gui.DeleteObject(br)
-                    win32gui.DeleteObject(pen)
+                    br = self._gdi_cache.brush(win32gui, bg_col)
+                    pen = self._gdi_cache.pen(win32gui, win32con, 2, fg_col)
+                    with _selected_object(win32gui, mem_dc, br), _selected_object(win32gui, mem_dc, pen):
+                        win32gui.RoundRect(mem_dc, nx1, ny1, nx2, ny2, 12, 12)
                     win32gui.SetTextColor(mem_dc, fg_col)
                     win32gui.DrawText(
                         mem_dc,
@@ -679,40 +806,36 @@ class ScreenOverlay:
                         box.dismiss_rect_px = self._draw_dismiss_x(win32gui, win32con, mem_dc, nx1 + 3, ny1 + 3, fg_col, bg_col)
                     rx1, ry1, rx2, ry2 = nx1 - 4, ny1 - 4, nx2 + 4, ny2 + 4
                 else:
-                    pen = win32gui.CreatePen(win32con.PS_SOLID, 3, fg_col)
-                    old_pen = win32gui.SelectObject(mem_dc, pen)
-                    if box.kind == "circle":
-                        win32gui.Ellipse(mem_dc, x1, y1, x2, y2)
-                    elif box.kind == "box":
-                        win32gui.Rectangle(mem_dc, x1, y1, x2, y2)
+                    pen = self._gdi_cache.pen(win32gui, win32con, 3, fg_col)
+                    with _selected_object(win32gui, mem_dc, pen):
+                        if box.kind == "circle":
+                            win32gui.Ellipse(mem_dc, x1, y1, x2, y2)
+                        elif box.kind == "box":
+                            win32gui.Rectangle(mem_dc, x1, y1, x2, y2)
 
-                    if box.arrow_from is not None:
-                        ax, ay = norm_to_px(box.arrow_from[0], box.arrow_from[1], self._bounds)
-                        ax -= left
-                        ay -= top
-                        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-                        win32gui.MoveToEx(mem_dc, ax, ay)
-                        win32gui.LineTo(mem_dc, cx, cy)
-                        ang = math.atan2(cy - ay, cx - ax)
-                        for delta in (2.6, -2.6):
-                            hx = int(cx + 12 * math.cos(ang + delta))
-                            hy = int(cy + 12 * math.sin(ang + delta))
-                            win32gui.MoveToEx(mem_dc, cx, cy)
-                            win32gui.LineTo(mem_dc, hx, hy)
-                        rx1 = min(rx1, ax - 16)
-                        ry1 = min(ry1, ay - 16)
-                        rx2 = max(rx2, ax + 16)
-                        ry2 = max(ry2, ay + 16)
-
-                    win32gui.SelectObject(mem_dc, old_pen)
-                    win32gui.DeleteObject(pen)
+                        if box.arrow_from is not None:
+                            ax, ay = norm_to_px(box.arrow_from[0], box.arrow_from[1], self._bounds)
+                            ax -= left
+                            ay -= top
+                            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                            win32gui.MoveToEx(mem_dc, ax, ay)
+                            win32gui.LineTo(mem_dc, cx, cy)
+                            ang = math.atan2(cy - ay, cx - ax)
+                            for delta in (2.6, -2.6):
+                                hx = int(cx + 12 * math.cos(ang + delta))
+                                hy = int(cy + 12 * math.sin(ang + delta))
+                                win32gui.MoveToEx(mem_dc, cx, cy)
+                                win32gui.LineTo(mem_dc, hx, hy)
+                            rx1 = min(rx1, ax - 16)
+                            ry1 = min(ry1, ay - 16)
+                            rx2 = max(rx2, ax + 16)
+                            ry2 = max(ry2, ay + 16)
 
                     if box.label:
-                        pill_brush = win32gui.CreateSolidBrush(bg_col)
+                        pill_brush = self._gdi_cache.brush(win32gui, bg_col)
                         tw = max(56, len(box.label) * 8 + 30)
                         ty_top = max(4, y1 - 26)
                         win32gui.FillRect(mem_dc, (x1, ty_top, x1 + tw, ty_top + 22), pill_brush)
-                        win32gui.DeleteObject(pill_brush)
                         win32gui.SetTextColor(mem_dc, fg_col)
                         win32gui.DrawText(
                             mem_dc,
@@ -753,15 +876,13 @@ class ScreenOverlay:
                 ph = 30
                 px1 = (width - pw) // 2
                 py1 = 14
-                bg_brush = win32gui.CreateSolidBrush(_rgb(*theme_bg))
-                border_pen = win32gui.CreatePen(win32con.PS_SOLID, 2, _rgb(*border_rgb))
-                old_pen = win32gui.SelectObject(mem_dc, border_pen)
-                old_br = win32gui.SelectObject(mem_dc, bg_brush)
-                win32gui.RoundRect(mem_dc, px1, py1, px1 + pw, py1 + ph, 14, 14)
-                win32gui.SelectObject(mem_dc, old_br)
-                win32gui.SelectObject(mem_dc, old_pen)
-                win32gui.DeleteObject(bg_brush)
-                win32gui.DeleteObject(border_pen)
+                bg_brush = self._gdi_cache.brush(win32gui, _rgb(*theme_bg))
+                border_pen = self._gdi_cache.pen(win32gui, win32con, 2, _rgb(*border_rgb))
+                with (
+                    _selected_object(win32gui, mem_dc, bg_brush),
+                    _selected_object(win32gui, mem_dc, border_pen),
+                ):
+                    win32gui.RoundRect(mem_dc, px1, py1, px1 + pw, py1 + ph, 14, 14)
                 win32gui.SetTextColor(mem_dc, _rgb(*txt_rgb))
                 win32gui.DrawText(
                     mem_dc,
@@ -783,39 +904,41 @@ class ScreenOverlay:
                 mx -= left
                 my -= top
                 r = 10
-                cb = win32gui.CreateSolidBrush(_rgb(*theme_bg))
-                cp = win32gui.CreatePen(win32con.PS_SOLID, 2, c_col)
-                o_br = win32gui.SelectObject(mem_dc, cb)
-                o_pn = win32gui.SelectObject(mem_dc, cp)
-                for command, args in _companion_draw_commands(c_shape, mx, my, r):
-                    if command == "ellipse":
-                        win32gui.Ellipse(mem_dc, *args)
-                    elif command == "ellipse_outline":
-                        hollow_brush = win32gui.GetStockObject(win32con.HOLLOW_BRUSH)
-                        previous_brush = win32gui.SelectObject(mem_dc, hollow_brush)
-                        win32gui.Ellipse(mem_dc, *args)
-                        win32gui.SelectObject(mem_dc, previous_brush)
-                    elif command == "rectangle":
-                        win32gui.Rectangle(mem_dc, *args)
-                    elif command == "polygon":
-                        win32gui.Polygon(mem_dc, args)
-                    elif command == "line":
-                        start, end = args
-                        win32gui.MoveToEx(mem_dc, *start)
-                        win32gui.LineTo(mem_dc, *end)
-                win32gui.SelectObject(mem_dc, o_br)
-                win32gui.SelectObject(mem_dc, o_pn)
-                win32gui.DeleteObject(cb)
-                win32gui.DeleteObject(cp)
+                cb = self._gdi_cache.brush(win32gui, _rgb(*theme_bg))
+                cp = self._gdi_cache.pen(win32gui, win32con, 2, c_col)
+                with _selected_object(win32gui, mem_dc, cb), _selected_object(win32gui, mem_dc, cp):
+                    for command, args in _companion_draw_commands(c_shape, mx, my, r):
+                        if command == "ellipse":
+                            win32gui.Ellipse(mem_dc, *args)
+                        elif command == "ellipse_outline":
+                            hollow_brush = win32gui.GetStockObject(win32con.HOLLOW_BRUSH)
+                            with _selected_object(win32gui, mem_dc, hollow_brush):
+                                win32gui.Ellipse(mem_dc, *args)
+                        elif command == "rectangle":
+                            win32gui.Rectangle(mem_dc, *args)
+                        elif command == "polygon":
+                            win32gui.Polygon(mem_dc, args)
+                        elif command == "line":
+                            start, end = args
+                            win32gui.MoveToEx(mem_dc, *start)
+                            win32gui.LineTo(mem_dc, *end)
                 new_rects.append((max(0, mx - r - 4), max(0, my - r - 4), min(width, mx + r + 4), min(height, my + r + 4)))
 
-            for r in prev_rects + new_rects:
+            for r in _iter_unique_rects(prev_rects + new_rects):
                 rw, rh = r[2] - r[0], r[3] - r[1]
                 if rw > 0 and rh > 0:
                     win32gui.BitBlt(hdc, r[0], r[1], rw, rh, mem_dc, r[0], r[1], win32con.SRCCOPY)
             self._dirty_rects = new_rects
         finally:
-            win32gui.EndPaint(hwnd, ps)
+            try:
+                if old_font is not None:
+                    win32gui.SelectObject(self._mem_dc, old_font)
+            finally:
+                try:
+                    if cache_frame_started:
+                        self._gdi_cache.end_frame(win32gui)
+                finally:
+                    win32gui.EndPaint(hwnd, ps)
 
         dt_ms = (time.perf_counter() - t0) * 1000.0
         self._last_draw_ms = dt_ms
@@ -832,18 +955,12 @@ class ScreenOverlay:
 
         def _apply_ex_style(hwnd: int) -> None:
             with self._lock:
-                has_dismissible = any(b.dismissible for b in self._state.boxes)
-                is_teach = self._state.mode == "teach"
-            want_transparent = not (is_teach and has_dismissible)
-            if want_transparent == self._transparent_flag:
-                return
+                want_transparent = _wants_ex_transparent(self._state.mode, self._state.boxes)
             ex = win32gui.GetWindowLong(hwnd, GWL_EXSTYLE)
-            if want_transparent:
-                ex |= WS_EX_TRANSPARENT
-            else:
-                ex &= ~WS_EX_TRANSPARENT
-            win32gui.SetWindowLong(hwnd, GWL_EXSTYLE, ex)
-            self._transparent_flag = want_transparent
+            new_ex = _set_ex_transparent(ex, want_transparent)
+            if new_ex == ex:
+                return
+            win32gui.SetWindowLong(hwnd, GWL_EXSTYLE, new_ex)
 
         def _wndproc(hwnd: int, msg: int, wparam: int, lparam: int) -> int:
             if msg == WM_ERASEBKGND:
@@ -857,7 +974,7 @@ class ScreenOverlay:
             if msg == WM_NCHITTEST:
                 sx = ctypes.c_short(lparam & 0xFFFF).value - self._bounds[0]
                 sy = ctypes.c_short((lparam >> 16) & 0xFFFF).value - self._bounds[1]
-                return HTCLIENT if self.hit_test_dismiss(sx, sy) is not None else HTTRANSPARENT
+                return self.hit_test_result(sx, sy)
             if msg == WM_LBUTTONDOWN:
                 cx = ctypes.c_short(lparam & 0xFFFF).value
                 cy = ctypes.c_short((lparam >> 16) & 0xFFFF).value
@@ -910,6 +1027,7 @@ class ScreenOverlay:
                 None,
             )
             self._hwnd = int(hwnd)
+            _apply_ex_style(hwnd)
             ctypes.windll.user32.SetLayeredWindowAttributes(
                 self._hwnd, _rgb(*COLOR_KEY_RGB), self.alpha, LWA_COLORKEY | LWA_ALPHA
             )
@@ -932,6 +1050,9 @@ class ScreenOverlay:
                 self._mem_dc = None
                 self._mem_bmp = None
                 self._old_bmp = None
+            with suppress(Exception):
+                self._gdi_cache.dispose(win32gui)
+            self._gdi_cache = _GdiObjectCache()
             self._running = False
             self._hwnd = 0
             if atom is not None:

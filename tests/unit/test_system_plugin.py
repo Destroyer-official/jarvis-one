@@ -18,6 +18,15 @@ from jarvis_one.plugins.system_os import plugin as plugin_module
 from jarvis_one.plugins.system_os.plugin import SystemOSPlugin
 
 
+def test_time_info_exposes_exact_local_date_and_weekday():
+    result = system_ops.time_info(sync_status=False)
+
+    assert result["available"] is True
+    assert result["date"] == result["local_time"][:10]
+    assert len(result["weekday"]) >= 6
+    assert result["date_long"].startswith(result["weekday"] + ", ")
+
+
 def _plugin(tmp_path, enabled=True, full_pc_access=False):
     plugin = SystemOSPlugin()
     ctx = PluginContext(

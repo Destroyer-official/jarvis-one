@@ -32,6 +32,8 @@ DEFAULT_CODER_MODEL = "gguf-coder"
 
 _FORBIDDEN_IMPORTS = frozenset({"subprocess", "pty", "ctypes", "shutil", "socket"})
 _FORBIDDEN_CALLS = frozenset({"eval", "exec", "compile", "__import__", "system", "popen"})
+_ALLOWED_IMPORT_ROOTS = frozenset({"re", "json", "html", "urllib"})
+_FORBIDDEN_BUILTINS = frozenset({"open", "input", "breakpoint", "globals", "locals", "vars", "getattr", "setattr", "delattr"})
 _CODE_FENCE_RE = re.compile(r"```(?:python)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 
@@ -80,13 +82,19 @@ def validate_compiled_web_script(code: str) -> tuple[bool, str]:
                 root = alias.name.split(".", 1)[0]
                 if root in _FORBIDDEN_IMPORTS:
                     return False, f"forbidden_import:{root}"
+                if root not in _ALLOWED_IMPORT_ROOTS:
+                    return False, f"forbidden_import:{root}"
         elif isinstance(node, ast.ImportFrom):
             root = str(node.module or "").split(".", 1)[0]
             if root in _FORBIDDEN_IMPORTS:
                 return False, f"forbidden_import:{root}"
+            if root not in _ALLOWED_IMPORT_ROOTS:
+                return False, f"forbidden_import:{root}"
         elif isinstance(node, ast.Call):
             fn = node.func
             if isinstance(fn, ast.Name) and fn.id in _FORBIDDEN_CALLS:
+                return False, f"forbidden_call:{fn.id}"
+            if isinstance(fn, ast.Name) and fn.id in _FORBIDDEN_BUILTINS:
                 return False, f"forbidden_call:{fn.id}"
             if isinstance(fn, ast.Attribute) and fn.attr in _FORBIDDEN_CALLS:
                 return False, f"forbidden_call:{fn.attr}"

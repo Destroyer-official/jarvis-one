@@ -27,6 +27,8 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
@@ -44,6 +46,7 @@ from .injection_guard import (
 )
 from .paths import DATA_DIR
 from .playwright_mcp import handle_browser_tool
+from .text import text_similarity
 
 logger = logging.getLogger("jarvis_one.platform.knowledge_ingestor")
 
@@ -98,6 +101,14 @@ def _now_iso() -> str:
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
+
+
+def _normalized_chunk_hash(text: str) -> str:
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    normalized = " ".join(normalized.split())
+    while normalized and unicodedata.category(normalized[-1]).startswith("P"):
+        normalized = normalized[:-1].rstrip()
+    return _sha256(normalized)
 
 
 def _extract_markdown_tier1(html: str, *, url: str = "") -> tuple[str, str]:
@@ -248,6 +259,7 @@ class KnowledgeIngestor:
                     fetched_at TEXT NOT NULL,
                     content TEXT NOT NULL,
                     quarantined INTEGER NOT NULL DEFAULT 0,
+                    normalized_hash TEXT NOT NULL DEFAULT '',
                     UNIQUE(source_url, chunk_hash)
                 );
                 CREATE INDEX IF NOT EXISTS idx_ext_chunks_hash ON chunks(chunk_hash);
@@ -260,6 +272,19 @@ class KnowledgeIngestor:
                     created_at TEXT NOT NULL
                 );
                 """
+            )
+            columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(chunks)")}
+            if "normalized_hash" not in columns:
+                conn.execute("ALTER TABLE chunks ADD COLUMN normalized_hash TEXT NOT NULL DEFAULT ''")
+            legacy_chunks = conn.execute(
+                "SELECT id, content FROM chunks WHERE normalized_hash = ''"
+            ).fetchall()
+            conn.executemany(
+                "UPDATE chunks SET normalized_hash = ? WHERE id = ?",
+                [(_normalized_chunk_hash(row["content"]), row["id"]) for row in legacy_chunks],
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ext_chunks_normalized_hash ON chunks(normalized_hash)"
             )
 
     def _store_clean_or_quarantine(
@@ -322,17 +347,29 @@ class KnowledgeIngestor:
         with self._lock, self._connect() as conn:
             for chunk in chunks:
                 ch = _sha256(chunk)
+                normalized_hash = _normalized_chunk_hash(chunk)
                 exists_global = conn.execute(
-                    "SELECT 1 FROM chunks WHERE chunk_hash = ? AND quarantined = 0 LIMIT 1",
-                    (ch,),
+                    "SELECT 1 FROM chunks WHERE normalized_hash = ? AND quarantined = 0 LIMIT 1",
+                    (normalized_hash,),
                 ).fetchone()
                 if exists_global is not None:
                     dedup_count += 1
                     continue
+                if len(chunk) >= 40:
+                    nearby = conn.execute(
+                        "SELECT content FROM chunks "
+                        "WHERE quarantined = 0 AND length(content) BETWEEN ? AND ? "
+                        "ORDER BY id DESC LIMIT 500",
+                        (max(20, int(len(chunk) * 0.75)), int(len(chunk) * 1.25)),
+                    ).fetchall()
+                    if any(text_similarity(chunk, str(row["content"])) >= 0.88 for row in nearby):
+                        dedup_count += 1
+                        continue
                 cur = conn.execute(
-                    "INSERT OR IGNORE INTO chunks (source_url, chunk_hash, title, fetched_at, content, quarantined) "
-                    "VALUES (?, ?, ?, ?, ?, 0)",
-                    (source_url, ch, title[:240], ts, chunk),
+                    "INSERT OR IGNORE INTO chunks "
+                    "(source_url, chunk_hash, title, fetched_at, content, quarantined, normalized_hash) "
+                    "VALUES (?, ?, ?, ?, ?, 0, ?)",
+                    (source_url, ch, title[:240], ts, chunk, normalized_hash),
                 )
                 if cur.rowcount == 0:
                     dedup_count += 1
@@ -390,6 +427,41 @@ class KnowledgeIngestor:
             except Exception:  # noqa: BLE001
                 pass
         return {"ok": True, "removed_stale": True, "http_status": http_status, "chunks_removed": removed, "source_url": source_url}
+
+    def purge_source(self, source_url: str) -> dict[str, Any]:
+        """Explicitly purge a source and all its external-knowledge biomimetic recall nodes."""
+        target = str(source_url or "").strip()
+        if not target:
+            return {"ok": False, "reason": "source_url is required"}
+        ts = _now_iso()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM chunks WHERE source_url = ?", (target,))
+            removed = int(cur.rowcount or 0)
+            conn.execute("DELETE FROM quarantine_log WHERE source_url = ?", (target,))
+            conn.execute(
+                """
+                INSERT INTO sources (url, http_status, fetched_at, chunk_count, quarantined)
+                VALUES (?, 410, ?, 0, 0)
+                ON CONFLICT(url) DO UPDATE SET
+                    http_status=410,
+                    fetched_at=excluded.fetched_at,
+                    chunk_count=0,
+                    quarantined=0
+                """,
+                (target, ts),
+            )
+        bio = getattr(self.memory, "biomimetic", None) if self.memory is not None else None
+        if bio is not None and hasattr(bio, "forget_matching"):
+            try:
+                bio.forget_matching(target, wing=EXTERNAL_WING, trust_ring=TRUST_RING_EXTERNAL, source_agent="ingestor:purge")
+            except Exception:  # noqa: BLE001
+                pass
+        return {
+            "ok": True,
+            "purged": True,
+            "chunks_removed": removed,
+            "source_url": target,
+        }
 
     def ingest_url(self, url: str, *, html_override: Optional[str] = None) -> dict[str, Any]:
         """Ingest a URL using Tier 1 (`trafilatura`) with ETag/304/404/410 & Tier 2 JS fallback."""
@@ -496,10 +568,24 @@ class KnowledgeIngestor:
         target = str(url or "").strip()
         if _validate_remote_url(target) is not None:
             return ""
+        running_loop = False
         try:
-            res = asyncio.run(handle_browser_tool("browser_extract", {"url": target, "max_chars": 12000}))
+            asyncio.get_running_loop()
+            running_loop = True
         except RuntimeError:
-            return ""
+            pass
+        try:
+            if running_loop:
+                # A caller's existing event loop cannot be re-entered by asyncio.run().
+                # Execute Playwright in an isolated worker loop.
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-playwright") as pool:
+                    future = pool.submit(
+                        asyncio.run,
+                        handle_browser_tool("browser_extract", {"url": target, "max_chars": 12000}),
+                    )
+                    res = future.result(timeout=35.0)
+            else:
+                res = asyncio.run(handle_browser_tool("browser_extract", {"url": target, "max_chars": 12000}))
         except Exception as exc:  # noqa: BLE001
             logger.debug("playwright_mcp_fallback error for %s: %s", target, exc)
             return ""
@@ -654,7 +740,7 @@ class KnowledgeIngestor:
         toks = [t for t in re.findall(r"[a-z0-9_]+", str(query or "").lower()) if len(t) >= 2]
         if not toks:
             return []
-        clauses = " OR ".join("lower(content) LIKE ? OR lower(title) LIKE ?" for _ in toks)
+        clauses = " AND ".join("(lower(content) LIKE ? OR lower(title) LIKE ?)" for _ in toks)
         params: list[Any] = []
         for t in toks:
             like = f"%{t}%"
@@ -680,10 +766,21 @@ class KnowledgeIngestor:
             sources_total = int(conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0])
             chunks_clean = int(conn.execute("SELECT COUNT(*) FROM chunks WHERE quarantined = 0").fetchone()[0])
             quarantined_events = int(conn.execute("SELECT COUNT(*) FROM quarantine_log").fetchone()[0])
+            domain_rows = conn.execute(
+                "SELECT source_url, COUNT(*) AS chunks FROM chunks "
+                "WHERE quarantined = 0 GROUP BY source_url"
+            ).fetchall()
+        domains: dict[str, int] = {}
+        for row in domain_rows:
+            url = str(row["source_url"] or "")
+            parsed = urlparse(url)
+            domain = (parsed.hostname or "local").lower()
+            domains[domain] = domains.get(domain, 0) + int(row["chunks"])
         return {
             "ok": True,
             "db_path": str(self.db_path),
             "sources_total": sources_total,
             "chunks_clean": chunks_clean,
             "quarantined_events": quarantined_events,
+            "domains": dict(sorted(domains.items())),
         }

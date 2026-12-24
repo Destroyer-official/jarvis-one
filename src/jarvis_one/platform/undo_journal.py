@@ -113,22 +113,34 @@ class UndoJournal:
         return {"removed_files": removed_files, "retained_bytes": total_bytes}
 
     def snapshot_file(self, run_id: str, file_path: str | Path) -> Optional[dict[str, Any]]:
-        """Copy byte-exact pre-edit backup of `file_path` into rolling shadow dir."""
+        """Record byte-exact prior state, including paths that the run will create."""
         src = Path(file_path)
-        if not src.is_file():
+        existed = src.is_file()
+        if src.exists() and not existed:
             return None
-        snap_name = f"{run_id}_{uuid.uuid4().hex[:8]}_{src.name}"
-        snap_path = self.snapshot_dir / snap_name
-        shutil.copy2(str(src), str(snap_path))
-        self.prune()
+        snap_path = ""
+        if existed:
+            snap_name = f"{run_id}_{uuid.uuid4().hex[:8]}_{src.name}"
+            snapshot = self.snapshot_dir / snap_name
+            shutil.copy2(str(src), str(snapshot))
+            snap_path = str(snapshot)
+            self.prune()
         now_ts = time.time()
+        meta = json.dumps({"existed": existed})
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO undo_entries (run_id, kind, target, snapshot_path, created_at, created_ts) VALUES (?, 'file', ?, ?, ?, ?)",
-                (str(run_id), str(src.resolve()), str(snap_path), _now_iso(), now_ts),
+                "INSERT INTO undo_entries (run_id, kind, target, snapshot_path, meta_json, created_at, created_ts) VALUES (?, 'file', ?, ?, ?, ?, ?)",
+                (str(run_id), str(src.resolve()), snap_path, meta, _now_iso(), now_ts),
             )
             eid = int(cur.lastrowid or 0)
-        return {"id": eid, "run_id": run_id, "kind": "file", "target": str(src.resolve()), "snapshot_path": str(snap_path)}
+        return {
+            "id": eid,
+            "run_id": run_id,
+            "kind": "file",
+            "target": str(src.resolve()),
+            "snapshot_path": snap_path,
+            "existed": existed,
+        }
 
     def record_clipboard(self, run_id: str, prior_text: str) -> dict[str, Any]:
         with self._connect() as conn:
@@ -183,6 +195,7 @@ class UndoJournal:
             }
 
         restored_files: list[str] = []
+        removed_files: list[str] = []
         clipboard_restored = False
         gui_undo_hints: list[dict[str, Any]] = []
         git_hints: list[dict[str, Any]] = []
@@ -195,7 +208,19 @@ class UndoJournal:
             if kind == "file":
                 target = Path(str(r["target"]))
                 snap = Path(str(r["snapshot_path"]))
-                if snap.is_file():
+                meta = json.loads(str(r["meta_json"] or "{}"))
+                if meta.get("existed") is False:
+                    try:
+                        if target.is_symlink() or target.is_file():
+                            target.unlink()
+                            removed_files.append(str(target))
+                        elif target.exists():
+                            errors.append(f"created_file_restore_failed:not_a_file:{target}")
+                            continue
+                        undone_ids.append(eid)
+                    except OSError as exc:
+                        errors.append(f"created_file_restore_failed:{target}:{exc}")
+                elif snap.is_file():
                     try:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(str(snap), str(target))
@@ -232,6 +257,7 @@ class UndoJournal:
             "ok": not errors,
             "run_id": run_id,
             "restored_files": restored_files,
+            "removed_files": removed_files,
             "clipboard_restored": clipboard_restored,
             "gui_undo_hints": gui_undo_hints,
             "git_hints": git_hints,
@@ -242,3 +268,14 @@ class UndoJournal:
         with self._connect() as conn:
             row = conn.execute("SELECT run_id FROM undo_entries WHERE undone = 0 ORDER BY id DESC LIMIT 1").fetchone()
         return str(row["run_id"]) if row is not None else None
+
+    def run_exists(self, run_id: str) -> bool:
+        """Return True only when the run has at least one not-yet-undone entry."""
+        if not str(run_id or "").strip():
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM undo_entries WHERE run_id = ? AND undone = 0 LIMIT 1",
+                (str(run_id),),
+            ).fetchone()
+        return row is not None

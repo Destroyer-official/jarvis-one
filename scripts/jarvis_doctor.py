@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import urllib.request
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,55 @@ def _probe_http(url: str, timeout: float = 2.0) -> dict[str, Any]:
             return {"ok": True, "status": resp.status}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def llama_swap_processes() -> list[dict[str, Any]]:
+    """Read-only inventory for detecting elevated llama-swap processes."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import psutil
+    except ImportError:
+        return []
+
+    found: list[dict[str, Any]] = []
+    for proc in psutil.process_iter(["pid", "name", "exe"]):
+        try:
+            name = str(proc.info.get("name") or "").strip().lower()
+            exe = str(proc.info.get("exe") or "").strip()
+            if name != "llama-swap.exe" and not exe.lower().endswith("\\llama-swap.exe"):
+                continue
+            elevated: bool | None = None
+            try:
+                import ctypes
+
+                token = ctypes.c_void_p()
+                advapi32 = ctypes.windll.advapi32
+                kernel32 = ctypes.windll.kernel32
+                process_handle = kernel32.OpenProcess(0x1000, False, int(proc.info["pid"]))
+                if process_handle:
+                    try:
+                        if advapi32.OpenProcessToken(process_handle, 0x8, ctypes.byref(token)):
+                            elevation = ctypes.c_ulong()
+                            size = ctypes.c_ulong(ctypes.sizeof(elevation))
+                            if advapi32.GetTokenInformation(
+                                token,
+                                20,
+                                ctypes.byref(elevation),
+                                size,
+                                ctypes.byref(size),
+                            ):
+                                elevated = bool(elevation.value)
+                    finally:
+                        if token:
+                            kernel32.CloseHandle(token)
+                        kernel32.CloseHandle(process_handle)
+            except Exception:  # noqa: BLE001
+                elevated = None
+            found.append({"pid": int(proc.info["pid"]), "exe": exe, "elevated": elevated})
+        except (psutil.NoSuchProcess, psutil.AccessDenied, KeyError):
+            continue
+    return found
 
 
 def sqlite_db_paths(data_dir: Path) -> list[Path]:
@@ -52,6 +102,7 @@ def main() -> int:
                 ("llama_swap", "artifacts/tools/llama-swap/llama-swap.exe"),
             )
         },
+        "llama_swap_processes": llama_swap_processes(),
         "sqlite_dbs": [],
         "skills_security": [],
         "gguf_count": len(list((ROOT / "models").rglob("*.gguf"))) if (ROOT / "models").is_dir() else 0,
@@ -91,11 +142,20 @@ def main() -> int:
     print("JARVIS ONE Production Doctor")
     print(f"  services: { {k: ('UP' if v['ok'] else v.get('error', 'DOWN')) for k, v in report['services'].items()} }")
     print(f"  portable_tools: {report['portable_tools']}")
+    elevated = [p for p in report["llama_swap_processes"] if p.get("elevated") is True]
+    print(f"  llama_swap_processes: {report['llama_swap_processes']}")
+    if elevated:
+        print("  elevation_gate: FAIL (llama-swap must run as the standard user)")
     print(f"  sqlite_dbs: {len(report['sqlite_dbs'])} checked, {bad_dbs} non-WAL/failed")
     print(f"  learned_skills: {len(report['skills_security'])} active, {flagged_skills} flagged")
     print(f"  gguf_models: {report['gguf_count']} | logs_mb: {report['logs_mb']}")
     print(f"  saved: {out}")
-    return 0 if (bad_dbs == 0 and flagged_skills == 0 and all(report["portable_tools"].values())) else 1
+    return 0 if (
+        bad_dbs == 0
+        and flagged_skills == 0
+        and not elevated
+        and all(report["portable_tools"].values())
+    ) else 1
 
 
 if __name__ == "__main__":

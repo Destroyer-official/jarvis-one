@@ -6,7 +6,20 @@ using Pydantic. Replaces fragile regex/JSON parsing.
 """
 
 from pydantic import BaseModel, Field
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Literal
+
+
+class ATIFStepRecord(BaseModel):
+    """Validated immutable ATIF step-trace record."""
+
+    run_id: str = Field(min_length=1)
+    step_id: int = Field(ge=0)
+    observation: str = ""
+    tool: str = Field(min_length=1)
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    exit_code: Optional[int] = None
+    verifier_result: str = ""
 
 class SubTaskSchema(BaseModel):
     """A decomposed subtask from the supervisor."""

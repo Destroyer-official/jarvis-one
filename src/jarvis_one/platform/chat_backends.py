@@ -414,7 +414,7 @@ class OpenAICompatChatBackend(ChatBackend):
             # ONLY if the unconstrained output is invalid JSON or misses the schema.
             response = await client.post(url, json=payload, headers=self._headers())
             for delay_s in (0.8, 2.0):
-                if response.status_code not in {502, 503, 504}:
+                if response.status_code not in {500, 502, 503, 504}:
                     break
                 await asyncio.sleep(delay_s)
                 response = await client.post(url, json=payload, headers=self._headers())
@@ -422,6 +422,11 @@ class OpenAICompatChatBackend(ChatBackend):
             data = response.json()
             raw_content = _extract_chat_text(data)
             content = _strip_think(raw_content)
+            if not content:
+                raise ChatBackendError(
+                    f"{self.name} returned an empty response after the model consumed "
+                    f"its {effective_max_tokens}-token generation budget"
+                )
 
             if json_schema is not None:
                 parsed_valid: Any = None
@@ -1306,7 +1311,13 @@ class GGUFChatBackend(ChatBackend):
                     )
                 except TypeError:
                     output = create_chat(messages, **chat_kwargs)
-                return _strip_think(_extract_chat_text(output))
+                content = _strip_think(_extract_chat_text(output))
+                if not content:
+                    raise ChatBackendError(
+                        f"{self.name} returned an empty response after consuming its "
+                        f"{int(max_tokens or 512)}-token generation budget"
+                    )
+                return content
             text = f"{system}\n\n{prompt}" if system else prompt
             output = llama(
                 text,

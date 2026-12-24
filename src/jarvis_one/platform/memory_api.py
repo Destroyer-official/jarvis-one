@@ -43,7 +43,7 @@ import uuid
 from dataclasses import dataclass, field, asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from jarvis_one.platform.paths import (
     DATA_DIR,
@@ -640,6 +640,7 @@ class MemoryAPI:
         limit: int,
         *,
         cross_session: bool = False,
+        wings: Optional[list[str]] = None,
     ) -> list[MemoryItem]:
         """Gather dense-order candidates across tiers (the pre-rerank pool).
 
@@ -652,6 +653,7 @@ class MemoryAPI:
         """
         results: list[MemoryItem] = []
         seen_ids: set[str] = set()
+        allowed_wings = None if wings is None else {str(wing) for wing in wings}
         query_tokens = [
             tok for tok in re.findall(r"[a-z0-9_]+", (query or "").lower())
             if len(tok) >= 3
@@ -717,6 +719,8 @@ class MemoryAPI:
                         )
                         same_sess_bonus = 0.05 if (r["session_id"] == session_id) else 0.0
                         row_meta = json.loads(r["metadata"] or "{}")
+                        if row_meta.get("quarantined") in (True, "true", "True", 1, "1"):
+                            continue
                         row_score = overlap + same_sess_bonus
                         if row_meta.get("status") == "failed":
                             row_score = max(0.0, row_score - 0.35)
@@ -727,6 +731,11 @@ class MemoryAPI:
                     for rel_score, _, r, row_meta in scored_rows:
                         mid = r["memory_id"] or str(r["id"])
                         if mid in seen_ids:
+                            continue
+                        if (
+                            allowed_wings is not None
+                            and str(row_meta.get("wing") or "global_user") not in allowed_wings
+                        ):
                             continue
                         seen_ids.add(mid)
                         row_sid = str(r["session_id"] or session_id)
@@ -762,6 +771,11 @@ class MemoryAPI:
                         metadata = h.get("metadata", {}) or {}
                         if metadata.get("quarantined") in (True, "true", "True", 1, "1"):
                             continue
+                        if (
+                            allowed_wings is not None
+                            and str(metadata.get("wing") or "global_user") not in allowed_wings
+                        ):
+                            continue
                         h_text = str(h.get("text", "") or "")
                         if suppressed and h_text.strip().lower() in suppressed:
                             continue
@@ -795,6 +809,8 @@ class MemoryAPI:
             if tier in {"all", "semantic"}:
                 try:
                     for fact in self.semantic.get_facts():  # type: ignore[attr-defined]
+                        if allowed_wings is not None and "global_user" not in allowed_wings:
+                            continue
                         mid = f"fact:{fact['category']}:{fact['key']}"
                         if mid in seen_ids:
                             continue
@@ -814,6 +830,7 @@ class MemoryAPI:
                                 metadata={
                                     "category": fact["category"],
                                     "confidence": fact["confidence"],
+                                    "wing": "global_user",
                                 },
                                 relevance=round(fact_rel, 4),
                             )
@@ -833,6 +850,11 @@ class MemoryAPI:
                         if mid in seen_ids:
                             continue
                         metadata = h.metadata or {}
+                        if (
+                            allowed_wings is not None
+                            and str(metadata.get("wing") or "global_user") not in allowed_wings
+                        ):
+                            continue
                         if metadata.get("quarantined") in (True, "true", "True", 1, "1"):
                             continue
                         h_norm = str(h.content or "").strip().lower()
@@ -1253,6 +1275,73 @@ class MemoryAPI:
                 }
             )
         return turns
+
+    def recent_turns_by_source(
+        self,
+        sources: dict[str, Sequence[str]],
+        *,
+        limit_per_source: int = 3,
+        scan_limit: int = 5000,
+    ) -> dict[str, list[dict[str, str]]]:
+        """Return recent persisted turns grouped by exact metadata source.
+
+        This is intended for explicit owner requests to compare channel
+        histories. It does not infer a turn's channel from its session ID,
+        and malformed legacy metadata is ignored.
+        """
+        normalized = {
+            str(label): {str(source).strip().lower() for source in values if str(source).strip()}
+            for label, values in sources.items()
+        }
+        normalized = {label: values for label, values in normalized.items() if values}
+        bounded_per_source = max(1, min(int(limit_per_source or 3), 10))
+        bounded_scan = max(bounded_per_source, min(int(scan_limit or 5000), 20000))
+        found: dict[str, list[dict[str, str]]] = {
+            label: [] for label in normalized
+        }
+        if not found:
+            return found
+
+        with self._lock:
+            conn = self._connect_wal(self.episodic_db)
+            conn.row_factory = sqlite3.Row
+            try:
+                cursor = conn.execute(
+                    """
+                    SELECT user_input, assistant_response, timestamp, metadata
+                    FROM conversations
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (bounded_scan,),
+                )
+                while any(len(turns) < bounded_per_source for turns in found.values()):
+                    rows = cursor.fetchmany(200)
+                    if not rows:
+                        break
+                    for row in rows:
+                        try:
+                            metadata = json.loads(row["metadata"] or "{}")
+                        except (TypeError, ValueError):
+                            continue
+                        if not isinstance(metadata, dict):
+                            continue
+                        source = str(metadata.get("source") or "").strip().lower()
+                        for label, accepted_sources in normalized.items():
+                            if source in accepted_sources and len(found[label]) < bounded_per_source:
+                                found[label].append(
+                                    {
+                                        "user_input": str(row["user_input"] or ""),
+                                        "assistant_response": str(row["assistant_response"] or ""),
+                                        "timestamp": str(row["timestamp"] or ""),
+                                        "source": source,
+                                    }
+                                )
+                                break
+            finally:
+                conn.close()
+
+        return found
 
     def clear_session(
         self,
@@ -2294,6 +2383,7 @@ class MemoryAPI:
         query: str = "",
         *,
         memory_id: str = "",
+        node_id: Optional[int] = None,
         entity: str = "",
         slot: str = "",
         category: str = "",
@@ -2314,6 +2404,7 @@ class MemoryAPI:
             if bio is not None:
                 out["biomimetic"] = bio.forget_matching(
                     query,
+                    node_id=node_id,
                     entity=entity,
                     slot=slot,
                     wing=eff_wing,
@@ -2453,22 +2544,28 @@ class MemoryAPI:
                 )
             )
 
-        # Include archival/semantic candidates (already quarantined & suppressed filtered in _collect_candidates).
-        # Skip global_user semantic leaks when caller explicitly restricts wings away from global_user!
+        # Include matching semantic/archival candidates; items without wing
+        # metadata are treated as global_user and excluded from restricted recalls.
         allow_global = wings is None or "global_user" in wings
-        if allow_global:
-            with self._lock:
-                mem_items = self._collect_candidates(session_id, query, "semantic", limit, cross_session=cross_session)
-            for item in mem_items:
-                norm = str(item.content or "").strip().lower()
-                if not norm or norm in suppressed or norm in seen_norm:
-                    continue
-                if max_trust_ring is not None and int(item.metadata.get("trust_ring", 0) or 0) > int(max_trust_ring):
-                    continue
-                if wings is not None and str(item.metadata.get("wing") or "global_user") not in wings:
-                    continue
-                seen_norm.add(norm)
-                merged.append(item)
+        with self._lock:
+            mem_items = self._collect_candidates(
+                session_id,
+                query,
+                "semantic",
+                limit,
+                cross_session=cross_session,
+                wings=wings,
+            )
+        for item in mem_items:
+            norm = str(item.content or "").strip().lower()
+            if not norm or norm in suppressed or norm in seen_norm:
+                continue
+            if max_trust_ring is not None and int(item.metadata.get("trust_ring", 0) or 0) > int(max_trust_ring):
+                continue
+            if wings is not None and str(item.metadata.get("wing") or "global_user") not in wings:
+                continue
+            seen_norm.add(norm)
+            merged.append(item)
 
         merged.sort(key=lambda m: (m.relevance, m.timestamp), reverse=True)
         rerank_info: dict[str, Any] = {"rerank_applied": False}

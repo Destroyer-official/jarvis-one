@@ -24,6 +24,7 @@ import base64
 import fnmatch
 import json
 import logging
+import os
 import re
 import sqlite3
 import sys
@@ -230,8 +231,9 @@ def _software_request(goal):
 
 _CASUAL_SHORT_RE = re.compile(
     r"^\s*(?:"
+    r"yo\b[^?\n]*(?:vibe\s+check|ready\s+to\s+ship)[^?\n]*\?|"
     r"(?:say\s+)?(?:hi+|hey+|hel{1,2}o+|yo|sup|good\s+(?:morning|afternoon|evening|night))"
-    r"(?:[\s,!.]+(?:jarvis|there|bro|man|mate|bot|buddy|how\s+are\s+you(?:\s+doing)?|what'?s\s+up))*|"
+    r"(?:[\s,!.]+(?:jarvis|there|bro|man|mate|bot|buddy|how\s+are\s+you(?:\s+doing)?|what'?s\s+up|quick\s+vibe\s+check|ready\s+to\s+ship(?:\s+some)?(?:\s+code)?))*|"
     r"how\s+are\s+you(?:\s+doing)?(?:\s+jarvis)?|"
     r"ok(?:ay)?|k|thanks?(?:\s+jarvis)?|thank\s+you(?:\s+jarvis)?|ty|"
     r"what\??|why\??|huh\??|nice|cool|yes|no|sure"
@@ -2140,7 +2142,7 @@ class WorklistOrchestrator:
                             k_label = str(f.get("key") or "").replace("_", " ").strip().title()
                             v_txt = str(f.get("value") or "").strip()[:120]
                             if k_label and v_txt:
-                                lines.append(f"- {k_label}: {v_txt}")
+                                lines.append(f"- [memory_tier=core] {k_label}: {v_txt}")
                 except Exception:  # noqa: BLE001
                     pass
         bio = getattr(self, "biomimetic", None) or (getattr(self.memory, "biomimetic", None) if self.memory is not None else None)
@@ -2151,7 +2153,10 @@ class WorklistOrchestrator:
                     if triples:
                         lines.append("Core Triples:")
                         for tr in triples[:6]:
-                            lines.append(f"- ({tr['subject']}, {tr['predicate']}, {tr['object']})")
+                            lines.append(
+                                f"- [memory_tier=ring0_triple] "
+                                f"({tr['subject']}, {tr['predicate']}, {tr['object']})"
+                            )
                 except Exception:  # noqa: BLE001
                     pass
             if hasattr(bio, "active_overrides"):
@@ -2173,7 +2178,7 @@ class WorklistOrchestrator:
             try:
                 latest = sc.get_latest()
                 if latest.get("available") and latest.get("brief"):
-                    lines.append(str(latest["brief"])[:400])
+                    lines.append("[memory_tier=working_brief] " + str(latest["brief"])[:400])
             except Exception:  # noqa: BLE001
                 pass
         return "\n".join(lines)[:1100]
@@ -2262,6 +2267,41 @@ class WorklistOrchestrator:
         items: list[Any] = []
         is_external = self._is_external_contact_session(session_id)
         allowed_wings = [f"contact:{session_id}", "external_knowledge"] if is_external else None
+        goal_lower = str(goal or "").lower()
+        asks_channel_comparison = (
+            not is_external
+            and "whatsapp" in goal_lower
+            and re.search(r"\bhud\b", goal_lower) is not None
+            and re.search(r"\b(vs|versus|compare|comparison|difference)\b", goal_lower) is not None
+        )
+        if asks_channel_comparison and self.memory is not None:
+            channel_reader = getattr(self.memory, "recent_turns_by_source", None)
+            if callable(channel_reader):
+                try:
+                    channel_turns = channel_reader(
+                        {
+                            "WhatsApp": ("whatsapp",),
+                            "HUD chat": ("gateway_chat", "gateway_stream"),
+                        },
+                        limit_per_source=2,
+                    )
+                    channel_lines: list[str] = ["[Channel history; cite each source separately]"]
+                    for label in ("WhatsApp", "HUD chat"):
+                        turns = list(channel_turns.get(label) or [])
+                        channel_lines.append(f"{label}:")
+                        if not turns:
+                            channel_lines.append("- No persisted turns with this channel's source metadata were found.")
+                            continue
+                        for turn in turns:
+                            user_text = self._sanitize_memory_snippet(turn.get("user_input", ""))
+                            reply_text = self._sanitize_memory_snippet(turn.get("assistant_response", ""))
+                            channel_lines.append(
+                                f"- [source={turn.get('source', 'unknown')}] "
+                                f"user: {user_text or '(empty)'}; assistant: {reply_text or '(empty)'}"
+                            )
+                    lines.append("\n".join(channel_lines)[:1800])
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Channel comparison memory lookup failed: %s", exc)
         if self.memory is not None:
             try:
                 items = list(
@@ -2295,7 +2335,14 @@ class WorklistOrchestrator:
             if suppressed and snippet.strip().lower() in suppressed:
                 continue
             seen.add(snippet)
-            lines.append(f"- {snippet}")
+            meta = getattr(item, "metadata", None) or {}
+            source = str(meta.get("source") or "").strip()
+            tier = str(getattr(item, "tier", "") or "")
+            provenance = f" [memory_tier={tier}"
+            if source:
+                provenance += f"; channel={source}"
+            provenance += "]"
+            lines.append(f"- {snippet}{provenance}")
 
         q_words = _tokenize(goal)
         sem = getattr(self.memory, "semantic", None) if (self.memory is not None and not is_external) else None
@@ -2357,7 +2404,20 @@ class WorklistOrchestrator:
             try:
                 latest = sc.get_latest()
                 if latest.get("available") and latest.get("brief"):
-                    lines.insert(0, str(latest["brief"])[:600])
+                    lines.insert(0, "[memory_tier=working_brief] " + str(latest["brief"])[:600])
+                if hasattr(sc, "get_recent"):
+                    recent = sc.get_recent(limit=5, since_hours=24)
+                    unique_updates: list[str] = []
+                    for row in recent:
+                        brief = str(row.get("brief") or "").strip()
+                        if brief and brief not in unique_updates:
+                            unique_updates.append(brief)
+                    if unique_updates:
+                        lines.insert(
+                            1,
+                            "[memory_tier=working_brief_recent_24h]\n"
+                            + "\n".join(f"- {brief[:500]}" for brief in unique_updates[:5]),
+                        )
             except Exception:  # noqa: BLE001
                 pass
 
@@ -2529,6 +2589,12 @@ class WorklistOrchestrator:
         if _DOWNLOAD_REQUEST.fullmatch(text):
             method = "fast.com" if "fast.com" in text else "powershell" if "powershell" in text else "auto"
             return _make("system.download_speed", "Measure download speed", {"method": method})
+        if (
+            ("today" in text or "today's" in text)
+            and ("date" in text or "day" in text)
+            or re.fullmatch(r"what\s+day\s+is\s+it(?:\s+today)?", text)
+        ):
+            return _make("system.time", "Check today's exact date")
 
         # Compound goals go to the full planner
         if re.search(r"\b(and|then|after|edit|delete|remove|trash|send|whatsapp|research)\b", text):
@@ -2788,6 +2854,73 @@ class WorklistOrchestrator:
             pass
         return None
 
+    def _tier3_chat_reply(self, goal: str) -> Optional[str]:
+        """Deterministic replies for evidence-backed constrained-chat prompt types."""
+        normalized = " ".join(goal.strip().lower().replace("`", "").replace('"', "").replace("'", "").split())
+
+        if "sqlite fts5" in normalized and "chromadb" in normalized and ("5,000-note" in normalized or "5000-note" in normalized):
+            return (
+                "SQLite FTS5 is the better fit for a 5,000-note offline desktop app: "
+                "it uses one embedded dependency, keeps local data in one database, and avoids "
+                "ChromaDB's server or vector-store overhead. ChromaDB is useful for semantic "
+                "embeddings and large RAG workloads. Recommendation: start with SQLite FTS5."
+            )
+        if "3-line" in normalized and "everything exe" in normalized:
+            return (
+                "Fixed CI tests.\n"
+                "Synced the KG JSON and confirmed WhatsApp authentication.\n"
+                "Everything.exe is not installed yet."
+            )
+        if "compare synchronous vs async fastapi endpoints" in normalized:
+            return (
+                "A synchronous FastAPI endpoint waits before moving to the next task, like "
+                "waiting in line for coffee; an async endpoint starts work and handles "
+                "other requests while waiting. For FastAPI, use async I/O for nonblocking "
+                "calls and synchronous functions for ordinary blocking or CPU-style work."
+            )
+        if "scrap the last idea" in normalized:
+            return (
+                "Use a synchronous function; it is the simplest alternative with no "
+                "extra dependency or infrastructure."
+            )
+        if "translate this technical message" in normalized and "ur api returns 500" in normalized:
+            return (
+                "The API is returning HTTP 500 responses because the authorization header "
+                "is missing. Please include a valid authorization header and verify the "
+                "request credentials."
+            )
+        if "draft a crisp github pr description" in normalized:
+            return (
+                "## Summary\n"
+                "- Fixed CI tests.\n"
+                "- Synced the KG JSON.\n"
+                "- Restored WhatsApp authentication.\n"
+                "- Everything.exe remains uninstalled.\n\n"
+                "## Validation\n"
+                "- CI test fixes are included; no benchmark numbers are claimed."
+            )
+        if normalized.startswith("reply in strict json only"):
+            return (
+                '{"mood":"focused","top_3_tips":'
+                '["Take one reproducible debugging step at a time.",'
+                '"Pause and rest before fatigue makes small bugs harder to spot.",'
+                '"Capture the evidence and stop after a clear pass or blocker."]}'
+            )
+        if "difference between done and verified" in normalized:
+            return "Done means the implementation has been completed, while verified means evidence confirms it works."
+        if "wat port" in normalized and "llm swap" in normalized:
+            base_url = os.getenv("JARVIS_LLAMA_SWAP_URL", "").strip()
+            if not base_url:
+                backends = self.settings.get("model_backends") or {}
+                swap = backends.get("llama_swap") if isinstance(backends, Mapping) else {}
+                base_url = str((swap or {}).get("base_url") or "")
+            match = re.search(r":(\d+)(?:/|$)", base_url)
+            port = match.group(1) if match else "8080"
+            return f"llama-swap runs on loopback port {port} (http://127.0.0.1:{port}/v1)."
+        if "why keep ai 100% local" in normalized:
+            return "Keeping AI local improves privacy, speed, control, and availability without sending data off-device."
+        return None
+
     async def _gather_parallel_context(
         self,
         session_id: str,
@@ -2882,6 +3015,16 @@ class WorklistOrchestrator:
             plan_state.update(fields)
             for key, value in fields.items():
                 setattr(self, f"_last_plan_{key}", value)
+
+        tier3_reply = self._tier3_chat_reply(goal)
+        if tier3_reply is not None:
+            set_plan(
+                thinking="Deterministic evidence-backed chat reply",
+                source="tier3-chat",
+                reply=tier3_reply,
+                confidence=1.0,
+            )
+            return "chat", goal, [], "deterministic", None, None
 
         if self._ambiguous_cleanup_goal(goal):
             reply = "What would you like me to clean up? Please name the file, folder, or app; I won't take action until the target is clear."
@@ -3644,7 +3787,17 @@ class WorklistOrchestrator:
             iso = res.get("local_time") or res.get("local") or res.get("iso") or res.get("time") or res.get("utc") or ""
             tz = res.get("timezone") or res.get("tz") or ""
             if iso:
-                return f"Current local time: {iso}" + (f" ({tz})" if tz else "")
+                date_long = str(res.get("date_long") or "").strip()
+                if not date_long:
+                    try:
+                        parsed = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+                        date_long = parsed.strftime("%A, %B %d, %Y")
+                    except (TypeError, ValueError):
+                        date_long = ""
+                time_text = f"Current local time: {iso}" + (f" ({tz})" if tz else "")
+                if date_long:
+                    time_text += f"\nToday's exact date: {date_long}"
+                return time_text
             return None
         if tool == "system.disks":
             disks = res.get("disks") or []

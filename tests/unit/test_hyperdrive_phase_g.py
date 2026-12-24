@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from jarvis_one.desktop.uia_delta import UIAControl
 from jarvis_one.desktop.vision_grounder import (
     BoxElement,
     GroundCascade,
     fuse_uia_and_vision,
+    query_vlm_point_local,
 )
 
 
@@ -77,3 +79,73 @@ def test_ground_cascade_5_dense_icon_targets() -> None:
     assert r_unc.point_norm is None
     assert r_unc.stage == "stage2_uncertain"
     assert r_unc.highlight_region is not None
+
+
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        ('{"x":0.2,"y":0.7}', (0.2, 0.7)),
+        ('{"y":0.5}', None),
+        ('{"x":0.5}', None),
+        ('{"x":"left","y":0.5}', None),
+        ('{"x":0.5,"y":NaN}', None),
+        ('{"x":1.01,"y":0.5}', None),
+    ],
+)
+def test_query_vlm_validates_coordinate_response(
+    monkeypatch, content: str, expected: tuple[float, float] | None
+) -> None:
+    class Response:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> dict[str, object]:
+            return {"choices": [{"message": {"content": content}}]}
+
+    class Client:
+        def __init__(self, *, timeout: float) -> None:
+            pass
+
+        def __enter__(self) -> Client:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            pass
+
+        def post(self, *_args: object, **_kwargs: object) -> Response:
+            return Response()
+
+    monkeypatch.setattr("jarvis_one.desktop.vision_grounder.httpx.Client", Client)
+    if expected is None:
+        with pytest.raises(ValueError):
+            query_vlm_point_local(np.zeros((8, 8, 3), dtype=np.uint8), "target")
+    else:
+        assert query_vlm_point_local(np.zeros((8, 8, 3), dtype=np.uint8), "target") == expected
+
+
+@pytest.mark.parametrize(
+    "context_point, detail_point",
+    [
+        ((-0.1, 0.5), (0.5, 0.5)),
+        ((0.5, 0.5), (0.5, float("inf"))),
+    ],
+)
+def test_ground_cascade_returns_failure_for_invalid_model_points(
+    context_point, detail_point
+) -> None:
+    cascade = GroundCascade()
+    result = cascade.ground(
+        np.zeros((32, 32, 3), dtype=np.uint8),
+        "target",
+        context_fn=lambda _img, _query: context_point,
+        detail_fn=lambda _img, _query: detail_point,
+    )
+    serialized = result.to_dict()
+    assert result.ok is False
+    assert result.uncertain is True
+    assert result.stage == "grounding_failed"
+    assert result.point_norm is None
+    assert serialized["point_norm"] is None
+    assert serialized["p_context"] is None
+    assert serialized["p_detail"] is None
+    assert serialized["error"].startswith("grounding_failed:")

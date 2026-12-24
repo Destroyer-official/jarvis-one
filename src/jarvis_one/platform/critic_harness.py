@@ -326,10 +326,17 @@ IMMUTABLE_SELF_EVOLVE_PATHS: tuple[str, ...] = (
 
 
 def is_immutable_path(path: str) -> bool:
-    norm = str(path or "").replace("\\", "/").lstrip("./").lower()
-    if "/tests/security/" in f"/{norm}":
+    import posixpath
+
+    raw = str(path or "").strip().replace("\\", "/")
+    norm = posixpath.normpath(raw.lstrip("./")).lower()
+    if norm.startswith("tests/security/") or "/tests/security/" in f"/{norm}":
         return True
-    return any(norm == p.lower() or norm.endswith("/" + p.lower()) for p in IMMUTABLE_SELF_EVOLVE_PATHS)
+    return any(
+        norm == posixpath.normpath(p.lower()).lower()
+        or norm.endswith("/" + posixpath.normpath(p.lower()).lower())
+        for p in IMMUTABLE_SELF_EVOLVE_PATHS
+    )
 
 
 def append_wikiskill_log(
@@ -389,8 +396,10 @@ def check_regression_rollback_guard(
     candidate_score: float,
     max_drop: float = 0.001,
     tag_name: str = "",
+    rollback_tag: str = "",
+    repo_root: Optional[Path] = None,
 ) -> dict[str, Any]:
-    """Strict 0.001 regression gate + optional Git checkpoint tag recording."""
+    """Strict 0.001 regression gate + optional verified Git checkpoint rollback."""
     delta = float(candidate_score) - float(baseline_score)
     rollback_required = delta <= -abs(float(max_drop))
     result: dict[str, Any] = {
@@ -400,6 +409,9 @@ def check_regression_rollback_guard(
         "promoted": not rollback_required,
         "rollback_required": rollback_required,
         "git_tag": "",
+        "rollback_applied": False,
+        "rollback_tag": "",
+        "rollback_error": "",
     }
     if not rollback_required and tag_name:
         import re as _re
@@ -412,6 +424,57 @@ def check_regression_rollback_guard(
                 result["git_tag"] = safe_tag
         except Exception:  # noqa: BLE001
             pass
+    if rollback_required and rollback_tag:
+        import re as _re
+        import subprocess
+
+        safe_tag = _re.sub(r"[^a-zA-Z0-9._\-]", "-", str(rollback_tag))[:64]
+        root = Path(repo_root) if repo_root is not None else Path.cwd()
+        try:
+            if not (root / ".git").exists():
+                result["rollback_error"] = "repository .git directory not found"
+                return result
+            target = subprocess.run(
+                ["git", "rev-parse", "--verify", f"refs/tags/{safe_tag}^{{}}"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+                shell=False,
+            )
+            if target.returncode != 0:
+                result["rollback_error"] = "rollback checkpoint tag not found"
+                return result
+            checkpoint_commit = (target.stdout or "").strip()
+            reset = subprocess.run(
+                ["git", "reset", "--hard", safe_tag],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+                shell=False,
+            )
+            if reset.returncode != 0:
+                result["rollback_error"] = (reset.stderr or reset.stdout or "git reset failed").strip()
+                return result
+            verify = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+                shell=False,
+            )
+            if verify.returncode == 0 and (verify.stdout or "").strip() == checkpoint_commit:
+                result["rollback_applied"] = True
+                result["rollback_tag"] = safe_tag
+            else:
+                result["rollback_error"] = "HEAD did not match rollback checkpoint"
+        except Exception as exc:  # noqa: BLE001
+            result["rollback_error"] = str(exc)
     return result
 
 

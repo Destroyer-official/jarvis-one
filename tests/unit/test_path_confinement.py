@@ -48,3 +48,25 @@ def test_copy_normal_still_works(tmp_path):
     )
     assert result["ok"] is True
     assert (home / "dst_dir" / "file.txt").read_text(encoding="utf-8") == "data"
+
+
+def test_resolve_within_rejects_parent_traversal(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+
+    resolved = system_ops._resolve_within("../outside.txt", home=home)
+
+    assert resolved is None
+
+
+def test_resolve_within_rejects_symlink_escape(tmp_path):
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    home.mkdir()
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret", encoding="utf-8")
+    (home / "link").symlink_to(outside, target_is_directory=True)
+
+    resolved = system_ops._resolve_within(str(home / "link" / "secret.txt"), home=home)
+
+    assert resolved is None

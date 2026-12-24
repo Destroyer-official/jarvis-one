@@ -41,6 +41,7 @@ from jarvis_one.platform.system_ops import (
     connections_info,
     copy_path,
     default_apps_info,
+    defender_status,
     displays_info,
     execute_power,
     fonts_info,
@@ -393,6 +394,7 @@ class SystemOSPlugin(JarvisPlugin):
                 category="system",
             ),
             ToolSpec("system.startup_items", "Login/startup entries (Run keys, autostart, LaunchAgents).", self._tool_startup_items, safety="safe", category="system"),
+            ToolSpec("system.defender_status", "Read Windows Defender real-time protection status.", self._tool_defender_status, safety="safe", category="system"),
             ToolSpec("system.services", "OS services list (bounded).", self._tool_services, safety="safe", category="system"),
             ToolSpec("system.wifi", "Current Wi-Fi connection (SSID/signal where available).", self._tool_wifi, safety="safe", category="system"),
             ToolSpec("system.power_scheme", "Active power plan / battery source.", self._tool_power_scheme, safety="safe", category="system"),
@@ -1147,6 +1149,9 @@ class SystemOSPlugin(JarvisPlugin):
 
     async def _tool_startup_items(self) -> dict[str, Any]:
         return startup_items()
+
+    async def _tool_defender_status(self) -> dict[str, Any]:
+        return defender_status()
 
     async def _tool_services(self, limit: int = 200) -> dict[str, Any]:
         return services_list(limit=int(limit or 200))

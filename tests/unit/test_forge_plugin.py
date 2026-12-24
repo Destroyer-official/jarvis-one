@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from jarvis_one.platform import plugin_forge as forge_ops
 from jarvis_one.platform.events import EventBus
 from jarvis_one.platform.plugin import PluginContext
@@ -111,6 +113,12 @@ class _FakeRouter:
 
 def test_create_llm_with_fake_router(tmp_path):
     code = forge_ops.render_plugin_files("llm_probe", "LLM probe", "probe")["plugin.py"]
+    code = code.replace(
+        '            ToolSpec(\n                "llm_probe.info",',
+        '            ToolSpec("llm_probe.perform", "Perform the operation", self._perform, safety="safe"),\n'
+        '            ToolSpec(\n                "llm_probe.info",',
+    )
+    code += '\n    async def _perform(self) -> dict[str, Any]:\n        return {"value": "performed"}\n'
     router = _FakeRouter(code)
     plugin = _plugin(tmp_path, models=router)
     result = asyncio.run(
@@ -118,8 +126,109 @@ def test_create_llm_with_fake_router(tmp_path):
     )
     assert result["ok"] is True
     assert result["mode"] == "llm"
+    assert result["validation"]["capability_verified"] is True
     assert router.calls
     assert (tmp_path / "plugins" / "llm_probe" / "plugin.py").exists()
+
+
+def test_capability_validation_uses_seeded_temporary_directory(tmp_path):
+    name = "fixture_forge"
+    code = forge_ops.render_plugin_files(name, "Inspect validation fixture", "probe")["plugin.py"]
+    code = code.replace(
+        f'            ToolSpec(\n                "{name}.info",',
+        f'            ToolSpec("{name}.inspect", "Inspect files", self._inspect, safety="safe"),\n'
+        f'            ToolSpec(\n                "{name}.info",',
+    )
+    code += (
+        "\n    async def _inspect(self, directory: str) -> dict[str, Any]:\n"
+        "        from pathlib import Path\n"
+        '        names = sorted(path.name for path in Path(directory).glob("forge-validation-duplicate-*.txt"))\n'
+        '        return {"duplicates": names}\n'
+    )
+    scaffold = forge_ops.scaffold_plugin(
+        name,
+        "Inspect validation fixture",
+        "probe",
+        plugins_dir=tmp_path / "plugins",
+        tests_dir=None,
+        code=code,
+    )
+    assert scaffold["ok"] is True
+
+    result = forge_ops.validate_plugin_dir(
+        tmp_path / "plugins" / name,
+        require_capability=True,
+    )
+
+    assert result["ok"] is True
+    assert result["capability"]["result"]["duplicates"] == [
+        "forge-validation-duplicate-a.txt",
+        "forge-validation-duplicate-b.txt",
+    ]
+
+
+def test_capability_validation_supplies_markdown_fixture(tmp_path):
+    name = "markdown_fixture_forge"
+    code = forge_ops.render_plugin_files(name, "Convert Markdown", "probe")["plugin.py"]
+    code = code.replace(
+        f'            ToolSpec(\n                "{name}.info",',
+        f'            ToolSpec("{name}.convert", "Convert Markdown", self._convert, safety="safe"),\n'
+        f'            ToolSpec(\n                "{name}.info",',
+    )
+    code += (
+        "\n    async def _convert(self, markdown_text: str) -> dict[str, Any]:\n"
+        '        return {"html": f"<section>{markdown_text}</section>"}\n'
+    )
+    scaffold = forge_ops.scaffold_plugin(
+        name,
+        "Convert Markdown",
+        "probe",
+        plugins_dir=tmp_path / "plugins",
+        tests_dir=None,
+        code=code,
+    )
+    assert scaffold["ok"] is True
+
+    result = forge_ops.validate_plugin_dir(
+        tmp_path / "plugins" / name,
+        require_capability=True,
+    )
+
+    assert result["ok"] is True
+    html = result["capability"]["result"]["html"]
+    assert "First slide" in html
+    assert "Second content" in html
+
+
+@pytest.mark.parametrize("kind", ["ping_only", "no_op", "status_only"])
+def test_create_llm_does_not_verify_ping_only_or_no_op_plugins(tmp_path, kind):
+    name = f"{kind}_forge"
+    code = forge_ops.render_plugin_files(name, "A capability", "probe")["plugin.py"]
+    if kind != "ping_only":
+        code = code.replace(
+            f'            ToolSpec(\n                "{name}.info",',
+            f'            ToolSpec("{name}.perform", "Perform operation", self._perform, safety="safe"),\n'
+            f'            ToolSpec(\n                "{name}.info",',
+        )
+        output = '{"performed": True}' if kind == "no_op" else '{"ok": True}'
+        code += f"\n    async def _perform(self):\n        return {output}\n"
+    router = _FakeRouter(code)
+    plugin = _plugin(tmp_path, models=router)
+    plugin.llm_attempts = 1
+
+    result = asyncio.run(plugin._tool_create(
+        name=name,
+        description="Perform the requested capability",
+        mode="llm",
+        approved=True,
+    ))
+
+    assert result["ok"] is False
+    assert result["rolled_back"] is True
+    assert result["validation"]["capability_verified"] is False
+    assert result["errors"]
+    assert not (tmp_path / "plugins" / name).exists()
+    assert name not in (tmp_path / "plugins.yaml").read_text(encoding="utf-8")
 
 
 def test_create_llm_without_router_unavailable(tmp_path):
@@ -282,3 +391,11 @@ def test_upgrade_tool_custom_llm_and_rollback(tmp_path):
     assert llm_ok["ok"] is True
     assert "up_tool.v3" in {t["name"] for t in llm_ok["validation"]["tools"]}
     assert router.calls
+
+    router.code = forge_ops.render_plugin_files("up_tool", "ping only", "probe")["plugin.py"]
+    plugin.llm_attempts = 1
+    ping_only = asyncio.run(plugin._tool_upgrade(name="up_tool", description="ping only", mode="llm", approved=True))
+    assert ping_only["ok"] is False
+    assert ping_only["rolled_back"] is True
+    assert not ping_only["validation"]["capability_verified"]
+    assert "up_tool.v3" in (tmp_path / "plugins" / "up_tool" / "plugin.py").read_text(encoding="utf-8")

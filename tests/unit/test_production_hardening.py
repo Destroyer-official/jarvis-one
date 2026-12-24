@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from pathlib import Path
 from urllib.parse import quote
@@ -84,6 +85,298 @@ def test_playwright_mcp_url_and_screenshot_confinement():
     assert "_validate_browser_url" in src
     assert "relative_to(out_dir)" in src
     assert "is_closed" in src
+
+
+def test_playwright_resizes_reused_page_to_requested_viewport(monkeypatch):
+    from jarvis_one.platform import playwright_mcp
+
+    class Page:
+        def __init__(self):
+            self.viewports = []
+
+        def is_closed(self):
+            return False
+
+        async def set_viewport_size(self, viewport):
+            self.viewports.append(viewport)
+
+    page = Page()
+    monkeypatch.setitem(playwright_mcp._STATE, "page", page)
+
+    result_1440, error_1440 = asyncio.run(playwright_mcp._ensure_page(width=1440, height=900))
+    result_390, error_390 = asyncio.run(playwright_mcp._ensure_page(width=390, height=844))
+
+    assert error_1440 is None and result_1440 is page
+    assert error_390 is None and result_390 is page
+    assert page.viewports == [{"width": 1440, "height": 900}, {"width": 390, "height": 844}]
+
+
+def test_playwright_extracts_all_matches_and_fragment_links(monkeypatch):
+    from jarvis_one.platform import playwright_mcp
+
+    class Locator:
+        def __init__(self, parts):
+            self.parts = parts
+
+        async def count(self):
+            return len(self.parts)
+
+        def nth(self, i):
+            return self.parts[i]
+
+    class Element:
+        def __init__(self, text):
+            self.text = text
+
+        async def inner_text(self, timeout):
+            return self.text
+
+    class Page:
+        url = "https://fixture.example/spec"
+
+        def is_closed(self):
+            return False
+
+        async def set_viewport_size(self, viewport):
+            pass
+
+        async def title(self):
+            return "Fixture Spec"
+
+        def locator(self, selector):
+            return Locator([Element("First"), Element("Second")])
+
+        async def eval_on_selector_all(self, selector, expression):
+            assert selector == "a[href]"
+            assert "slice(0," in expression
+            return [
+                {"text": "Section 1", "href": "https://fixture.example/spec#one", "fragment": "#one"},
+                {"text": "Section 2", "href": "https://fixture.example/spec#two", "fragment": "#two"},
+            ]
+
+    page = Page()
+    monkeypatch.setitem(playwright_mcp._STATE, "page", page)
+    result = asyncio.run(playwright_mcp.handle_browser_tool(
+        "browser_extract",
+        {"selector": "article", "max_chars": 4000, "max_links": 2000},
+    ))
+
+    assert result["ok"] is True
+    assert result["text"] == "First\n\nSecond"
+    assert len(result["links"]) == 2
+    assert [link["fragment"] for link in result["links"]] == ["#one", "#two"]
+
+
+def test_playwright_open_honors_http_status_and_challenge(monkeypatch):
+    from jarvis_one.platform import playwright_mcp
+
+    class Response:
+        def status(self):
+            return 403
+
+    class Page:
+        url = "https://fixture.example/login"
+
+        def is_closed(self):
+            return False
+
+        async def set_viewport_size(self, viewport):
+            pass
+
+        async def goto(self, url, **kwargs):
+            return Response()
+
+        async def title(self):
+            return "Sign in"
+
+        async def inner_text(self, selector):
+            return "Verify you are human"
+
+        async def evaluate(self, expression):
+            return {"password_field": True, "captcha_text": True}
+
+    page = Page()
+    monkeypatch.setitem(playwright_mcp._STATE, "page", page)
+    result = asyncio.run(playwright_mcp.handle_browser_tool(
+        "browser_open",
+        {"url": "https://fixture.example/login", "timeout_ms": 1000},
+    ))
+    assert result["ok"] is False
+    assert result["status_code"] == 403
+    assert result["requires_user_action"] is True
+    assert "pause" in result["challenge"]
+
+
+def test_playwright_navigation_timeout_closes_browser(monkeypatch):
+    from jarvis_one.platform import playwright_mcp
+
+    class TimeoutError(Exception):
+        pass
+
+    class Page:
+        def __init__(self):
+            self.closed = False
+
+        def is_closed(self):
+            return self.closed
+
+        async def set_viewport_size(self, viewport):
+            pass
+
+        async def goto(self, url, **kwargs):
+            raise TimeoutError("navigation exceeded timeout")
+
+        async def close(self):
+            self.closed = True
+
+    page = Page()
+    monkeypatch.setitem(playwright_mcp._STATE, "page", page)
+    result = asyncio.run(playwright_mcp.handle_browser_tool(
+        "browser_open",
+        {"url": "https://fixture.example/slow", "timeout_ms": 1000},
+    ))
+
+    assert result["ok"] is False
+    assert "timeout" in result["error"].lower()
+    assert page.closed is True
+    assert playwright_mcp._STATE["page"] is None
+
+
+def test_playwright_extracts_tables_and_code_blocks(monkeypatch):
+    from jarvis_one.platform import playwright_mcp
+
+    class Locator:
+        async def count(self):
+            return 1
+
+        @property
+        def first(self):
+            return Element("Reference")
+
+    class Element:
+        def __init__(self, text):
+            self.text = text
+
+        async def inner_text(self, timeout):
+            return self.text
+
+    class Page:
+        url = "https://fixture.example/reference"
+
+        def is_closed(self):
+            return False
+
+        async def set_viewport_size(self, viewport):
+            pass
+
+        async def title(self):
+            return "Reference"
+
+        def locator(self, selector):
+            return Locator()
+
+        async def eval_on_selector_all(self, selector, expression):
+            if selector == "table":
+                return [{"headers": ["Code", "Meaning"], "rows": [["404", "Not found"]]}]
+            return [{"language": "python", "code": "print('ok')\n"}]
+
+    page = Page()
+    monkeypatch.setitem(playwright_mcp._STATE, "page", page)
+    result = asyncio.run(playwright_mcp.handle_browser_tool(
+        "browser_extract",
+        {"format": "table", "tables": True},
+    ))
+    assert result["tables"] == [{"headers": ["Code", "Meaning"], "rows": [["404", "Not found"]]}]
+
+    code_result = asyncio.run(playwright_mcp.handle_browser_tool(
+        "browser_extract",
+        {"format": "code_blocks", "code_blocks": True},
+    ))
+    assert code_result["code_blocks"] == [{"language": "python", "code": "print('ok')\n"}]
+
+
+def test_playwright_scroll_target_reports_position(monkeypatch):
+    from jarvis_one.platform import playwright_mcp
+
+    class Target:
+        async def scroll_into_view_if_needed(self, timeout):
+            pass
+
+    class LocatorSet:
+        first = Target()
+
+    class Page:
+        url = "https://fixture.example/docs"
+
+        def is_closed(self):
+            return False
+
+        async def set_viewport_size(self, viewport):
+            pass
+
+        async def title(self):
+            return "Docs"
+
+        def locator(self, selector):
+            class Locator:
+                async def count(self):
+                    return 1
+
+                @property
+                def first(self):
+                    class Element:
+                        async def inner_text(self, timeout):
+                            return "Encoders and Decoders"
+                    return Element()
+            return Locator()
+
+        def get_by_text(self, text, exact=False):
+            return LocatorSet()
+
+        async def eval_on_selector_all(self, selector, expression):
+            return []
+
+        async def evaluate(self, expression):
+            return 420
+
+    page = Page()
+    monkeypatch.setitem(playwright_mcp._STATE, "page", page)
+    result = asyncio.run(playwright_mcp.handle_browser_tool(
+        "browser_extract",
+        {"scroll_to": "Encoders", "max_chars": 4000},
+    ))
+    assert result["ok"] is True
+    assert result["scroll_target"] == "Encoders"
+    assert result["scrollY"] == 420
+
+
+def test_playwright_tab_selection(monkeypatch):
+    from jarvis_one.platform import playwright_mcp
+
+    class Page:
+        def __init__(self, title):
+            self.url = "https://fixture.example/"
+            self._title = title
+
+        def is_closed(self):
+            return False
+
+        async def title(self):
+            return self._title
+
+    first = Page("First")
+    second = Page("Second")
+    monkeypatch.setitem(playwright_mcp._STATE, "page", first)
+    monkeypatch.setitem(playwright_mcp._STATE, "tabs", [first, second])
+    monkeypatch.setitem(playwright_mcp._STATE, "active_tab", 0)
+
+    result = asyncio.run(playwright_mcp.handle_browser_tool(
+        "browser_select_tab",
+        {"index": 1},
+    ))
+    assert result["ok"] is True
+    assert result["tab"] == 1
+    assert playwright_mcp._STATE["page"] is second
 
 
 def test_hotkey_bar_defaults_dangerous_approval_false():

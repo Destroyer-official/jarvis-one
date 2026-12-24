@@ -438,6 +438,8 @@ def test_real_brain_core_context_pinned_tools_and_app_resolver(tmp_path: Path):
     assert "Direct-Answer Rule" in s1
     assert "Explicit-Path Rule" in s1
     assert "File-Processing Rule" in s1
+    assert "Test-Execution Rule" in s1
+    assert "never call pytest.main()" in s1
     assert "Database Rule" in s1
     assert "Unknown-CLI Rule" in s1
     assert "User Name: Shantanu" in p1

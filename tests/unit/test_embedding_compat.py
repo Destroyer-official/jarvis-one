@@ -42,3 +42,52 @@ def test_install_is_idempotent():
     assert hasattr(PreTrainedModel, "get_extended_attention_mask")
     install_transformers_compat()  # second call is a no-op
     assert hasattr(PreTrainedModel, "get_extended_attention_mask")
+
+
+def test_llama_swap_embedder_client_is_reused(monkeypatch, tmp_path):
+    import jarvis_one.memory.embedding_compat as compat
+
+    calls = []
+    base_url = f"http://127.0.0.1:18089/{tmp_path.name}/v1"
+    monkeypatch.setenv("JARVIS_EMBEDDER_MODE", "auto")
+    monkeypatch.setenv("JARVIS_LLAMA_SWAP_URL", base_url)
+    monkeypatch.setattr(
+        compat,
+        "_llama_swap_embedder_ready",
+        lambda url, model: calls.append((url, model)) or True,
+    )
+
+    first = compat.load_sentence_transformer(tmp_path / "first")
+    second = compat.load_sentence_transformer(tmp_path / "second")
+
+    assert first is second
+    assert calls == [(base_url, "embedder")]
+
+
+def test_llama_swap_readiness_accepts_a_slow_local_response(monkeypatch):
+    import json
+    import urllib.request
+
+    import jarvis_one.memory.embedding_compat as compat
+
+    class _Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        @staticmethod
+        def read():
+            return json.dumps({"data": [{"id": "embedder"}]}).encode("utf-8")
+
+    def fake_urlopen(_url, *, timeout):
+        if timeout < 1.0:
+            raise TimeoutError("simulated local-service delay")
+        return _Response()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    assert compat._llama_swap_embedder_ready("http://127.0.0.1:8080/v1") is True

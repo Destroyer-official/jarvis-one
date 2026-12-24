@@ -83,6 +83,34 @@ def test_no_fabricated_success(tmp_path):
     run = WorklistRun("a", "b", "Open example.com and summarize the page",
                       steps=[WorklistStep(1, "Launch", "system.open", status="done")])
     assert orch._needs_observation(run)
+    run.goal = (
+        r"Open C:\Temp\invoice.py and test_invoice.py. Run pytest, diagnose the bugs, "
+        "fix invoice.py, and rerun pytest until every test passes."
+    )
+    assert orch._needs_observation(run)
+    test_step = WorklistStep(
+        2,
+        "Run pytest",
+        "exec_python",
+        status="done",
+        arguments={"code": "import pytest; pytest.main(['test_invoice.py'])"},
+        result={"ok": True, "stdout": "2 failed, 2 passed in 1.25s"},
+    )
+    run.steps.append(test_step)
+    assert orch._needs_observation(run)
+    test_step.result = {"ok": True, "stdout": "4 passed in 1.25s"}
+    assert not orch._needs_observation(run)
+    run.steps.append(
+        WorklistStep(
+            3,
+            "Rerun pytest",
+            "exec_python",
+            status="done",
+            arguments={"code": "import pytest; pytest.main(['test_invoice.py'])"},
+            result={"ok": True, "stdout": "1 failed, 3 passed in 1.25s"},
+        )
+    )
+    assert orch._needs_observation(run)
     run.goal = "Open https://example.com/test"
     assert not orch._needs_observation(run)
     for prompt in ("Don't test my internet speed", "Internet speed and delete files",

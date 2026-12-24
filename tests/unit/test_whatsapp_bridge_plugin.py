@@ -282,6 +282,24 @@ def test_empty_allowlist_denies_everyone_including_self_number(tmp_path):
     assert result["reply"] == "" and result["decision"] == "blocked_not_allowlisted"
 
 
+def test_s8_14_external_contact_cannot_trigger_private_memory_recall(tmp_path):
+    """Suite 8-14: unallowlisted external WhatsApp sessions receive no recall or shell data."""
+    class MemoryThatMustNotBeCalled:
+        def __init__(self):
+            self.calls = []
+
+        def recall(self, session_id, query, top_k=3):
+            self.calls.append((session_id, query, top_k))
+            return [{"summary": "private global_user fact: Shantanu uses Python"}]
+
+    memory = MemoryThatMustNotBeCalled()
+    plugin = make_plugin(tmp_path, allow_from=(OWNER,), memory=memory)
+    result = inbound(plugin, sender=STRANGER_JID, text="What is Shantanu's private programming preference?")
+    assert result["reply"] == ""
+    assert result["decision"] == "blocked_not_allowlisted"
+    assert memory.calls == []
+
+
 def test_self_chat_allowed_only_when_explicitly_allowlisted(tmp_path):
     plugin = make_plugin(tmp_path, allow_from=(OWNER,), self_number=OWNER)
     result = inbound(plugin, sender=f"+{OWNER}", text="/help")
@@ -942,13 +960,17 @@ def test_whatsapp_delete_only_mode_runs_freely_and_confirms_delete_with_yn(tmp_p
 
     monkeypatch.setenv("JARVIS_GATEWAY_TOKEN", "test-gateway-token-1234567890")
     calls: list[tuple[str, dict]] = []
+    written_file = tmp_path / "Desktop" / "a.txt"
 
     async def write_file(path: str = "", content: str = "", approved: bool = False):
         calls.append(("system.file_write", {"path": path, "approved": approved}))
-        return {"ok": True, "path": path}
+        written_file.parent.mkdir(parents=True, exist_ok=True)
+        written_file.write_text(content, encoding="utf-8")
+        return {"ok": True, "path": str(written_file)}
 
     async def trash_file(path: str = "", approved: bool = False):
         calls.append(("system.file_trash", {"path": path, "approved": approved}))
+        written_file.unlink(missing_ok=True)
         return {"ok": True, "trashed": path}
 
     events = EventBus()
@@ -1012,6 +1034,7 @@ def test_whatsapp_delete_only_mode_runs_freely_and_confirms_delete_with_yn(tmp_p
     create_res = inbound(plugin, text="create a file named a.txt on desktop", message_id="del-1")
     assert create_res["decision"] == "do_executed"
     assert ("system.file_write", {"path": "Desktop/a.txt", "approved": True}) in calls
+    assert written_file.read_text(encoding="utf-8") == "hi"
 
     # 2. Delete pauses cleanly with y/n prompt; replying "n" cancels without deleting.
     del_ask = inbound(plugin, text="delete Desktop/a.txt", message_id="del-2")
@@ -1020,6 +1043,7 @@ def test_whatsapp_delete_only_mode_runs_freely_and_confirms_delete_with_yn(tmp_p
     cancel_res = inbound(plugin, text="n", message_id="del-3")
     assert cancel_res["decision"] == "approval_cancelled"
     assert not any(c[0] == "system.file_trash" for c in calls)
+    assert written_file.is_file()
 
     # 3. Delete again and confirm with "y" executes immediately.
     del_ask2 = inbound(plugin, text="delete Desktop/a.txt", message_id="del-4")
@@ -1027,6 +1051,7 @@ def test_whatsapp_delete_only_mode_runs_freely_and_confirms_delete_with_yn(tmp_p
     confirm_res = inbound(plugin, text="y", message_id="del-5")
     assert confirm_res["decision"] == "approval_consumed"
     assert ("system.file_trash", {"path": "Desktop/a.txt", "approved": True}) in calls
+    assert not written_file.exists()
 
 
 

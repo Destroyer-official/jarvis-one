@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 from jarvis_one.gateway import routes
 
@@ -23,6 +24,65 @@ def test_positive_memory_questions_are_not_mistaken_for_absence_requests():
     assert routes._unverifiable_absence_response(
         "What did I tell you about my preferred language?"
     ) is None
+
+
+def test_personal_memory_chat_context_carries_tier_and_source_citations():
+    memories = [
+        SimpleNamespace(
+            summary="preferred_language: Python",
+            content="preferred_language: Python",
+            tier="semantic",
+            metadata={"category": "preference", "source": "hud"},
+        )
+    ]
+
+    context = routes._build_chat_memory_context(
+        memories,
+        message="Give me a one-paragraph What you know about me card.",
+        session_id="hud:owner",
+        orchestrator=SimpleNamespace(
+            _core_context_block=lambda session_id: (
+                "[memory_tier=core] preferred terminal: PowerShell"
+            )
+        ),
+    )
+
+    assert "[memory_tier=semantic; source=hud; category=preference]" in context
+    assert "[memory_tier=core] preferred terminal: PowerShell" in context
+    assert "Verified owner profile" in context
+
+
+def test_personal_profile_is_not_added_to_unrelated_chat_context():
+    def unexpected_profile_read(_session_id):
+        raise AssertionError("profile should be read only for explicit memory-card requests")
+
+    context = routes._build_chat_memory_context(
+        [],
+        message="Explain SQLite WAL in one sentence.",
+        session_id="hud:owner",
+        orchestrator=SimpleNamespace(_core_context_block=unexpected_profile_read),
+    )
+
+    assert context == ""
+
+
+def test_recent_working_brief_chat_request_loads_bounded_context():
+    calls = []
+
+    def recall_context(session_id, message):
+        calls.append((session_id, message))
+        return "[memory_tier=working_brief_recent_24h]\n- recent update"
+
+    context = routes._build_chat_memory_context(
+        [],
+        message="Summarize my top 5 recent working-brief updates from the last 24 hours.",
+        session_id="hud:owner",
+        orchestrator=SimpleNamespace(_recall_context=recall_context),
+    )
+
+    assert calls
+    assert "recent update" in context
+    assert "working_brief_recent_24h" in context
 
 
 def test_chat_does_not_invoke_orchestrator_or_memory_for_absence_claim(monkeypatch):

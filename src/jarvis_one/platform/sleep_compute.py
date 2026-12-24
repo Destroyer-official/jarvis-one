@@ -14,7 +14,7 @@ Decouples heavy reflection from live response latency:
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -61,6 +61,25 @@ class SleepTimeCompute:
         if row is None:
             return {"available": False, "brief": "", "created_at": None}
         return {"available": True, **dict(row)}
+
+    def get_recent(self, *, limit: int = 5, since_hours: Optional[float] = None) -> list[dict[str, Any]]:
+        """Return recent compiled working briefs, optionally bounded by UTC age."""
+        cap = max(1, min(int(limit or 5), 50))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since_hours is not None:
+            cutoff = datetime.now(timezone.utc) - timedelta(hours=max(0.0, float(since_hours)))
+            clauses.append("created_at >= ?")
+            params.append(cutoff.isoformat())
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(cap)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, brief, source_mode, fact_count, procedure_count, reflexion_count, created_at "
+                f"FROM working_brief {where} ORDER BY id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def save_brief(
         self,

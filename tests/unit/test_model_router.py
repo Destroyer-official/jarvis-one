@@ -118,6 +118,19 @@ def test_empty_prompt_is_rejected():
         asyncio.run(router.generate("   "))
 
 
+def test_loaded_model_is_prioritized_for_warm_reuse():
+    first = FakeBackend("first")
+    second = FakeBackend("second")
+    router = make_router(first, second, default="first")
+
+    first_result = asyncio.run(router.generate("warm", backend="second"))
+    second_result = asyncio.run(router.generate("reuse"))
+
+    assert first_result["backend"] == "second"
+    assert router.current_loaded_model() == "second"
+    assert second_result["backend"] == "second"
+
+
 # ── chat formatting ─────────────────────────────────────────────────────────
 
 def test_chat_flattens_roles_and_system():

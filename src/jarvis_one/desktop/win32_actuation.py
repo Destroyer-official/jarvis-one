@@ -329,12 +329,33 @@ def ensure_dpi_awareness() -> bool:
             user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
             user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
             ok = bool(user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)))
-            # Even if already set by manifest/host (GetLastError == ERROR_ACCESS_DENIED), mark applied.
-            _dpi_applied = True
-            return ok
-        except Exception:  # noqa: BLE001
-            _dpi_applied = True
+            if ok:
+                _dpi_applied = True
+                return True
+            context = get_dpi_awareness_context()
+            if context in {-4, 4294967292, 18446744073709551612}:
+                _dpi_applied = True
+                return True
             return False
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def get_dpi_awareness_context() -> Optional[int]:
+    """Return the current Win32 thread DPI awareness context handle, if available."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        user32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        result = user32.GetThreadDpiAwarenessContext()
+        if hasattr(result, "value"):
+            value = int(result.value or 0)
+        else:
+            value = int(result or 0)
+        return value or None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def check_uipi_target(

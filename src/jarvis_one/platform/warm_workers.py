@@ -188,9 +188,11 @@ class WarmPythonWorker:
     ) -> dict[str, Any]:
         guard = check_delete_guard(code, kind="python")
         if guard["blocked"]:
-            return {"ok": False, "allowed": False, "decision": "blocked_catastrophic", "reason": guard["reason"], "worker": "warm_python"}
-        if guard["delete_detected"] and not approved_delete:
-            return {"ok": False, "allowed": False, "decision": "approval_required", "reason": guard["reason"], "symbols": guard["symbols"], "worker": "warm_python"}
+            return {"ok": False, "allowed": False, "decision": "blocked_catastrophic", "reason": guard["reason"], "worker": "warm_python", "cursor_moved": False}
+        if guard["delete_detected"]:
+            # Warm workers must never execute shell/Python deletion directly.
+            # Destructive actions are routed to system_ops.safe_delete/trash_path.
+            return {"ok": False, "allowed": False, "decision": "approval_required", "reason": guard["reason"], "symbols": guard["symbols"], "worker": "warm_python", "cursor_moved": False}
 
         t0 = time.perf_counter()
         rid = uuid.uuid4().hex[:12]
@@ -222,6 +224,7 @@ class WarmPythonWorker:
                     "stderr": result_holder.get("error") or f"Python worker timed out after {timeout}s (restarted)",
                     "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     "worker": "warm_python",
+                    "cursor_moved": False,
                 }
             self.runs += 1
             data = result_holder["data"]
@@ -233,6 +236,7 @@ class WarmPythonWorker:
                 "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "worker": "warm_python",
                 "runs": self.runs,
+                "cursor_moved": False,
             }
 
     def stop(self) -> None:
@@ -306,12 +310,14 @@ class WarmShellWorker:
     ) -> dict[str, Any]:
         text = str(command or "").strip()
         if not text:
-            return {"ok": False, "stdout": "", "stderr": "empty command", "returncode": 1, "worker": "warm_shell"}
+            return {"ok": False, "stdout": "", "stderr": "empty command", "returncode": 1, "worker": "warm_shell", "cursor_moved": False}
         guard = check_delete_guard(text, kind="shell")
         if guard["blocked"]:
-            return {"ok": False, "allowed": False, "decision": "blocked_catastrophic", "reason": guard["reason"], "worker": "warm_shell"}
-        if guard["delete_detected"] and not approved_delete:
-            return {"ok": False, "allowed": False, "decision": "approval_required", "reason": guard["reason"], "symbols": guard["symbols"], "worker": "warm_shell"}
+            return {"ok": False, "allowed": False, "decision": "blocked_catastrophic", "reason": guard["reason"], "worker": "warm_shell", "cursor_moved": False}
+        if guard["delete_detected"]:
+            # Even an approved-delete flag is insufficient for direct warm-worker
+            # deletion: use the dedicated Recycle Bin/trash path instead.
+            return {"ok": False, "allowed": False, "decision": "approval_required", "reason": guard["reason"], "symbols": guard["symbols"], "worker": "warm_shell", "cursor_moved": False}
 
         t0 = time.perf_counter()
         marker = f"__JARVIS_DONE_{uuid.uuid4().hex}__"
@@ -367,6 +373,7 @@ class WarmShellWorker:
                     "returncode": -1,
                     "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     "worker": "warm_shell",
+                    "cursor_moved": False,
                 }
             self.runs += 1
             rc = int(rc_holder["rc"])
@@ -395,6 +402,7 @@ class WarmShellWorker:
                 "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "worker": "warm_shell",
                 "runs": self.runs,
+                "cursor_moved": False,
             }
 
     def stop(self) -> None:

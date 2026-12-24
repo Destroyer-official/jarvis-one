@@ -1,9 +1,8 @@
 """Unit tests for the Qwen3-VL vision-language plugin.
 
 Most tests inject a fake llama loader/handler through the plugin seams
-(no real inference). One smoke test at the bottom runs REAL CPU inference
-with the downloaded Qwen3-VL GGUF + mmproj; it is skipped only when those
-model files (or the llama_cpp runtime) are absent.
+(no real inference). The opt-in smoke test at the bottom runs REAL CPU
+inference with the downloaded Qwen3-VL GGUF + mmproj.
 """
 
 from __future__ import annotations
@@ -526,9 +525,17 @@ _REAL_MODEL = DEFAULT_MODEL_DIR / MODEL_FILENAME
 _REAL_MMPROJ = DEFAULT_MODEL_DIR / MMPROJ_FILENAME
 
 
+@pytest.mark.integration
 @pytest.mark.skipif(
-    not (_REAL_MODEL.is_file() and _REAL_MMPROJ.is_file()
-         and importlib.util.find_spec("llama_cpp") is not None),
+    os.getenv("JARVIS_RUN_REAL_VISION") != "1",
+    reason="set JARVIS_RUN_REAL_VISION=1 to run the real local VLM smoke test",
+)
+@pytest.mark.skipif(
+    not (
+        _REAL_MODEL.is_file()
+        and _REAL_MMPROJ.is_file()
+        and importlib.util.find_spec("llama_cpp") is not None
+    ),
     reason="Qwen3-VL GGUF/mmproj or llama_cpp runtime absent",
 )
 def test_real_qwen3_vl_describe_and_ocr_on_generated_image():

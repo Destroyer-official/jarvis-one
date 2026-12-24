@@ -2525,10 +2525,61 @@ def _read_run_key(winreg_module: Any, hive: Any, label: str) -> list[dict[str, s
     return _parse_run_entries(entries, label)
 
 
+def defender_status(
+    system_name: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    """Read Windows Defender real-time protection status without changing it."""
+    system_name = system_name or platform.system()
+    if system_name != "Windows":
+        return {"available": False, "reason": f"not applicable on {system_name}", "status": "unknown"}
+    command = (
+        "try { Get-MpComputerStatus -ErrorAction Stop "
+        "| Select-Object RealTimeProtectionEnabled,AntivirusEnabled,AntispywareEnabled,"
+        "NISEnabled,IoavProtectionEnabled,AntivirusSignatureLastUpdated "
+        "| ConvertTo-Json -Compress } catch { "
+        "$e = $_.Exception.Message; [Console]::Error.WriteLine($e); exit 1 }"
+    )
+    try:
+        result = runner(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        stdout = str(result.stdout or "").strip()
+        stderr = str(result.stderr or "").strip()
+        combined = f"{stdout}\n{stderr}".lower()
+        if int(result.returncode or 0) != 0:
+            return {"available": False, "reason": stderr or stdout or "PowerShell command failed", "status": "unknown"}
+        if "invalid class" in combined or "get-mpcomputerstatus" in combined and "cannot find" in combined:
+            return {"available": False, "reason": stderr or stdout or "Defender status unavailable", "status": "unknown"}
+        if not stdout:
+            return {"available": False, "reason": "PowerShell returned no Defender status", "status": "unknown"}
+        data = json.loads(stdout)
+        if not isinstance(data, dict):
+            return {"available": False, "reason": "unexpected Defender status payload", "status": "unknown"}
+        return {
+            "available": True,
+            "source": "Get-MpComputerStatus",
+            "real_time_protection": bool(data.get("RealTimeProtectionEnabled")),
+            "antivirus_enabled": data.get("AntivirusEnabled"),
+            "antispyware_enabled": data.get("AntispywareEnabled"),
+            "network_inspection_enabled": data.get("NISEnabled"),
+            "ioav_protection_enabled": data.get("IoavProtectionEnabled"),
+            "signature_last_updated": data.get("AntivirusSignatureLastUpdated"),
+            "status": "protected" if data.get("RealTimeProtectionEnabled") else "disabled",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"available": False, "reason": str(exc), "status": "unknown"}
+
+
 def startup_items(
     system_name: str | None = None,
     home: Path | None = None,
     winreg_module: Any = None,
+    startup_dirs: list[Path] | None = None,
 ) -> dict[str, Any]:
     system_name = system_name or platform.system()
     home = home or Path.home()
@@ -2542,6 +2593,22 @@ def startup_items(
             sources.append("HKCU Run")
             items += _read_run_key(winreg_module, winreg_module.HKEY_LOCAL_MACHINE, "HKLM Run")
             sources.append("HKLM Run")
+            if startup_dirs is None:
+                startup_dirs = [
+                    home / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+                ]
+                programdata = os.environ.get("PROGRAMDATA")
+                if programdata:
+                    startup_dirs.append(
+                        Path(programdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+                    )
+            for directory in startup_dirs:
+                if not directory.is_dir():
+                    continue
+                sources.append(str(directory))
+                for path in sorted(directory.iterdir()):
+                    if path.is_file() and path.name.lower() != "desktop.ini":
+                        items.append({"name": path.stem, "command": str(path), "source": str(directory)})
         elif system_name == "Darwin":
             directory = home / "Library/LaunchAgents"
             sources.append(str(directory))
@@ -3276,10 +3343,14 @@ def time_info(
     sync_status: bool = True,
 ) -> dict[str, Any]:
     system_name = system_name or platform.system()
+    local_now = datetime.now().astimezone()
     base: dict[str, Any] = {
         "available": True,
-        "local_time": datetime.now().astimezone().isoformat(),
-        "timezone": str(datetime.now().astimezone().tzinfo),
+        "local_time": local_now.isoformat(),
+        "timezone": str(local_now.tzinfo),
+        "date": local_now.strftime("%Y-%m-%d"),
+        "weekday": local_now.strftime("%A"),
+        "date_long": local_now.strftime("%A, %B %d, %Y"),
     }
     try:
         if not sync_status:

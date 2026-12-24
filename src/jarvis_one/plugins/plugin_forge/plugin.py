@@ -48,9 +48,16 @@ _LLM_SYSTEM_PROMPT = """You write a JARVIS ONE plugin. Output ONLY one ```python
 
 Hard rules:
 - Define exactly one class subclassing JarvisPlugin with class attribute name = "{name}" and version = "0.1.0".
-- It must expose tools() returning ToolSpec entries named "{name}.<tool>" (at least "{name}.ping").
-- Imports allowed ONLY from: jarvis_one.platform.plugin, jarvis_one.platform.events, typing, logging, json, re, math, datetime, collections, dataclasses, asyncio, pathlib.
-- No os/sys/subprocess/socket/network/file access. No open(), eval, exec.
+- It must expose tools() returning ToolSpec entries named "{name}.<tool>", including "{name}.ping" and at least one real operation beyond ping/health/probe/info/status.
+- The capability operation must do the requested work and return a substantive result; a no-op, empty result, or status-only response is not a capability.
+- Imports allowed ONLY from: jarvis_one.platform.plugin, jarvis_one.platform.events, typing, logging, json, re, math, datetime, collections, dataclasses, asyncio, pathlib, csv, sqlite3, hashlib, base64, uuid, secrets, xml, yaml.
+- No os/sys/subprocess/socket/network access. For requested read-only file analysis, use pathlib only; do not write or delete user files. No open(), eval, exec.
+- Duplicate-file finders must stream file bytes with `Path.open("rb")`, bucket by SHA-256 content digest rather than pathname, report only groups containing at least two distinct paths, and never delete or modify files.
+- Markdown-to-HTML slide converters must split on standalone `---` lines and emit a complete document with one `<section>` per nonempty slide. For a heading line, remove its leading `#` characters and whitespace, HTML-escape the heading, and emit it as a heading element; do not leave the original Markdown heading in the body. Escape all other text with `html.escape` from the allowlisted `html` module.
+- Commit-message utilities must accept raw message text or prefix/body inputs, validate conventional prefixes, and reject scoped prefixes unless explicitly required.
+- `.srt` utilities must accept an offset parameter and update every timestamp with rollover across 60 seconds and 60 minutes.
+- SQLite utilities must open supplied databases read-only (URI mode=ro) and query only metadata/schema, never mutate or create files.
+- Markdown link utilities must resolve relative `[label](./path.md)` links from the Markdown file's directory and report missing local targets.
 - setup(self, context) is async and stores context; handlers are async and return dicts.
 - Lazy and honest: never download models; return {{"available": False, "reason": "..."}} when something is missing.
 
@@ -72,7 +79,10 @@ class {class_name}(JarvisPlugin):
     async def setup(self, context: PluginContext) -> None:
         self._ctx = context
     def tools(self) -> list[ToolSpec]:
-        return [ToolSpec("{name}.ping", "Ping", self._ping, safety="safe", category="{category}")]
+        return [
+            ToolSpec("{name}.ping", "Ping", self._ping, safety="safe", category="{category}"),
+            # Add a capability ToolSpec and handler matching the requested purpose.
+        ]
     async def _ping(self, message: str = "ping") -> dict[str, Any]:
         return {{"pong": True, "echo": message}}
 """
@@ -256,8 +266,12 @@ class PluginForgePlugin(JarvisPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.debug("Failed to publish %s: %s", event_type, exc)
 
-    async def _validate(self, name: str) -> dict[str, Any]:
-        return await asyncio.to_thread(forge_ops.validate_plugin_dir, self.plugins_dir / name)
+    async def _validate(self, name: str, *, require_capability: bool = False) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            forge_ops.validate_plugin_dir,
+            self.plugins_dir / name,
+            require_capability=require_capability,
+        )
 
     def _register(self, name: str, category: str, safety: str) -> dict[str, Any]:
         try:
@@ -390,11 +404,12 @@ class PluginForgePlugin(JarvisPlugin):
                 "role": "user",
                 "content": (
                     f"Write the plugin {name!r} (category {category or 'custom'}). "
-                    f"Purpose: {description or 'a small utility plugin with a ping tool'}"
+                    f"Purpose: {description or 'a small utility plugin'}"
                 ),
             },
         ]
         last_errors: list[str] = []
+        last_validation: dict[str, Any] = {}
         for attempt in range(1, self.llm_attempts + 1):
             try:
                 text = await asyncio.to_thread(
@@ -434,7 +449,8 @@ class PluginForgePlugin(JarvisPlugin):
             if not scaffold.get("ok"):
                 last_errors = [str(scaffold.get("reason"))]
                 continue
-            validation = await self._validate(name)
+            validation = await self._validate(name, require_capability=True)
+            last_validation = validation
             if validation.get("ok"):
                 registered = self._register(name, str(category or "custom"), str(safety or "safe"))
                 if not registered.get("ok"):
@@ -477,6 +493,7 @@ class PluginForgePlugin(JarvisPlugin):
             "mode": "llm",
             "attempts": self.llm_attempts,
             "errors": last_errors,
+            "validation": last_validation,
             "rolled_back": True,
             "reason": "LLM draft did not pass scan+validation; nothing was registered",
         }
@@ -596,6 +613,7 @@ class PluginForgePlugin(JarvisPlugin):
             },
         ]
         last_errors: list[str] = []
+        last_validation: dict[str, Any] = {}
         for attempt in range(1, self.llm_attempts + 1):
             try:
                 text = await asyncio.to_thread(
@@ -624,8 +642,10 @@ class PluginForgePlugin(JarvisPlugin):
                 description=str(description or ""),
                 update_test=bool(update_test),
                 run_tests=effective_run_tests,
+                require_capability=True,
                 auto_git_commit=bool(auto_git_commit),
             )
+            last_validation = upgraded.get("validation") or {}
             if upgraded.get("ok"):
                 self._audit(action=action, decision="allowed", params={**params, "attempt": attempt}, outcome="ok")
                 await self._publish("forge.upgraded", {"name": name, "mode": "llm", "attempt": attempt})
@@ -641,6 +661,7 @@ class PluginForgePlugin(JarvisPlugin):
             "mode": "llm",
             "attempts": self.llm_attempts,
             "errors": last_errors,
+            "validation": last_validation,
             "rolled_back": True,
             "reason": "; ".join(last_errors) or "llm upgrade failed validation",
         }
