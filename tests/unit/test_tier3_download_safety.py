@@ -21,7 +21,9 @@ def test_llm_forge_prompt_has_tier3_utilities():
     assert "never delete or modify files" in prompt
     assert "one `<section>` per nonempty slide" in prompt
     assert "html.escape" in prompt
-    assert "do not leave the original Markdown heading in the body" in prompt
+    assert "instead of appending the source line" in prompt
+    assert "do not retain raw Markdown" in prompt
+    assert "Add `import html` at module scope" in prompt
 
 
 def test_download_http_rejects_wrong_checksum_before_rename(tmp_path, monkeypatch):

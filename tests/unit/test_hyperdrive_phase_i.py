@@ -84,7 +84,12 @@ def test_dpi_awareness_retry_and_existing_context(monkeypatch) -> None:
         SetProcessDpiAwarenessContext=set_context,
         GetThreadDpiAwarenessContext=get_context,
     )
-    monkeypatch.setattr(win32_actuation.ctypes, "windll", SimpleNamespace(user32=fake_user32))
+    monkeypatch.setattr(
+        win32_actuation.ctypes,
+        "windll",
+        SimpleNamespace(user32=fake_user32),
+        raising=False,
+    )
 
     assert win32_actuation.ensure_dpi_awareness() is True
     assert calls["set"] == 1
