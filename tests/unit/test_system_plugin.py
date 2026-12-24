@@ -568,7 +568,10 @@ def test_cancellation_terminates_shell_tree(tmp_path):
             with pytest.raises(asyncio.CancelledError):
                 await task
         for _ in range(100):
-            if not child.is_running() or child.status() == psutil.STATUS_ZOMBIE:
+            try:
+                if not child.is_running() or child.status() == psutil.STATUS_ZOMBIE:
+                    return
+            except psutil.NoSuchProcess:
                 return
             await asyncio.sleep(0.05)
         child.kill()
