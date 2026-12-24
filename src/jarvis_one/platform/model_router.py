@@ -315,7 +315,20 @@ class ModelRouter:
         complexity, category = self.classify_task(prompt, task_hint=task_hint)
         if task_hint is None:
             lowered = prompt.lower()
-            if re.search(r"\b(python|javascript|typescript|sql|rust|code|debug|fibonacci|function|script)\b", lowered):
+            if any(
+                marker in lowered
+                for marker in (
+                    "http://",
+                    "https://",
+                    "browser",
+                    "screenshot",
+                    "viewport",
+                    "webpage",
+                    "documentation page",
+                )
+            ):
+                category = "tool_calling"
+            elif re.search(r"\b(python|javascript|typescript|sql|rust|code|debug|fibonacci|function|script)\b", lowered):
                 category = "coding"
             elif re.search(r"\b(prove|theorem|step.by.step|architecture|compare|analyze)\b", lowered):
                 category = "deep_reasoning"

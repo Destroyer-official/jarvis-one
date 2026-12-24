@@ -478,11 +478,16 @@ class ParallelSearchRouter:
         if cached is not None:
             return cached[:limit]
 
+        search_query = (
+            self._extract_search_keywords(query, max_terms=6)
+            if len(query.split()) > 7
+            else query
+        )
         lane_results = await asyncio.gather(
-            self.search_lane_a(query, intent),
-            self.search_lane_b(query, intent, limit),
-            self.search_lane_c(query, intent, limit),
-            self.search_lane_d(query, intent, limit),
+            self.search_lane_a(search_query, intent),
+            self.search_lane_b(search_query, intent, limit),
+            self.search_lane_c(search_query, intent, limit),
+            self.search_lane_d(search_query, intent, limit),
             return_exceptions=True,
         )
         results: list[SearchResult] = []
@@ -491,6 +496,11 @@ class ParallelSearchRouter:
                 logger.warning("Search lane %s failed: %s", lane, outcome)
                 continue
             results.extend(outcome)
+        if not results and intent != "general":
+            try:
+                results.extend(await self.search_lane_a(search_query, "general"))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Fallback general official lane failed: %s", exc)
         deduped: list[SearchResult] = []
         seen: set[str] = set()
         for item in results:

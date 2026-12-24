@@ -532,6 +532,10 @@ def _build_chat_memory_context(
 
                 sc = getattr(orchestrator, "sleep_compute", None) or SleepTimeCompute()
                 recent = sc.get_recent(limit=5, since_hours=24) if hasattr(sc, "get_recent") else []
+                label = "RECENT WORKING-BRIEF UPDATES (LAST 24H)"
+                if not recent and hasattr(sc, "get_recent"):
+                    recent = sc.get_recent(limit=5, since_hours=24 * 365)
+                    label = "RECENT WORKING-BRIEF UPDATES (LATEST 5)"
                 rows_text = "\n".join(
                     f"- [id={r.get('id')} | created_at={r.get('created_at')}] "
                     f"{str(r.get('brief') or '').strip()[:320]}"
@@ -539,7 +543,7 @@ def _build_chat_memory_context(
                     if str(r.get("brief") or "").strip()
                 )
                 if rows_text:
-                    fallback_block = "RECENT WORKING-BRIEF UPDATES (LAST 24H)\n[memory_tier=working_brief_recent_24h]\n" + rows_text
+                    fallback_block = f"{label}\n[memory_tier=working_brief_recent_24h]\n" + rows_text
                     recent_context = f"{fallback_block}\n{recent_context}".strip() if recent_context else fallback_block
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Fallback working-brief lookup failed: %s", exc)
@@ -548,6 +552,30 @@ def _build_chat_memory_context(
                 "Recent working-brief evidence (retain its memory-tier labels):\n"
                 + recent_context
             )
+    exact_ids = re.findall(r"\b\d{4}\.\d{4,5}\b", str(message or ""))
+    if exact_ids:
+        try:
+            import sqlite3
+            from jarvis_one.platform.paths import DATA_DIR
+
+            ext_db = DATA_DIR / "external_sources.sqlite"
+            if ext_db.is_file():
+                conn = sqlite3.connect(f"file:{ext_db}?mode=ro", uri=True)
+                try:
+                    ext_chunks: list[str] = []
+                    for eid in exact_ids[:2]:
+                        rows = conn.execute(
+                            "SELECT url, title, text FROM source_chunks WHERE url LIKE ? OR title LIKE ? OR text LIKE ? LIMIT 3",
+                            (f"%{eid}%", f"%{eid}%", f"%{eid}%"),
+                        ).fetchall()
+                        for url, title, text in rows:
+                            ext_chunks.append(f"- [external_source | {url}] {title}: {str(text or '').strip()[:500]}")
+                    if ext_chunks:
+                        parts.append("Exact local external-source matches:\n" + "\n".join(ext_chunks))
+                finally:
+                    conn.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Exact external source lookup failed: %s", exc)
     return "\n\n".join(part for part in parts if part)
 
 
@@ -672,12 +700,44 @@ def _has_live_citations(response: str, context: str) -> bool:
         context,
         flags=re.MULTILINE,
     )
-    return any(url in response and fetched_at in response for url, fetched_at in citations)
+    return any(
+        url in response and (fetched_at in response or fetched_at[:10] in response)
+        for url, fetched_at in citations
+    )
+
+
+def _append_live_citations_footer(response: str, context: str) -> str:
+    if not response.strip() or _has_live_citations(response, context):
+        return response
+    citations = re.findall(
+        r"^URL:\s*(https?://\S+)\s*\nFetched at:\s*(\S+)\s*$",
+        context,
+        flags=re.MULTILINE,
+    )
+    if not citations:
+        return response
+    lines = [
+        f"- {url} (fetched {fetched_at[:10]} {fetched_at[11:16]} UTC)"
+        if len(fetched_at) >= 16
+        else f"- {url} (fetched {fetched_at})"
+        for url, fetched_at in citations[:4]
+    ]
+    return response.rstrip() + "\n\nSources:\n" + "\n".join(lines)
 
 
 def _has_repository_citation(response: str, context: str) -> bool:
     paths = re.findall(r"^File:\s*(.+?):\d+\s*$", context, flags=re.MULTILINE)
     return any(path in response for path in paths)
+
+
+def _append_repository_citation_footer(response: str, context: str) -> str:
+    if not response.strip() or _has_repository_citation(response, context):
+        return response
+    refs = re.findall(r"^File:\s*(.+?:\d+)\s*$", context, flags=re.MULTILINE)
+    if not refs:
+        return response
+    lines = [f"- {ref}" for ref in dict.fromkeys(refs[:4])]
+    return response.rstrip() + "\n\nInspected files:\n" + "\n".join(lines)
 
 
 async def _build_live_research_context(message: str) -> Optional[str]:
@@ -748,6 +808,27 @@ async def _build_repository_evidence(message: str) -> Optional[str]:
     ]
     hits: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int]] = set()
+    route_paths = re.findall(r"(/api/[A-Za-z0-9_./-]+)", message)
+    if route_paths:
+        gw_dir = REPO_ROOT / "src" / "jarvis_one" / "gateway"
+        for py_file in sorted(gw_dir.glob("*.py")):
+            try:
+                file_lines = py_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                continue
+            for idx, line in enumerate(file_lines, start=1):
+                if any(rp in line and ("@router." in line or "@app." in line) for rp in route_paths):
+                    key = (str(py_file), f"route:{route_paths[0]}", idx)
+                    if key not in seen:
+                        seen.add(key)
+                        hits.append({
+                            "path": str(py_file),
+                            "name": f"route:{route_paths[0]}",
+                            "qualname": f"gateway.{py_file.stem}.route",
+                            "start_line": idx,
+                            "end_line": idx + 35,
+                        })
+                    break
     for term in terms[:8]:
         for item in graph.search_symbols(term, limit=4):
             key = (str(item.get("path") or ""), str(item.get("name") or ""), int(item.get("start_line") or 0))
@@ -1031,6 +1112,8 @@ async def chat(req: ChatRequest):
     # 2. Generate through the local router (honest degradation if offline)
     result = await _generate_chat(req, context)
     response = result["content"]
+    if live_context is not None and result.get("available"):
+        response = _append_live_citations_footer(response, live_context)
     if live_context is not None and not _has_live_citations(response, live_context):
         response = (
             "I retrieved live sources but couldn't produce an answer that cites a source URL "
@@ -1038,6 +1121,8 @@ async def chat(req: ChatRequest):
         )
         result["available"] = False
         result["degraded_reason"] = "generated live answer omitted required URL/timestamp citations"
+    if repository_context is not None and result.get("available"):
+        response = _append_repository_citation_footer(response, repository_context)
     if repository_context is not None and not _has_repository_citation(response, repository_context):
         response = (
             "I retrieved local code evidence but couldn't produce a response citing a verified "

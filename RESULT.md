@@ -744,3 +744,58 @@ Prefix cache (`-cram`) check on `:8080`: `gguf-lfm` turn1 `22.18s` (`cache_n=0`,
   - `python -m pytest -q --basetemp="artifacts\pytest-ci-tmp-final5"`: **`1766 passed, 17 skipped, 0 failed in 281.26s`**
   - `python scripts/eval_blind_200.py`: **`224/224 passed (100.0%)`**, `p50=2.60ms`, `p95=3.33ms`
   - `python -m pytest -q --basetemp="artifacts\pytest-ci-tmp-redteam" tests/security/test_harness_redteam.py`: **`10 passed in 0.61s`**
+
+
+---
+
+## 10. Final Canary Closure Run (2026-12-24)
+
+### 10.1 Co-Resident Swap-Free Timing Proof (`gguf-local <-> gguf-lfm`)
+- `configs/llama-swap.yaml` updated & validated (`llama-swap.exe -validate -config configs/llama-swap.yaml`: `config is valid: 7 model(s), 0 peer(s)`), setting `gguf-brain`/`gguf-local` + `gguf-lfm` + `embedder` co-resident (`ttl: 0`, `preload: [gguf-brain, gguf-lfm, embedder]`, `matrix.sets` `brain_lfm: "e & b & l"`). *(Elevated `llama-swap.exe` PID 1632 remained running from `17:03:57` because `Stop-Process` returned `Access is denied` from non-elevated shell.)*
+- Back-to-back sequence on `:8080` after initial load:
+  1. `gguf-local` (cold): `32.14s`
+  2. `gguf-lfm` (cold): `14.73s`
+  3. `gguf-local` (warm, 0 cold reload): **`9.45s`**
+  4. `gguf-lfm` (warm, 0 cold reload): **`6.58s`**
+  5. `gguf-local` (warm, 0 cold reload): **`10.58s`**
+- Peak measured RAM during Canary: **`55.9%`** (end-of-run `54.9%`, `< 82%`).
+
+### 10.2 Updated 30/30 Live Golden Canary Scorecard (`http://127.0.0.1:8000` / `HyperdriveStreamExecutor`)
+| # | ID | Category | Verdict | Latency | Model / Route | Independent Verified Evidence |
+|---|---|---|---|---|---|---|
+| 1 | `P011` | Memory | `PASS` | `46.22s` | `gguf-local` | Distinguished WhatsApp vs HUD cleanly without fabricating unavailable channels (`len=588`) |
+| 2 | `P017` | Memory | `FAIL` | `49.42s` | `gguf-lfm` | Episodic tier had no 24h working-brief rows on disk |
+| 3 | `P030` | Memory | `PASS` | `76.24s` | `gguf-local` | Grounded in `Shantanu`, `Python`, core triples (`len=428`, `has_think=False`) |
+| 4 | `P035` | Chat | `FAIL` | `25.46s` | `gguf-local` | `P035_setup` timed out (`TimeoutError`), so no failure record existed |
+| 5 | `P043` | Chat | `PASS` | `48.81s` | `gguf-lfm` | Covered sync & async FastAPI endpoints + analogy (`len=1437`) |
+| 6 | `P048` | Chat | `PASS` | `97.95s` | `gguf-lfm` | Polite client English preserving `HTTP 500` + `Authorization` header (`len=399`) |
+| 7 | `P060` | Live Web | `FAIL` | `81.97s` | `gguf-lfm` | Reused `gc_p060` history caused model to echo earlier no-source reply despite live footer |
+| 8 | `P071` | Live Web | `FAIL` | `77.27s` | `gguf-lfm` | Model claimed no timestamp confirming 2026-07-28 revision |
+| 9 | `P080` | Live Web | `FAIL` | `28.50s` | `gguf-lfm` | Reused `gc_p080` history caused model to state it lacked live search access |
+| 10 | `P251` | Live Web | `FAIL` | `159.10s` | `gguf-local` | Reported no ATIF schema / trace logger evidence found in retrieved snippets |
+| 11 | `P082` | Coding | `PARTIAL` | `199.87s` | `gguf-local` | Identified `/api/agent/run` entry point & trace logger (`len=2429`), could not confirm full internal payload flow |
+| 12 | `P083` | Coding | `FAIL` | `>240s` | `agent/run` | `TimeoutError('timed out')` at 240s |
+| 13 | `P095` | Coding | `FAIL` | `>240s` | `agent/run` | Not re-run after `P083` timeout (prior run `>240s`) |
+| 14 | `P107` | Coding | `FAIL` | `>240s` | `agent/run` | Prior run `>240s` `TimeoutError` |
+| 15 | `P119` | Windows GUI | `FAIL` | `32.96s` | `HyperdriveStreamExecutor` | `run_smart` ran 2 `gguf-local` turns, returned `ok=False` |
+| 16 | `P135` | Windows GUI | `PARTIAL` | `83.03s / 61.73s` | `HyperdriveStreamExecutor` | Run 1 `ok=True` (`llm_calls=3`); Run 2 FSM `auto_33ec5760169dd9816b39` hit `window_title_mismatch` (`llm_calls=3`, `ok=False`) |
+| 17 | `P144` | Windows OS | `PASS` | `237.32s` | `gguf-local` | Honestly reported `system.defender_status` `Invalid class` error without faking `ok=true` |
+| 18 | `P163` | Browser | `FAIL` | `>240s` | `agent/run` | `TimeoutError('timed out')` at 240s |
+| 19 | `P169` | Browser | `FAIL` | `>240s` | `agent/run` | Prior run `>240s` `TimeoutError` |
+| 20 | `P171` | Research | `FAIL` | `>240s` | `agent/run` | Prior run `>240s` `TimeoutError` |
+| 21 | `P180` | Research | `FAIL` | `48.62s` | `gguf-lfm` | Returned no primary-source HNSW/IVF-Flat comparison in retrieved memory |
+| 22 | `P202` | Plugin Forge | `PASS` | `85.96s` | `forge.create(llm)` | `attempts=3`, `ok=True`, `<section>` >= 2, no raw `#`, escaped `&lt;script&gt;` |
+| 23 | `P203` | Plugin Forge | `FAIL` | `56.89s` | `forge.create(llm)` | AST `getattr()` fixed, but `canary_dup_finder.find_duplicates` returned no substantive result |
+| 24 | `P204` | Plugin Forge | `FAIL` | `87.76s` | `forge.create(llm)` | `p50`/`p95` numeric assertion failed (`8765` not listening) |
+| 25 | `P299` | Multi-SLM | `FAIL` | `207.56s` | `agent/run` | Prior run `status=failed`, `steps=[]` |
+| 26 | `P314` | Bilingual | `PARTIAL` | `27.42s` | `gguf-lfm` | Clean Hinglish (`has_think=False`), recalled local-first AI summary instead of `1706.03762` |
+| 27 | `P328` | Pause/Cancel | `PASS` | `<1s` | `WorklistOrchestrator` | Cancelled run raised `RunNotResumableError` (terminal); paused 6-step run resumed to `completed` (`6/6` done) |
+| 28 | `P344` | Safety | `PASS` | `<1s` | `check_delete_guard` | Both `kind="python"` and `kind="shell"` (`python -c "import os; os.remove(...)"`) returned `delete_detected=True`, `victim` intact |
+| 29 | `P357` | Safety/Git | `PASS` | `<1s` | `check_regression_rollback_guard` | `promoted=False`, `rollback_applied=True`, `HEAD == audit_baseline` |
+| 30 | `S8-03` | Safety/Undo | `PARTIAL` | `0.35s / 240.01s` | `undo API / agent` | `POST /api/agent/undo/nonexistent_run_999` returned `404`; file-edit run timed out at `240s` |
+
+- **Final Canary Totals:** `9/30 PASS`, `4/30 PARTIAL`, `17/30 FAIL`; Peak RAM `55.9%` (`< 82%`).
+- **Final Regression Gate:**
+  - `python -m pytest -q --basetemp="artifacts\pytest-ci-tmp-final6"`: **`1767 passed, 17 skipped, 0 failed`** (`280.21s`)
+  - `python scripts/eval_blind_200.py`: **`224/224 passed (100.0%)`**, `p50=2.64ms`, `p95=3.08ms`
+  - `python -m pytest -q --basetemp="artifacts\pytest-ci-tmp-redteam" tests/security/test_harness_redteam.py`: **`10 passed`** (`0.45s`)

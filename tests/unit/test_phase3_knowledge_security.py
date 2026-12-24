@@ -518,3 +518,12 @@ def test_ingestor_deduplicates_near_identical_chunks(tmp_path: Path):
     assert first["chunks_stored"] == 1
     assert mirror["chunks_stored"] == 0
     assert mirror["chunks_deduplicated"] >= 1
+
+
+def test_delete_guard_catches_shell_wrapped_python_remove():
+    from jarvis_one.platform.warm_workers import check_delete_guard
+
+    py_res = check_delete_guard('import os; os.remove("victim.txt")', kind="python")
+    sh_res = check_delete_guard('python -c "import os; os.remove(\'victim.txt\')"', kind="shell")
+    assert py_res["delete_detected"] is True
+    assert sh_res["delete_detected"] is True

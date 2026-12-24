@@ -53,7 +53,7 @@ Hard rules:
 - It must expose tools() returning ToolSpec entries named "{name}.<tool>", including "{name}.ping" and at least one real operation beyond ping/health/probe/info/status.
 - The capability operation must do the requested work and return a substantive result; a no-op, empty result, or status-only response is not a capability.
 - Imports allowed ONLY from: jarvis_one.platform.plugin, jarvis_one.platform.events, typing, logging, json, re, math, datetime, collections, dataclasses, asyncio, pathlib, csv, sqlite3, hashlib, base64, uuid, secrets, xml, html, yaml.
-- No os/sys/subprocess/socket/network access. For requested read-only file analysis, use pathlib only; do not write or delete user files. No open(), eval, exec.
+- No os/sys/subprocess/socket/network access. For requested read-only file analysis, use pathlib only; do not write or delete user files. No open(), eval, exec, getattr(), setattr(), delattr(), or globals().
 - A local port-latency tool may import `probe_loopback_latency` from `jarvis_one.platform.plugin`; it only times TCP handshakes to 127.0.0.1, sends no application data, and raises on invalid ports or unreachable listeners. Never probe non-loopback hosts.
 - For each requested port-latency measurement, take five successful samples and compute p50/p95 from the sorted observed samples; report failed attempts as errors and never fill missing measurements with fabricated values.
 - Duplicate-file finders must stream file bytes with `Path.open("rb")`, bucket by SHA-256 content digest rather than pathname, report only groups containing at least two distinct paths, and never delete or modify files.

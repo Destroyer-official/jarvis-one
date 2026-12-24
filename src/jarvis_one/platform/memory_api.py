@@ -2567,6 +2567,19 @@ class MemoryAPI:
             seen_norm.add(norm)
             merged.append(item)
 
+        exact_tokens = [
+            tok.lower()
+            for tok in re.findall(
+                r"\b\d{4}\.\d{4,5}\b|https?://\S+|[A-Za-z0-9_.-]+\.(?:py|md|yaml|json|sqlite)\b",
+                query,
+            )
+        ]
+        if exact_tokens:
+            for item in merged:
+                hay = f"{item.content} {item.metadata}".lower()
+                if any(tok in hay for tok in exact_tokens):
+                    item.relevance = float(item.relevance) + 0.75
+
         merged.sort(key=lambda m: (m.relevance, m.timestamp), reverse=True)
         rerank_info: dict[str, Any] = {"rerank_applied": False}
         if rerank and self._rerank_enabled and merged:

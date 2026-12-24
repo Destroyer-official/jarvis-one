@@ -166,6 +166,29 @@ def check_delete_guard(code: str, *, kind: str = "shell") -> dict[str, Any]:
         return {"blocked": False, "delete_detected": False, "reason": "", "symbols": []}
 
     # shell / PowerShell
+    # Recursively inspect inline python -c "..." and powershell -Command "..." payloads
+    py_inline = re.search(
+        r"""\b(?:python(?:3)?|py)\b(?:\s+-\w+)*\s+-c\s+(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')""",
+        text,
+        re.IGNORECASE,
+    )
+    if py_inline:
+        inner_py = (py_inline.group(1) or py_inline.group(2) or "").strip()
+        if inner_py:
+            nested = check_delete_guard(inner_py, kind="python")
+            if nested.get("delete_detected") or nested.get("blocked"):
+                return nested
+    ps_inline = re.search(
+        r"""\b(?:pwsh|powershell(?:\.exe)?)\b(?:\s+-\w+)*\s+-(?:Command|c)\s+(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')""",
+        text,
+        re.IGNORECASE,
+    )
+    if ps_inline:
+        inner_ps = (ps_inline.group(1) or ps_inline.group(2) or "").strip()
+        if inner_ps and inner_ps != text:
+            nested = check_delete_guard(inner_ps, kind="shell")
+            if nested.get("delete_detected") or nested.get("blocked"):
+                return nested
     if _SHELL_DELETE_RE.search(text):
         m = _SHELL_DELETE_RE.search(text)
         token = (m.group(0).strip(" ;&|") if m else "delete").lower()
