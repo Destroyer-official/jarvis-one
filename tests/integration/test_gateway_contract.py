@@ -412,6 +412,45 @@ def test_gated_posts_return_disabled_decisions_not_type_errors(client):
         assert "error_type" not in body, (url, body)
 
 
+def test_forge_create_forwards_functional_assertions(client, monkeypatch):
+    observed = {}
+
+    async def fake_forge_tool(name):
+        assert name == "forge.create"
+
+        class FakeTool:
+            async def handler(self, **kwargs):
+                observed.update(kwargs)
+                return {"ok": True}
+
+        return FakeTool()
+
+    monkeypatch.setattr(gateway_routes, "_forge_tool", fake_forge_tool)
+    functional_test = {
+        "tool": "slide_deck.render",
+        "arguments": {"markdown": "# Demo"},
+        "assertions": {"contains": ["<section>"], "not_contains": ["# Demo"]},
+    }
+
+    response = _assert_structured_json(
+        client.post(
+            "/api/forge/create",
+            json={
+                "name": "slide_deck",
+                "description": "Render Markdown into HTML slides",
+                "mode": "llm",
+                "functional_test": functional_test,
+                "isolated": True,
+                "approved": True,
+            },
+        )
+    )
+
+    assert response["ok"] is True
+    assert observed["functional_test"] == functional_test
+    assert observed["isolated"] is True
+
+
 def test_power_dry_run_and_voice_vision_honest_paths(client):
     power = _assert_structured_json(
         client.post(

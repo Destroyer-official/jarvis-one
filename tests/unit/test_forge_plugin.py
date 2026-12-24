@@ -158,6 +158,46 @@ def test_create_llm_with_fake_router(tmp_path):
     assert (tmp_path / "plugins" / "llm_probe" / "plugin.py").exists()
 
 
+def test_create_llm_isolated_validates_without_registering_or_retaining(tmp_path):
+    name = "isolated_slide_deck"
+    code = forge_ops.render_plugin_files(name, "Render safe slides", "probe")["plugin.py"]
+    code = code.replace(
+        f'            ToolSpec(\n                "{name}.info",',
+        f'            ToolSpec("{name}.render", "Render slides", self._render, safety="safe"),\n'
+        f'            ToolSpec(\n                "{name}.info",',
+    )
+    code = code.replace("import logging", "import logging\nimport html")
+    code += (
+        "\n    async def _render(self, markdown: str) -> dict[str, str]:\n"
+        '        return {"html": "<section>" + html.escape(markdown) + "</section>"}\n'
+    )
+    router = _FakeRouter(code)
+    plugin = _plugin(tmp_path, models=router)
+
+    result = asyncio.run(
+        plugin._tool_create(
+            name=name,
+            description="Render Markdown slides as safely escaped HTML sections",
+            mode="llm",
+            approved=True,
+            isolated=True,
+            functional_test={
+                "tool": f"{name}.render",
+                "arguments": {"markdown": "<script>alert(1)</script>"},
+                "assertions": {
+                    "contains": ["<section>", "&lt;script&gt;"],
+                    "not_contains": ["<script>"],
+                },
+            },
+        )
+    )
+
+    assert result["ok"] is True, result.get("validation", {}).get("errors")
+    assert result["isolated"] is True
+    assert not (tmp_path / "plugins" / name).exists()
+    assert name not in (tmp_path / "plugins.yaml").read_text(encoding="utf-8")
+
+
 def test_capability_validation_uses_seeded_temporary_directory(tmp_path):
     name = "fixture_forge"
     code = forge_ops.render_plugin_files(name, "Inspect validation fixture", "probe")["plugin.py"]
@@ -225,6 +265,172 @@ def test_capability_validation_supplies_markdown_fixture(tmp_path):
     html = result["capability"]["result"]["html"]
     assert "First slide" in html
     assert "Second content" in html
+
+
+def test_capability_validation_executes_explicit_functional_assertions(tmp_path):
+    name = "assertion_forge"
+    code = forge_ops.render_plugin_files(name, "Render safe slides", "probe")["plugin.py"]
+    code = code.replace(
+        f'            ToolSpec(\n                "{name}.info",',
+        f'            ToolSpec("{name}.render", "Render slides", self._render, safety="safe"),\n'
+        f'            ToolSpec(\n                "{name}.info",',
+    )
+    code = code.replace("import logging", "import logging\nimport html")
+    code += (
+        "\n    async def _render(self, markdown: str) -> dict[str, Any]:\n"
+        '        heading = markdown.lstrip("# ").strip()\n'
+        '        return {"html": "<section><h1>" + html.escape(heading) + "</h1></section>"}\n'
+    )
+    scaffold = forge_ops.scaffold_plugin(
+        name,
+        "Render safe slides",
+        "probe",
+        plugins_dir=tmp_path / "plugins",
+        tests_dir=None,
+        code=code,
+    )
+    assert scaffold["ok"] is True
+
+    functional_test = {
+        "tool": f"{name}.render",
+        "arguments": {"markdown": "# <script>alert(1)</script>"},
+        "assertions": {
+            "contains": ["<section>", "&lt;script&gt;"],
+            "not_contains": ["<script>"],
+            "min_counts": {"<section>": 1},
+        },
+    }
+    result = forge_ops.validate_plugin_dir(
+        tmp_path / "plugins" / name,
+        require_capability=True,
+        functional_test=functional_test,
+    )
+
+    assert result["ok"] is True, result.get("errors")
+    assert result["capability_verified"] is True
+
+
+def test_functional_assertion_failure_is_reported_as_capability_failure(tmp_path):
+    name = "bad_assertion_forge"
+    code = forge_ops.render_plugin_files(name, "Return a value", "probe")["plugin.py"]
+    code = code.replace(
+        f'            ToolSpec(\n                "{name}.info",',
+        f'            ToolSpec("{name}.perform", "Perform", self._perform, safety="safe"),\n'
+        f'            ToolSpec(\n                "{name}.info",',
+    )
+    code += "\n    async def _perform(self):\n        return {'result': 'wrong'}\n"
+    scaffold = forge_ops.scaffold_plugin(
+        name,
+        "Return a value",
+        "probe",
+        plugins_dir=tmp_path / "plugins",
+        tests_dir=None,
+        code=code,
+    )
+    assert scaffold["ok"] is True
+
+    result = forge_ops.validate_plugin_dir(
+        tmp_path / "plugins" / name,
+        require_capability=True,
+        functional_test={
+            "tool": f"{name}.perform",
+            "arguments": {},
+            "assertions": {"contains": ["expected output"]},
+        },
+    )
+
+    assert result["ok"] is False
+    assert result["capability_verified"] is False
+    assert any("does not contain" in error for error in result["errors"])
+
+
+def test_llm_forge_repairs_a_failed_functional_assertion(tmp_path):
+    name = "repair_forge"
+    base = forge_ops.render_plugin_files(name, "Render safe output", "probe")["plugin.py"]
+    base = base.replace(
+        f'            ToolSpec(\n                "{name}.info",',
+        f'            ToolSpec("{name}.render", "Render", self._render, safety="safe"),\n'
+        f'            ToolSpec(\n                "{name}.info",',
+    )
+    broken = base + '\n    async def _render(self, text: str):\n        return {"html": "wrong"}\n'
+    fixed = base + '\n    async def _render(self, text: str):\n        return {"html": "<section>ok</section>"}\n'
+
+    class RepairRouter:
+        def __init__(self):
+            self.codes = [broken, fixed]
+            self.calls = []
+
+        def chat_silent(self, messages=None, **kwargs):
+            self.calls.append((messages, kwargs))
+            code = self.codes[min(len(self.calls) - 1, len(self.codes) - 1)]
+            return f"```python\n{code}\n```"
+
+    model = RepairRouter()
+    plugin = _plugin(tmp_path, models=model)
+    result = asyncio.run(
+        plugin._tool_create(
+            name=name,
+            description="Render markdown as HTML",
+            mode="llm",
+            approved=True,
+            functional_test={
+                "tool": f"{name}.render",
+                "arguments": {"text": "heading"},
+                "assertions": {"contains": ["<section>"]},
+            },
+        )
+    )
+
+    assert result["ok"] is True
+    assert result["attempt"] == 2
+    assert len(model.calls) == 2
+    assert "does not contain" in model.calls[1][0][-1]["content"]
+
+
+def test_forge_functional_assertion_checks_observed_latency_percentiles(tmp_path):
+    name = "latency_assertion"
+    code = forge_ops.render_plugin_files(name, "Measure latency", "probe")["plugin.py"]
+    code = code.replace(
+        f'            ToolSpec(\n                "{name}.info",',
+        f'            ToolSpec("{name}.measure", "Measure", self._measure, safety="safe"),\n'
+        f'            ToolSpec(\n                "{name}.info",',
+    )
+    code += (
+        "\n    async def _measure(self):\n"
+        '        return {"ports": [{"port": 8000, "samples_ms": [1, 2, 3, 4, 5], "p50_ms": 3, "p95_ms": 5}]}\n'
+    )
+    scaffold = forge_ops.scaffold_plugin(
+        name,
+        "Measure latency",
+        "probe",
+        plugins_dir=tmp_path / "plugins",
+        tests_dir=None,
+        code=code,
+    )
+    assert scaffold["ok"] is True
+    expected_test = {
+        "tool": f"{name}.measure",
+        "arguments": {},
+        "assertions": {
+            "min_lengths": {"ports": 1},
+            "sample_statistics": {
+                "items_path": "ports",
+                "samples_key": "samples_ms",
+                "p50_key": "p50_ms",
+                "p95_key": "p95_ms",
+                "minimum_samples": 5,
+            },
+        },
+    }
+
+    result = forge_ops.validate_plugin_dir(
+        tmp_path / "plugins" / name,
+        require_capability=True,
+        functional_test=expected_test,
+    )
+
+    assert result["ok"] is True, result.get("errors")
+    assert result["capability_verified"] is True
 
 
 def test_capability_validation_provides_context_and_domain_fixtures(tmp_path):

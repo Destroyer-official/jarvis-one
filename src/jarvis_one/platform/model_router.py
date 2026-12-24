@@ -54,15 +54,31 @@ class ModelRouter:
     name = "kernel"
 
     _CATEGORY_BACKEND_PREFERENCE: dict[str, tuple[str, ...]] = {
+        # Tier 2: Coding & Plugin Forge (enable_thinking=false, max_tokens>=2048)
         "coding": ("gguf-coder", "gguf-local", "gguf-brain", "gguf-lfm"),
+        "code": ("gguf-coder", "gguf-local", "gguf-brain", "gguf-lfm"),
+        "forge": ("gguf-coder", "gguf-local", "gguf-brain", "gguf-lfm"),
+        # Tier 4: Heavy reasoning / Critic / Debugging escalation (enable_thinking=true)
         "deep_reasoning": ("gguf-thinker", "gguf-brain", "gguf-local", "gguf-lfm"),
         "reasoning": ("gguf-brain", "gguf-thinker", "gguf-local", "gguf-lfm"),
+        "critic": ("gguf-brain", "gguf-thinker", "gguf-local", "gguf-lfm"),
+        "debug": ("gguf-brain", "gguf-thinker", "gguf-local", "gguf-lfm"),
+        # Tier 3: Tool planning, CodeGraph tracing, memory cards, dynamic GUI
+        "tool_calling": ("gguf-local", "gguf-lfm", "gguf-brain", "gguf-coder"),
+        "gui": ("gguf-local", "gguf-lfm", "gguf-brain", "gguf-coder"),
+        "memory": ("gguf-local", "gguf-lfm", "gguf-brain", "gguf-fast"),
+        "code_trace": ("gguf-local", "gguf-coder", "gguf-brain", "gguf-lfm"),
         "research": ("gguf-brain", "gguf-local", "gguf-thinker", "gguf-lfm"),
-        "tool_calling": ("gguf-local", "gguf-brain", "gguf-lfm", "gguf-coder"),
-        "chat": ("gguf-local", "gguf-brain", "gguf-lfm", "gguf-fast"),
-        "creative": ("gguf-local", "gguf-brain", "gguf-lfm"),
-        "summary": ("gguf-local", "gguf-lfm", "gguf-brain", "gguf-fast"),
-        "simple": ("gguf-fast", "gguf-local", "gguf-lfm", "gguf-brain"),
+        # Tier 1: Fast 1.7B synthesis, rewrites, explanations, bilingual, web snippets
+        "chat": ("gguf-local", "gguf-lfm", "gguf-brain", "gguf-fast"),
+        "creative": ("gguf-lfm", "gguf-local", "gguf-brain"),
+        "summary": ("gguf-lfm", "gguf-local", "gguf-fast", "gguf-brain"),
+        "rewrite": ("gguf-lfm", "gguf-local", "gguf-fast", "gguf-brain"),
+        "explain": ("gguf-lfm", "gguf-local", "gguf-fast", "gguf-brain"),
+        "bilingual": ("gguf-lfm", "gguf-local", "gguf-brain"),
+        "web_synthesis": ("gguf-lfm", "gguf-local", "gguf-brain"),
+        "compress": ("gguf-lfm", "gguf-fast", "gguf-local"),
+        "simple": ("gguf-fast", "gguf-lfm", "gguf-local", "gguf-brain"),
     }
     _THINKING_BACKENDS = frozenset({"gguf-brain", "gguf-thinker"})
     _HEAVY_BACKENDS = frozenset(
@@ -344,9 +360,24 @@ class ModelRouter:
             order = order[:1]
 
         attempts: list[dict[str, str]] = []
+        is_coding_request = (
+            str(task_hint or "").strip().lower() in {"code", "coding"}
+            or bool(
+                re.search(
+                    r"\b(python|javascript|typescript|sql|rust|code|debug|function|script|module)\b",
+                    prompt.lower(),
+                )
+            )
+        )
         for name in order:
             try:
                 effective_max_tokens = int(max_tokens)
+                task_category = task_meta.get("category") if task_meta is not None else None
+                if name == "gguf-coder" or (
+                    (task_category in {"coding", "code", "forge"} or is_coding_request)
+                    and name in {"gguf-brain", "gguf-thinker", "gguf-local"}
+                ):
+                    effective_max_tokens = max(effective_max_tokens, 2048)
                 if json_schema is None and name in self._THINKING_BACKENDS:
                     effective_max_tokens = max(effective_max_tokens, 1024)
                 gen_kwargs: dict[str, Any] = {

@@ -44,6 +44,8 @@ _SHELL_DELETE_RE = re.compile(
 )
 
 _PYTHON_DELETE_FUNCS = frozenset({"remove", "unlink", "rmdir", "rmtree"})
+_PYTHON_DELETE_CALL_RE = re.compile(r"\b(?:remove|unlink|rmdir|rmtree)\s*\(")
+_SUBPROC_CALL_RE = re.compile(r"\b(?:subprocess|system|popen|exec|eval)\b")
 
 _PYTHON_WORKER_CODE = r"""
 import contextlib, io, json, sys, traceback
@@ -102,8 +104,27 @@ def check_delete_guard(code: str, *, kind: str = "shell") -> dict[str, Any]:
 
     found: list[str] = []
     if kind == "python":
+        def _has_indirect_delete(s_val: str) -> bool:
+            return bool(_SHELL_DELETE_RE.search(s_val) or _PYTHON_DELETE_CALL_RE.search(s_val))
+
+        def _extract_strings(sub_node: ast.AST) -> list[str]:
+            strings: list[str] = []
+            for sub in ast.walk(sub_node):
+                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                    strings.append(sub.value)
+                elif isinstance(sub, ast.JoinedStr):
+                    joined = "".join(
+                        part.value
+                        for part in sub.values
+                        if isinstance(part, ast.Constant) and isinstance(part.value, str)
+                    )
+                    if joined:
+                        strings.append(joined)
+            return strings
+
         try:
             tree = ast.parse(text)
+            subproc_calls: list[tuple[ast.Call, str]] = []
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call):
                     fn = node.func
@@ -111,21 +132,30 @@ def check_delete_guard(code: str, *, kind: str = "shell") -> dict[str, Any]:
                         found.append(fn.attr)
                     elif isinstance(fn, ast.Name) and fn.id in _PYTHON_DELETE_FUNCS:
                         found.append(fn.id)
-                    # [P344] Catch indirect delete via subprocess / os.system / os.popen string args
+                    # [P344] Catch indirect delete via subprocess / os.system / os.popen string/list args
                     is_subproc = (
                         isinstance(fn, ast.Attribute)
                         and fn.attr in {"run", "Popen", "call", "check_call", "check_output", "system", "popen"}
                     ) or (isinstance(fn, ast.Name) and fn.id in {"system", "popen", "exec", "eval"})
                     if is_subproc:
-                        for sub in ast.walk(node):
-                            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                                s_val = sub.value
-                                if _SHELL_DELETE_RE.search(s_val) or any(
-                                    f".{df}(" in s_val or f"{df}(" in s_val for df in _PYTHON_DELETE_FUNCS
-                                ):
-                                    found.append(f"subprocess:{fn.attr if isinstance(fn, ast.Attribute) else fn.id}")
+                        call_name = fn.attr if isinstance(fn, ast.Attribute) else fn.id
+                        subproc_calls.append((node, call_name))
+                        for s_val in _extract_strings(node):
+                            if _has_indirect_delete(s_val):
+                                found.append(f"subprocess:{call_name}")
+            if subproc_calls and not found:
+                # Handle indirect variable commands: cmd = [...]; subprocess.run(cmd)
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                        for s_val in _extract_strings(node.value):
+                            if _has_indirect_delete(s_val):
+                                found.append(f"subprocess:{subproc_calls[0][1]}")
+                                break
         except SyntaxError:
-            pass
+            if _PYTHON_DELETE_CALL_RE.search(text):
+                found.append("syntax_fallback:python_delete")
+            if _SUBPROC_CALL_RE.search(text) and _SHELL_DELETE_RE.search(text):
+                found.append("syntax_fallback:shell_delete")
         if found:
             return {
                 "blocked": False,

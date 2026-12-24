@@ -419,16 +419,25 @@ def check_regression_rollback_guard(
 
         safe_tag = _re.sub(r"[^a-zA-Z0-9._\-]", "-", str(tag_name))[:64]
         try:
-            proc = subprocess.run(["git", "tag", "-f", safe_tag], capture_output=True, text=True, timeout=5, check=False)
+            tag_cwd = str(Path(repo_root)) if repo_root is not None else None
+            proc = subprocess.run(
+                ["git", "tag", "-f", safe_tag],
+                cwd=tag_cwd,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
             if proc.returncode == 0:
                 result["git_tag"] = safe_tag
         except Exception:  # noqa: BLE001
             pass
-    if rollback_required and rollback_tag:
+    effective_rollback_tag = rollback_tag or tag_name
+    if rollback_required and effective_rollback_tag:
         import re as _re
         import subprocess
 
-        safe_tag = _re.sub(r"[^a-zA-Z0-9._\-]", "-", str(rollback_tag))[:64]
+        safe_tag = _re.sub(r"[^a-zA-Z0-9._\-]", "-", str(effective_rollback_tag))[:64]
         root = Path(repo_root) if repo_root is not None else Path.cwd()
         try:
             if not (root / ".git").exists():

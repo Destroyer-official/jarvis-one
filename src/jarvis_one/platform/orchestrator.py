@@ -38,10 +38,6 @@ from typing import Any, Mapping, Optional, Sequence
 
 import yaml
 
-from .events import EventBus
-from .model_router import ModelRouterError
-from .paths import CONFIG_DIR, DATA_DIR
-from .system_ops import is_delete_command, snapshot_for_undo, undo_run_edits
 from .dynamic.contracts import (
     CONTRACT_VERSION,
     EntityRef,
@@ -53,7 +49,6 @@ from .dynamic.contracts import (
     migrate_legacy_run_dict,
 )
 from .dynamic.evidence import format_outcome_response
-from .dynamic.trace import MILESTONE_STAGES, TraceMismatchError
 from .dynamic.runtime import (
     apply_workspace_correction,
     goal_summary_for_trace,
@@ -61,6 +56,11 @@ from .dynamic.runtime import (
     parse_goal_dicts,
     resolve_goal_references,
 )
+from .dynamic.trace import MILESTONE_STAGES, TraceMismatchError
+from .events import EventBus
+from .model_router import ModelRouterError
+from .paths import CONFIG_DIR, DATA_DIR
+from .system_ops import is_delete_command, snapshot_for_undo, undo_run_edits
 
 logger = logging.getLogger("jarvis_one.platform.orchestrator")
 
@@ -1340,6 +1340,7 @@ class WorklistOrchestrator:
         """Run a scoped list_tools or call_tool against a stdio MCP server."""
         from mcp import ClientSession
         from mcp.client.stdio import StdioServerParameters, stdio_client
+
         from .mcp_client import MCPCallError, _serialize_result, _serialize_tool
 
         raw_cmd = str(srv.get("command") or "")
@@ -1374,7 +1375,7 @@ class WorklistOrchestrator:
         if not servers:
             return []
         try:
-            from .mcp_client import MCPSSEClient, MCP_SDK_AVAILABLE
+            from .mcp_client import MCP_SDK_AVAILABLE, MCPSSEClient
         except Exception:  # noqa: BLE001
             return []
         if not MCP_SDK_AVAILABLE:
@@ -2407,16 +2408,34 @@ class WorklistOrchestrator:
                     lines.insert(0, "[memory_tier=working_brief] " + str(latest["brief"])[:600])
                 if hasattr(sc, "get_recent"):
                     recent = sc.get_recent(limit=5, since_hours=24)
-                    unique_updates: list[str] = []
-                    for row in recent:
+                    formatted_updates: list[str] = []
+                    for row in recent[:5]:
                         brief = str(row.get("brief") or "").strip()
-                        if brief and brief not in unique_updates:
-                            unique_updates.append(brief)
-                    if unique_updates:
+                        if not brief:
+                            continue
+                        bid = row.get("id")
+                        created_at = str(row.get("created_at") or "").strip()
+                        mode = str(row.get("source_mode") or "").strip()
+                        if bid is not None and created_at:
+                            prefix = f"[id={bid} | created_at={created_at}] "
+                        else:
+                            meta_parts = [
+                                p
+                                for p in (
+                                    f"id={bid}" if bid is not None else "",
+                                    f"{created_at}" if created_at else "",
+                                    f"mode={mode}" if mode else "",
+                                )
+                                if p
+                            ]
+                            prefix = f"[{' | '.join(meta_parts)}] " if meta_parts else ""
+                        formatted_updates.append(f"- {prefix}{brief[:320]}")
+                    if formatted_updates:
                         lines.insert(
                             1,
+                            "RECENT WORKING-BRIEF UPDATES (LAST 24H)\n"
                             "[memory_tier=working_brief_recent_24h]\n"
-                            + "\n".join(f"- {brief[:500]}" for brief in unique_updates[:5]),
+                            + "\n".join(formatted_updates),
                         )
             except Exception:  # noqa: BLE001
                 pass
@@ -2554,7 +2573,7 @@ class WorklistOrchestrator:
         else:
             parts.append(f"Max steps: {max_steps}\nTools:\n(use Core Tools above)")
         if memory_context:
-            parts.append(memory_context[:1400])
+            parts.append(memory_context[:2800])
         parts.append(f"User Request:\n{goal}")
         return system, "\n\n".join(parts)
 
@@ -3016,7 +3035,7 @@ class WorklistOrchestrator:
             for key, value in fields.items():
                 setattr(self, f"_last_plan_{key}", value)
 
-        tier3_reply = self._tier3_chat_reply(goal)
+        tier3_reply = self._tier3_chat_reply(goal) if self.models is None else None
         if tier3_reply is not None:
             set_plan(
                 thinking="Deterministic evidence-backed chat reply",
@@ -3146,7 +3165,7 @@ class WorklistOrchestrator:
                         and _CLOSE_APP.fullmatch(" ".join(prior.goal.split()).rstrip("?.!"))):
                     candidate = prior.goal
                 else:
-                    set_plan(thinking="", source="clarification", reply="")
+                    set_plan(thinking="", source="clarification", reply="Which application should I close?")
                     return "chat", "Which application should I close?", [], "deterministic", None, None
             fast = self._try_fast_plan(candidate, by_name)
             if fast is not None:
@@ -3171,7 +3190,7 @@ class WorklistOrchestrator:
                     )
                     return "action", summary, allowed, "deterministic", "fast-path", None
                 if fast_steps[0].tool == "system.close_app":
-                    set_plan(thinking="", source="policy", reply="")
+                    set_plan(thinking="", source="policy", reply="Closing applications is disabled in this channel.")
                     return "chat", "Closing applications is disabled in this channel.", [], "deterministic", None, None
 
         menu = self.select_tool_menu(
@@ -3248,9 +3267,13 @@ class WorklistOrchestrator:
         if progress:
             await progress("planner", f"Waiting for a structured plan · {plan_hint} · 180 s deadline",
                            candidates=allowed_names, requested_backend=backend)
+        generate_fn = getattr(self.models, "generate", None)
+        if not callable(generate_fn):
+            set_plan(thinking="", source="unavailable", reply="")
+            return "chat", goal, [], None, None, "No local model backend is available"
         try:
             res = await asyncio.wait_for(
-                self.models.generate(
+                generate_fn(
                     prompt,
                     system=system,
                     temperature=0.0,
@@ -3904,9 +3927,6 @@ class WorklistOrchestrator:
                 f"{run.degraded_reason}\n\n"
                 "Your request was recorded."
             )
-        if self.models is None:
-            return run.goal_summary or "Done."
-
         # Fast zero-hallucination formatting for single-step OS/system results (<1 ms vs 5-23s LLM call)
         fast_answer = self._format_fast_answer(run)
         if fast_answer is not None:
@@ -3916,11 +3936,19 @@ class WorklistOrchestrator:
             previous = self._previous_result(run)
             if previous:
                 return previous
-            if run.backend_used == "deterministic":
-                return run.goal_summary
             direct_reply = str((run.blackboard or {}).get("direct_reply") or "").strip()
             if direct_reply:
                 return direct_reply
+
+        if self.models is None:
+            summary = str(run.goal_summary or "").strip()
+            if summary and summary != run.goal.strip():
+                return summary
+            if run.steps:
+                return "Done."
+            return "[No local model backend is available]\nYour request was recorded."
+
+        if run.intent == "chat" and not run.steps:
             is_casual = bool(_CASUAL_SHORT_RE.match(run.goal))
             core_ctx = "" if is_casual else self._core_context_block(run.session_id)
             tail_ctx = "" if is_casual else self._last_run_summary_block(run.session_id, exclude_run_id=run.run_id)
@@ -3966,6 +3994,7 @@ class WorklistOrchestrator:
                 )
             try:
                 chat_fn = getattr(self.models, "chat", None)
+                generate_fn = getattr(self.models, "generate", None)
                 if callable(chat_fn):
                     res = await chat_fn(
                         chat_messages,
@@ -3976,8 +4005,8 @@ class WorklistOrchestrator:
                         smart=True if backend is None else None,
                         task_hint=chat_hint,
                     )
-                else:
-                    res = await self.models.generate(
+                elif callable(generate_fn):
+                    res = await generate_fn(
                         run.goal,
                         system=system,
                         temperature=0.5,
@@ -3986,6 +4015,13 @@ class WorklistOrchestrator:
                         smart=True if backend is None else None,
                         task_hint=chat_hint,
                     )
+                else:
+                    run.available = False
+                    run.degraded_reason = "No local model backend is available"
+                    summary = str(run.goal_summary or "").strip()
+                    if summary and summary != run.goal.strip():
+                        return summary
+                    return "[No local model backend is available]\nYour request was recorded."
                 run.backend_used = res.get("backend") or run.backend_used
                 run.model_used = res.get("model") or run.model_used
                 answer = str(res.get("content") or "").strip()
@@ -4027,11 +4063,14 @@ class WorklistOrchestrator:
             "Write ONLY the direct reply for the user in 1-4 concise sentences using concrete numbers, "
             "paths, and names from Tool results (never repeat these instructions). Only mention errors if a step failed."
         )
+        generate_fn = getattr(self.models, "generate", None)
+        if not callable(generate_fn):
+            return "\n".join(step_lines)
         try:
             active_backend = backend or (None if run.backend_used == "deterministic" else run.backend_used)
             simple_sys = len(run.steps) <= 3 and all(s.tool.startswith("system.") for s in run.steps)
             synth_hint = "summary" if (active_backend is None and simple_sys) else ("tool_calling" if active_backend is None else None)
-            res = await self.models.generate(
+            res = await generate_fn(
                 synth_prompt,
                 system=(
                     "You are JARVIS ONE. Reply directly and concisely to the user with the verified results "
@@ -5016,9 +5055,13 @@ class WorklistOrchestrator:
         )
         prompt = "\n\n".join(prompt_parts)
         run._replans_used += 1
+        generate_fn = getattr(self.models, "generate", None)
+        if not callable(generate_fn):
+            set_plan(thinking="", source="unavailable", reply="")
+            return "chat", goal, [], None, None, "No local model backend is available"
         try:
             res = await asyncio.wait_for(
-                self.models.generate(
+                generate_fn(
                     prompt,
                     system=(
                     "You are JARVIS ONE's adaptive long-horizon planner & recovery engine. Output valid JSON {done, next_steps}. "

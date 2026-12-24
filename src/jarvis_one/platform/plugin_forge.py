@@ -450,10 +450,11 @@ def scaffold_plugin(
 
 
 _VALIDATE_SCRIPT = r'''
-import asyncio, importlib.util, inspect, json, sys
+import asyncio, importlib.util, inspect, json, math, sys
 from pathlib import Path
 plugin_py, plugin_name, src_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 require_capability = len(sys.argv) > 4 and sys.argv[4] == "1"
+functional_test = json.loads(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] else None
 sys.path.insert(0, src_dir)
 result = {"ok": False, "tools": [], "errors": [], "capability_verified": False}
 health_names = {"ping", "health", "probe", "info", "status", "ready", "availability"}
@@ -540,6 +541,20 @@ def sample(param, context):
     if annotation in (dict, "dict", "dict[str, Any]"):
         return {}
     return "forge-validation"
+def values_at_path(value, path):
+    values = [value]
+    for part in path.split("."):
+        next_values = []
+        for item in values:
+            if part == "*":
+                if isinstance(item, dict):
+                    next_values.extend(item.values())
+                elif isinstance(item, (list, tuple)):
+                    next_values.extend(item)
+            elif isinstance(item, dict) and part in item:
+                next_values.append(item[part])
+        values = next_values
+    return values
 try:
     spec = importlib.util.spec_from_file_location("_forge_validate_" + plugin_name, plugin_py)
     module = importlib.util.module_from_spec(spec)
@@ -580,17 +595,44 @@ try:
                 out = await out
             result["ping"] = out if isinstance(out, dict) else {"result": str(out)}
         if require_capability:
+            requested_tool = str((functional_test or {}).get("tool") or "")
             capability = next(
+                (s for s in specs if requested_tool and s.name == requested_tool),
+                None,
+            ) if requested_tool else next(
                 (s for s in specs if s.name.rsplit(".", 1)[-1].lower() not in health_names),
                 None,
             )
             if capability is None:
-                result["capability_error"] = "plugin declares no operation beyond health/probe tools"
+                result["capability_error"] = (
+                    f"requested functional-test tool {requested_tool!r} is not declared"
+                    if requested_tool else
+                    "plugin declares no operation beyond health/probe tools"
+                )
             else:
                 try:
                     positional, kwargs = [], {}
+                    test_args = (functional_test or {}).get("arguments")
+                    if test_args is not None and not isinstance(test_args, dict):
+                        raise TypeError("functional-test arguments must be a JSON object")
                     for param in inspect.signature(capability.handler).parameters.values():
                         if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+                            continue
+                        if test_args is not None:
+                            if param.name in test_args:
+                                value = test_args[param.name]
+                            elif param.name.lower() in {"context", "ctx"}:
+                                value = context
+                            elif param.default is not inspect.Parameter.empty:
+                                continue
+                            else:
+                                raise ValueError(
+                                    f"functional-test arguments missing required parameter {param.name!r}"
+                                )
+                            if param.kind == inspect.Parameter.POSITIONAL_ONLY:
+                                positional.append(value)
+                            else:
+                                kwargs[param.name] = value
                             continue
                         if param.default is not inspect.Parameter.empty:
                             continue
@@ -602,11 +644,93 @@ try:
                     out = capability.handler(*positional, **kwargs)
                     if inspect.isawaitable(out):
                         out = await out
-                    if substantive(out):
+                    functional_errors = []
+                    if functional_test is not None:
+                        assertions = functional_test.get("assertions") or {}
+                        rendered = json.dumps(out, ensure_ascii=False, default=str)
+                        for expected in assertions.get("contains", []):
+                            if str(expected) not in rendered:
+                                functional_errors.append(f"output does not contain {expected!r}")
+                        for unexpected in assertions.get("not_contains", []):
+                            if str(unexpected) in rendered:
+                                functional_errors.append(f"output unexpectedly contains {unexpected!r}")
+                        for text, minimum in (assertions.get("min_counts") or {}).items():
+                            actual = rendered.count(str(text))
+                            if actual < int(minimum):
+                                functional_errors.append(
+                                    f"output count for {text!r} was {actual}, expected at least {minimum}"
+                                )
+                        for path, minimum in (assertions.get("min_lengths") or {}).items():
+                            values = values_at_path(out, str(path))
+                            if not values or any(
+                                not isinstance(value, (list, tuple)) or len(value) < int(minimum)
+                                for value in values
+                            ):
+                                functional_errors.append(
+                                    f"assertion path {path!r} did not meet minimum length {minimum}"
+                                )
+                        for path in assertions.get("numeric_paths", []):
+                            values = values_at_path(out, str(path))
+                            numeric = [
+                                value for value in values
+                                if isinstance(value, (int, float)) and not isinstance(value, bool)
+                                and math.isfinite(float(value))
+                            ]
+                            if not numeric or len(numeric) != len(values):
+                                functional_errors.append(
+                                    f"assertion path {path!r} did not resolve only to finite numbers"
+                                )
+                        sample_statistics = assertions.get("sample_statistics")
+                        if sample_statistics is not None:
+                            if not isinstance(sample_statistics, dict):
+                                functional_errors.append("sample_statistics assertion must be an object")
+                            else:
+                                items = values_at_path(out, str(sample_statistics.get("items_path") or ""))
+                                if len(items) == 1 and isinstance(items[0], list):
+                                    items = items[0]
+                                minimum_samples = int(sample_statistics.get("minimum_samples", 5))
+                                samples_key = str(sample_statistics.get("samples_key") or "samples_ms")
+                                p50_key = str(sample_statistics.get("p50_key") or "p50_ms")
+                                p95_key = str(sample_statistics.get("p95_key") or "p95_ms")
+                                if not items:
+                                    functional_errors.append("sample_statistics items_path matched no results")
+                                for item in items:
+                                    samples = item.get(samples_key) if isinstance(item, dict) else None
+                                    if not isinstance(samples, list) or len(samples) < minimum_samples:
+                                        functional_errors.append(
+                                            f"{samples_key!r} must contain at least {minimum_samples} observed samples"
+                                        )
+                                        continue
+                                    try:
+                                        ordered = sorted(float(value) for value in samples)
+                                        if not all(math.isfinite(value) for value in ordered):
+                                            raise ValueError("non-finite sample")
+                                        expected_p50 = (
+                                            (ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2
+                                            if len(ordered) % 2 == 0 else
+                                            ordered[len(ordered) // 2]
+                                        )
+                                        expected_p95 = ordered[math.ceil(0.95 * len(ordered)) - 1]
+                                        actual_p50 = float(item[p50_key])
+                                        actual_p95 = float(item[p95_key])
+                                        if not math.isclose(actual_p50, expected_p50, rel_tol=0.01, abs_tol=0.01):
+                                            functional_errors.append(f"{p50_key!r} does not match observed sample median")
+                                        if not math.isclose(actual_p95, expected_p95, rel_tol=0.01, abs_tol=0.01):
+                                            functional_errors.append(f"{p95_key!r} does not match observed p95")
+                                    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                                        functional_errors.append(f"sample statistics were invalid: {exc}")
+                        result["functional_test"] = {
+                            "tool": capability.name,
+                            "passed": not functional_errors,
+                            "errors": functional_errors,
+                        }
+                    if substantive(out) and not functional_errors:
                         result["capability_verified"] = True
                         result["capability"] = {"name": capability.name, "result": out}
                     else:
                         result["capability_error"] = (
+                            "; ".join(functional_errors)
+                            if functional_errors else
                             f"operation {capability.name!r} returned no substantive result"
                         )
                 except Exception as exc:
@@ -632,7 +756,11 @@ print("FORGE_RESULT:" + json.dumps(result, default=str))
 
 
 def validate_plugin_dir(
-    plugin_dir: Path, *, timeout: float = 60.0, require_capability: bool = False
+    plugin_dir: Path,
+    *,
+    timeout: float = 60.0,
+    require_capability: bool = False,
+    functional_test: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Compile-check and subprocess-validate a plugin package directory.
 
@@ -690,6 +818,7 @@ def validate_plugin_dir(
                     name,
                     src_dir,
                     "1" if require_capability else "0",
+                    json.dumps(functional_test, ensure_ascii=False) if functional_test else "",
                 ],
                 capture_output=True,
                 text=True,

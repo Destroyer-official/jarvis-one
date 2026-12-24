@@ -132,3 +132,71 @@ def test_public_progress_precedes_model_result(tmp_path):
     assert events[-1]["stage"] == "synthesizing"
     assert all(ev["run_id"] == run.run_id for ev in events)
     assert all("thinking" not in ev for ev in events)
+
+
+def test_explanatory_and_translation_prompts_use_llm_and_never_echo_goal(tmp_path):
+    class Model:
+        def __init__(self):
+            self.chat_calls = 0
+
+        async def generate(self, *args, **kwargs):
+            return {
+                "backend": "llama_swap",
+                "model": "qwen3.5-4b",
+                "parsed": {"intent": "chat", "goal_summary": args[0], "reply": "", "steps": []},
+            }
+
+        async def chat(self, messages, **kwargs):
+            self.chat_calls += 1
+            return {
+                "backend": "llama_swap",
+                "model": "qwen3.5-4b",
+                "content": f"LLM answer #{self.chat_calls}",
+            }
+
+    model = Model()
+    orch = agent(tmp_path, model)
+    prompts = (
+        "Compare synchronous vs async FastAPI endpoints in plain English with one tiny analogy.",
+        "Translate this technical message into polite, clear client English: 'ur api returns 500 cuz u forgot auth header lol'.",
+    )
+    for prompt in prompts:
+        run = asyncio.run(orch.run(prompt))
+        assert run.backend_used == "llama_swap"
+        assert run.model_used == "qwen3.5-4b"
+        assert run.final_answer.startswith("LLM answer #")
+        assert run.final_answer != prompt
+
+    no_model_orch = agent(tmp_path, object())
+    for prompt in prompts:
+        run = asyncio.run(no_model_orch.run(prompt))
+        assert run.final_answer != prompt
+        assert "No local model backend is available" in run.final_answer
+
+
+def test_working_brief_recent_24h_includes_timestamped_updates_and_gateway_fallback(tmp_path, monkeypatch):
+    from jarvis_one.gateway import routes
+    from jarvis_one.platform.sleep_compute import SleepTimeCompute
+
+    sc = SleepTimeCompute(db_path=tmp_path / "working_brief.sqlite")
+    sc.save_brief("<working_brief>\n- update alpha\n</working_brief>", source_mode="deterministic")
+    sc.save_brief("<working_brief>\n- update beta\n</working_brief>", source_mode="sleep_ace_delta")
+
+    orch = agent(tmp_path, object())
+    orch.sleep_compute = sc
+    recalled = orch._recall_context("hud:owner", "Summarize my top 5 recent working-brief updates from the last 24 hours.")
+    assert "[memory_tier=working_brief_recent_24h]" in recalled
+    assert "created_at=" in recalled
+    assert "update alpha" in recalled
+    assert "update beta" in recalled
+
+    monkeypatch.setattr("jarvis_one.platform.sleep_compute.SleepTimeCompute", lambda *a, **kw: sc)
+    ctx = routes._build_chat_memory_context(
+        [],
+        message="Summarize my top 5 recent working-brief updates from the last 24 hours.",
+        session_id="hud:owner",
+        orchestrator=None,
+    )
+    assert "[memory_tier=working_brief_recent_24h]" in ctx
+    assert "update alpha" in ctx
+    assert "update beta" in ctx

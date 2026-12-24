@@ -4,6 +4,7 @@
 
 # Cold Vulkan loads on shared GPU memory can exceed two minutes when RAM is tight.
 healthCheckTimeout: 180
+includeAliasesInList: true
 
 macros:
   "vulkan-base": >-
@@ -50,7 +51,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      -c 6144 -b 512 -ub 128 -cram 1024 -ctk q8_0 -ctv q8_0 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16
+      -c 8192 -b 512 -ub 512 -fa off -cram 1024 --cache-reuse 256 -ctxcp 8 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16
     filters:
       setParamsByID:
         gguf-local:

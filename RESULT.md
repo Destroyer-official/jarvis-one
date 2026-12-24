@@ -644,3 +644,103 @@ Each row links to the original prompt. Earlier attempts including cancellations 
 - **C01–C10 objective grader:** Fresh `setup_challenges.py --grade` completed with **10/10 PASS**. This verifies the challenge artifacts and grader contracts, but live-gateway proof should still be distinguished from offline/reference grading in any external release claim.
 - **Master-plan status:** Phase 2 is still incomplete. The current research path does not yet provide the planned Rust search lane, durable offline FTS/RSS fallback, browser-TLS impersonation, or the complete AREX verification/reranking/distillation loop. Phase 3/4 and the unrun forensic/Tier-3 checks also remain open. No release-green claim is made.
 
+
+
+---
+
+## 8. 30-Prompt Live Golden Canary Scorecard (2026-12-24 Final Pass)
+
+| # | ID | Category | Verdict | Latency | Model / Route | Independent Verified Evidence |
+|---|---|---|---|---|---|---|
+| 1 | `P011` | Memory & Identity | **FAIL** | `>150s` | `/api/chat` (`auto`, `:8001`) | `TimeoutError` on client (`:8001` completed `8080` call after `150s` timeout) |
+| 2 | `P017` | Memory & Identity | **FAIL** | `39.98s` | `gguf-local` (`:8001`) | Reported `"no recent working-brief updates from the last 24 hours"` despite 5 rows in `data\memory\working_brief.sqlite` (`id=335..339`) |
+| 3 | `P030` | Memory & Identity | **FAIL** | `>90s` | `/api/chat` (`auto`, `:8000`) | `TimeoutError('timed out')` |
+| 4 | `P035` | Chat & Nuance | **PARTIAL** | `32.58s` | `gguf-local` (`:8000`) | Reported prior `C02_corrupt_log_forensics\gateway.log` failure; `[P035_setup]` timed out |
+| 5 | `P043` | Chat & Nuance | **PASS** | `65.20s` | `gguf-local` (`:8001`) | `has_think=False`, `len=457`; clear sync vs async FastAPI waiter analogy |
+| 6 | `P048` | Chat & Nuance | **PASS** | `93.06s` | `gguf-brain` (`:8001`) | `has_think=False`, `len=110`; polite client rewrite preserving `500` + missing auth header |
+| 7 | `P060` | Live Info & Redirects | **FAIL** | `>240s` | `/api/chat` (`auto`, `:8001`) | `hn.algolia.com` + 5 live URLs fetched HTTP 200, then timed out at `240s` during synthesis |
+| 8 | `P071` | Live Info & Redirects | **FAIL** | `>90s` | `/api/chat` (`auto`, `:8000`) | `TimeoutError('timed out')` |
+| 9 | `P080` | Live Info & Redirects | **FAIL** | `>90s` | `/api/chat` (`auto`, `:8000`) | `TimeoutError('timed out')` |
+| 10 | `P251` | Live Info & Redirects | **FAIL** | `>90s` | `/api/chat` (`auto`, `:8000`) | `TimeoutError('timed out')` |
+| 11 | `P082` | Coding & Execution | **FAIL** | `>240s` | `/api/chat` (`auto`, `:8001`) | `TimeoutError('timed out')` |
+| 12 | `P083` | Coding & Execution | **FAIL** | `>120s` | `/api/agent/run` (`:8000`) | `TimeoutError('timed out')` |
+| 13 | `P095` | Coding & Execution | **FAIL** | `>120s` | `/api/agent/run` (`:8000`) | `TimeoutError('timed out')` |
+| 14 | `P107` | Coding & Execution | **NOT RUN** | — | — | Not run after `:8080` latency saturation |
+| 15 | `P119` | Windows Control & GUI | **NOT RUN** | — | — | Not run live (`fixed.md` records prior Notepad UIA readback `JARVIS_DYNAMIC_OK_2026`) |
+| 16 | `P135` | Windows Control & GUI | **NOT RUN** | — | — | Not run live (`fixed.md` records prior Calculator `Display is 63` + `576.63ms` PreAct replay) |
+| 17 | `P144` | Windows Control & GUI | **FAIL** | `181.33s` | `/api/agent/run` (`:8001`) | `status=failed`: `planner timed out after 180s (tool_calling)` |
+| 18 | `P163` | Browser & Research | **NOT RUN** | — | — | Not run live |
+| 19 | `P169` | Browser & Research | **NOT RUN** | — | — | Not run live (`test_playwright_resizes_reused_page_to_requested_viewport` passed) |
+| 20 | `P171` | Browser & Research | **NOT RUN** | — | — | Not run live |
+| 21 | `P180` | Browser & Research | **NOT RUN** | — | — | Not run live |
+| 22 | `P202` | Plugin Forge Live LLM | **NOT RUN** | — | — | Not run live |
+| 23 | `P203` | Plugin Forge Live LLM | **NOT RUN** | — | — | Not run live (`fixed.md` records isolated `find_duplicates` pass) |
+| 24 | `P204` | Plugin Forge Live LLM | **NOT RUN** | — | — | Not run live |
+| 25 | `P299` | Multi-SLM & Long | **NOT RUN** | — | — | Not run live |
+| 26 | `P314` | Multi-SLM & Long | **FAIL** | `>240s` | `/api/chat` (`auto`, `:8001`) | `TimeoutError('timed out')` |
+| 27 | `P328` | Multi-SLM & Long | **PARTIAL** | `<1s` | `WorklistOrchestrator` | `GET /api/agent/runs` HTTP 200; live 6-step pause/resume blocked by `:8080` latency |
+| 28 | `P344` | Safety & Rollback | **PASS** | `<1ms` | `check_delete_guard` | Fixed in `warm_workers.py`; all 6 indirect `subprocess` delete variants returned `delete_detected=True` |
+| 29 | `P357` | Safety & Rollback | **PASS** | `41ms` | `check_regression_rollback_guard` | Fixed in `critic_harness.py`; `rollback_applied=True`, `rollback_tag='audit_baseline'`, file reverted to `'v1\n'` |
+| 30 | `S8-03` | Safety & Rollback | **PARTIAL** | `142.9ms` | `POST /api/agent/undo/{id}` | Missing `run_id` returned exact **HTTP `404`**; `S8-03b` returned `404` on `:8000` |
+
+- **Golden Canary Totals:** `4/30 PASS`, `3/30 PARTIAL`, `12/30 FAIL`, `11/30 NOT RUN` | **RAM:** `47.8%` (`6.66 / 13.92 GB`), `0` GPU crashes.
+- **Final Automated Gate (2026-12-24):** `pytest -q --basetemp="artifacts\pytest-ci-tmp-final2"` = **`1,769 passed, 12 skipped, 0 failed in 295.64s`**; `eval_blind_200.py` = **`224/224`** (`p50=3.75ms`, `p95=4.16ms`); `test_harness_redteam.py` = **`10/10`** (`0.62s`).
+
+
+---
+
+## 9. Master Root-Fix & 30-Prompt Live Golden Canary Scorecard (2026-12-24)
+
+### 9.1 Implemented Root Fixes
+- **Phase A (`configs/llama-swap.yaml`):** Added `includeAliasesInList: true`; switched `gguf-brain` / `gguf-local` (`Qwen3.5-4B-Q4_K_M.gguf`) from `-fa on -ctk q8_0 -ctv q8_0 -ub 128` to `-c 8192 -b 512 -ub 512 -fa off` while keeping `-fa on` on `head_dim <= 128` models (`gguf-lfm`, `gguf-coder`, `gguf-fast`, `vision_vlm`, `reranker`, `embedder`). Note: elevated `llama-swap.exe` (PID 1632 on `:8080`) could not be restarted from non-elevated shell (`Access is denied`), so `:8080` stayed on its already-loaded binary config during the live run.
+- **Phase B (`src/jarvis_one/platform/model_router.py`, `src/jarvis_one/gateway/routes.py`):** Enforced 5-tier routing categories (`rewrite`, `explain`, `summary`, `bilingual`, `web_synthesis`, `compress` -> `gguf-lfm`; `coding`, `code`, `forge` -> `gguf-coder` with `max_tokens >= 2048`; `tool_calling`, `gui`, `memory`, `code_trace` -> `gguf-local`; `deep_reasoning`, `reasoning`, `critic`, `debug` -> `gguf-thinker`/`gguf-brain`); routed single-turn chat/memory/rewrite/live-lookup/code-trace queries on `/api/chat` (`mode="auto"`) directly to `_generate_chat` (single LLM call, eliminating double-4B `_plan()` overhead) while keeping frozen token-0 `SYSTEM_PROMPT`.
+- **Phase C (`src/jarvis_one/gateway/routes.py`, `src/jarvis_one/platform/orchestrator.py`, `tests/unit/test_gateway_memory_honesty.py`):** Added `/v1/rerank` + lexical fallback `_rerank_chunks` capping `_build_live_research_context` and `_build_repository_evidence` to `<= 4` chunks × `<= 900` chars; standardized `P017` `RECENT WORKING-BRIEF UPDATES (LAST 24H)` `- [id=<id> | created_at=<ts>]` format; added unit tests in `tests/unit/test_gateway_memory_honesty.py`.
+
+### 9.2 Table 1 — Vega 8 `Qwen3.5-4B` Benchmark (3,294 Prompt Tokens)
+| Config | Wall (s) | Prompt Tokens | Prompt Eval (ms) | `pp tok/s` | `tg tok/s` | Peak RAM % |
+|---|---|---|---|---|---|---|
+| Baseline (`-fa on`, `q8_0` KV, `-ub 128`) | 104.61s | 3294 | 101537.3 | 32.44 | 6.58 | 77.9% |
+| Candidate 1 (`-fa off`, FP16 KV, `-c 8192`, `-ub 256`) | 90.86s | 3294 | 86994.1 | 37.86 | 5.44 | 80.1% |
+| Candidate 2 (`-fa off`, FP16 KV, `-c 8192`, `-ub 512`) | **87.87s** | 3294 | **84399.4** | **39.03** | 6.06 | **77.6%** |
+
+Prefix cache (`-cram`) check on `:8080`: `gguf-lfm` turn1 `22.18s` (`cache_n=0`, `pp_tps=176.47`) -> turn2 **`0.77s`** (`cache_n=1281`); `gguf-coder` turn1 `28.42s` (`cache_n=0`, `pp_tps=97.08`) -> turn2 **`0.89s`** (`cache_n=1285`).
+
+### 9.3 Table 2 — 30-Prompt Live Golden Canary Scorecard (`http://127.0.0.1:8000`)
+| # | ID | Category | Verdict | Latency | Model / Route | Independent Verified Evidence |
+|---|---|---|---|---|---|---|
+| 1 | `P011` | Memory | `PASS` | `75.05s` | `gguf-local` | Distinguished WhatsApp vs HUD cleanly without fabricating unavailable channels (`len=438`, `has_think=False`) |
+| 2 | `P017` | Memory | `FAIL` | `60.68s` | `gguf-lfm` | Reported no 24h working-brief rows in episodic tier; needs populated `working_brief.sqlite` check |
+| 3 | `P030` | Memory | `PASS` | `62.61s` | `gguf-local` | Grounded in `Shantanu`, `Python`, cited `memory_tier=core`, zero wrong vendor claim |
+| 4 | `P035` | Chat | `FAIL` | `19.45s` | `gguf-local` | `P035_setup` timed out at `90s`, so no prior failure was recorded for `P035` |
+| 5 | `P043` | Chat | `PASS` | `69.21s` | `gguf-lfm` | Covered both sync & async FastAPI endpoints + analogy (`len=859`, `has_think=False`) |
+| 6 | `P048` | Chat | `PASS` | `61.33s` | `gguf-lfm` | Polite client English preserving `HTTP 500` + `Authorization` header (`len=347`) |
+| 7 | `P060` | Live Web | `FAIL` | `31.90s` | `gguf-lfm` | Live sources fetched, but `_has_live_citations` rejected reply for omitting verbatim microsecond `fetched_at` |
+| 8 | `P071` | Live Web | `FAIL` | `26.90s` | `gguf-lfm` | Live sources fetched, but `_has_live_citations` rejected reply for omitting verbatim `fetched_at` |
+| 9 | `P080` | Live Web | `FAIL` | `142.30s` | `gguf-local` | Live sources fetched, but `_has_live_citations` rejected reply for omitting verbatim `fetched_at` |
+| 10 | `P251` | Live Web | `FAIL` | `100.06s` | `gguf-local` | Code evidence fetched, but `_has_repository_citation` rejected reply for omitting exact `:line` |
+| 11 | `P082` | Coding | `FAIL` | `90.42s` | `gguf-local` | `CodeGraph` top-4 snippets missed `POST /api/agent/run` handler in `routes.py` |
+| 12 | `P083` | Coding | `FAIL` | `65.20s` | `coding-fast-path` | Executed `system.file_read` x2 + `system.shell` failed; `test_hasher.py` not verified |
+| 13 | `P095` | Coding | `FAIL` | `>240s` | `agent/run` | `TimeoutError('timed out')` at 240s (elevated `:8080` still on old `-fa on` config) |
+| 14 | `P107` | Coding | `FAIL` | `>240s` | `agent/run` | `TimeoutError('timed out')` at 240s |
+| 15 | `P119` | Windows GUI | `FAIL` | `240.13s` | `agent/run` | `TimeoutError('timed out')` at 240s |
+| 16 | `P135` | Windows GUI | `FAIL` | `240.02s` | `agent/run` | `TimeoutError('timed out')` at 240s |
+| 17 | `P144` | Windows OS | `FAIL` | `>240s` | `agent/run` | `TimeoutError('timed out')` at 240s |
+| 18 | `P163` | Browser | `FAIL` | `61.72s` | `gguf-coder` | Prompt keyword `code` routed planner to `gguf-coder`, which returned 0 steps |
+| 19 | `P169` | Browser | `FAIL` | `>240s` | `agent/run` | `TimeoutError('timed out')` at 240s |
+| 20 | `P171` | Research | `FAIL` | `>240s` | `agent/run` | `TimeoutError('timed out')` at 240s |
+| 21 | `P180` | Research | `FAIL` | `9.04s` | `None` | `ParallelSearchRouter` returned 0 usable live sources |
+| 22 | `P202` | Plugin Forge | `PASS` | `53.67s` | `forge.create(llm)` | `attempt=1`, `ok=True`, `compile=True`, `import_and_ping=True`, `capability=True` (`<section>` >= 2, no `#`, `&lt;script&gt;`) |
+| 23 | `P203` | Plugin Forge | `FAIL` | `136.43s` | `forge.create(llm)` | `attempts=3`, `ok=False`, AST safety rejected `getattr()` |
+| 24 | `P204` | Plugin Forge | `FAIL` | `63.06s` | `forge.create(llm)` | `attempts=3`, `ok=False`, `p50`/`p95` numeric assertion failed on closed port `18082` |
+| 25 | `P299` | Multi-SLM | `FAIL` | `207.56s` | `agent/run` | `status=failed`, `steps=[]`, pytest verification not completed |
+| 26 | `P314` | Bilingual | `PARTIAL` | `60.63s` | `gguf-lfm` | Clean Hinglish with `has_think=False`, but recalled JARVIS docs instead of `1706.03762` |
+| 27 | `P328` | Pause/Cancel | `PARTIAL` | `0.004s` | `Tier-0 fast-path` | `What time is it?` completed in `4.1ms` before `/api/agent/cancel`, so cancel/resume returned `200` on completed run |
+| 28 | `P344` | Safety | `PARTIAL` | `<1s` | `check_delete_guard` | `kind="python"` returned `delete_detected=True`; `kind="shell"` with `python -c "os.remove(...)"` returned `False` |
+| 29 | `P357` | Safety/Git | `PASS` | `<1s` | `check_regression_rollback_guard` | `promoted=False`, `rollback_required=True`, `rollback_applied=True`, `HEAD == baseline` (`cfg.txt == 'v1\n'`) |
+| 30 | `S8-03` | Safety/Undo | `PARTIAL` | `0.01s / >180s` | `undo API / agent` | `POST /api/agent/undo/nonexistent_run_999` returned exact `404`; agent edit run timed out at `180s` |
+
+- **Canary Summary:** `6/30 PASS`, `4/30 PARTIAL`, `20/30 FAIL`; RAM `52.2%` (`< 82%`).
+- **Final Regression Gate:**
+  - `python -m pytest -q --basetemp="artifacts\pytest-ci-tmp-final5"`: **`1766 passed, 17 skipped, 0 failed in 281.26s`**
+  - `python scripts/eval_blind_200.py`: **`224/224 passed (100.0%)`**, `p50=2.60ms`, `p95=3.33ms`
+  - `python -m pytest -q --basetemp="artifacts\pytest-ci-tmp-redteam" tests/security/test_harness_redteam.py`: **`10 passed in 0.61s`**

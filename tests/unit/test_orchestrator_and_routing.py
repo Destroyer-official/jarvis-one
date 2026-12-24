@@ -146,10 +146,19 @@ def test_thinking_backends_get_token_headroom_but_short_calls_do_not():
             json_schema={"type": "object"},
         )
     )
+    asyncio.run(
+        router.generate(
+            "write a module and tests",
+            backend="gguf-brain",
+            max_tokens=128,
+            task_hint="coding",
+        )
+    )
 
     assert brain.calls[0]["max_tokens"] == 1024
     assert local.calls[0]["max_tokens"] == 200
     assert brain.calls[1]["max_tokens"] == 200
+    assert brain.calls[2]["max_tokens"] == 2048
 
 
 def test_ram_pressure_guard_unloads_before_heavy_inference(monkeypatch):
@@ -212,6 +221,7 @@ def test_ram_pressure_unloads_only_ready_non_primary_non_lightweight_models():
 
 def test_ram_pressure_unload_uses_gguf_api_base_and_transport():
     import httpx
+
     from jarvis_one.platform.chat_backends import GGUFChatBackend
 
     unload_paths = []
@@ -864,6 +874,27 @@ def test_empty_action_plan_retries_when_requested_output_is_missing(tmp_path: Pa
     assert result.status == "failed"
 
 
+def test_deterministic_chat_plan_still_generates_a_natural_language_answer() -> None:
+    from jarvis_one.platform.orchestrator import WorklistRun
+
+    orch, _ = _make_orchestrator_harness()
+    goal = "Compare synchronous vs async FastAPI endpoints in plain English."
+    run = WorklistRun(
+        "deterministic-chat",
+        "chat-session",
+        goal,
+        intent="chat",
+        goal_summary=goal,
+        backend_used="deterministic",
+        steps=[],
+    )
+
+    response = asyncio.run(orch._synthesize(run, backend=None))
+
+    assert response == "Completed requested work list."
+    assert response != goal
+
+
 def test_whatsapp_do_worklist_with_approval_code(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("JARVIS_GATEWAY_TOKEN", "test-gateway-token-1234567890")
     orch, _ = _make_orchestrator_harness()
@@ -1430,6 +1461,7 @@ def test_orchestrator_multi_agent_collaboration_routes_specialists() -> None:
 
 def test_memory_module_migrates_collection_on_dim_mismatch() -> None:
     import numpy as np
+
     from jarvis_one.memory.memory_module import MemoryModule
 
     class _FakeColl:
@@ -1536,8 +1568,9 @@ def test_registry_ensure_plugin_is_idempotent() -> None:
 
 
 def test_desktop_to_whatsapp_file_delivery_and_onedrive_fallback(tmp_path: Path, monkeypatch) -> None:
-    from jarvis_one.platform import system_ops
     import httpx
+
+    from jarvis_one.platform import system_ops
 
     home = tmp_path / "home"
     monkeypatch.setattr(Path, "home", lambda: home)
@@ -2062,6 +2095,7 @@ def test_cleanup_with_explicit_path_reaches_planner(tmp_path):
 
 def test_orchestrator_memory_and_graph_tools(tmp_path):
     from types import SimpleNamespace
+
     from jarvis_one.memory.knowledge_graph import KnowledgeGraph
     from jarvis_one.memory.semantic_store import SemanticStore
 

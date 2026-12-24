@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+
+import pytest
+
 from jarvis_one.platform import system_ops
 
 
@@ -61,12 +66,17 @@ def test_resolve_within_rejects_parent_traversal(tmp_path):
 
 def test_resolve_within_rejects_symlink_escape(tmp_path):
     home = tmp_path / "home"
-    outside = tmp_path / "outside"
     home.mkdir()
-    outside.mkdir()
-    (outside / "secret.txt").write_text("secret", encoding="utf-8")
-    (home / "link").symlink_to(outside, target_is_directory=True)
+    with tempfile.TemporaryDirectory() as outside_dir:
+        outside = Path(outside_dir)
+        (outside / "secret.txt").write_text("secret", encoding="utf-8")
+        try:
+            (home / "link").symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege required")
+            raise
 
-    resolved = system_ops._resolve_within(str(home / "link" / "secret.txt"), home=home)
+        resolved = system_ops._resolve_within(str(home / "link" / "secret.txt"), home=home)
 
-    assert resolved is None
+        assert resolved is None

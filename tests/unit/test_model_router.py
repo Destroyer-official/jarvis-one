@@ -24,6 +24,7 @@ class FakeBackend(ChatBackend):
         self._available = available
         self.prompts: list[str] = []
         self.systems: list[str | None] = []
+        self.max_tokens: list[int] = []
 
     async def status(self):
         return {
@@ -39,6 +40,7 @@ class FakeBackend(ChatBackend):
             raise ChatBackendError(f"{self.name} is offline")
         self.prompts.append(prompt)
         self.systems.append(system)
+        self.max_tokens.append(max_tokens)
         return {
             "backend": self.name,
             "kind": self.kind,
@@ -116,6 +118,15 @@ def test_empty_prompt_is_rejected():
     router = make_router(FakeBackend("first"))
     with pytest.raises(ModelRouterError, match="must not be empty"):
         asyncio.run(router.generate("   "))
+
+
+def test_coding_backend_gets_minimum_generation_budget():
+    backend = FakeBackend("gguf-coder")
+    router = make_router(backend)
+
+    asyncio.run(router.generate("write a module", backend="gguf-coder", max_tokens=128))
+
+    assert backend.max_tokens == [2048]
 
 
 def test_loaded_model_is_prioritized_for_warm_reuse():

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import socket
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from jarvis_one.platform.biomimetic_memory import EXTERNAL_WING
 from jarvis_one.platform.credential_broker import CredentialBroker, minimal_worker_env
@@ -16,8 +18,26 @@ from jarvis_one.platform.injection_guard import (
     sanitize_external_text,
     wrap_untrusted_reference,
 )
-from jarvis_one.platform.knowledge_ingestor import KnowledgeIngestor, chunk_preserving_blocks
+from jarvis_one.platform.knowledge_ingestor import (
+    KnowledgeIngestor,
+    _validate_remote_url,
+    chunk_preserving_blocks,
+)
 from jarvis_one.platform.memory_api import MemoryAPI
+
+
+@pytest.fixture(autouse=True)
+def _resolve_example_hosts_to_public_ip(monkeypatch):
+    original_getaddrinfo = socket.getaddrinfo
+
+    def resolve(host, port, *args, **kwargs):
+        if str(host).endswith(".example"):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("8.8.8.8", port))
+            ]
+        return original_getaddrinfo(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
 
 
 def _make_memory(tmp_path: Path) -> MemoryAPI:
@@ -306,6 +326,69 @@ def test_ingestor_freshness_etag_304_404_dedup_and_tier2_fallback(tmp_path: Path
     assert r4["stored"] is True and r4["extractor"] == "playwright_fallback"
 
 
+def test_ingestor_rejects_ssrf_redirect_before_following(tmp_path: Path):
+    requested: list[str] = []
+
+    class RedirectResponse:
+        status_code = 302
+        headers = {"location": "http://127.0.0.1/admin"}
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def get(self, url, **_kwargs):
+            requested.append(url)
+            return RedirectResponse()
+
+    ingestor = KnowledgeIngestor(
+        db_path=tmp_path / "external.sqlite",
+        http_client_factory=lambda **_kwargs: FakeClient(),
+    )
+
+    result = ingestor.ingest_url("https://public.example/start")
+
+    assert result["ok"] is False
+    assert any(token in result["reason"] for token in ("private", "local", "127.0.0.1"))
+    assert requested == ["https://public.example/start"]
+
+
+def test_ingestor_rejects_hostname_resolving_to_private_ip(monkeypatch):
+    def resolve_private(_host, port, **_kwargs):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port))
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve_private)
+
+    assert _validate_remote_url("https://rebound.example/path") == (
+        "blocked non-public IP: rebound.example"
+    )
+
+
+def test_playwright_fallback_closes_browser_immediately(monkeypatch, tmp_path: Path):
+    import jarvis_one.platform.knowledge_ingestor as ingestor_module
+
+    calls = []
+
+    async def fake_browser_tool(name, _arguments):
+        calls.append(name)
+        if name == "browser_extract":
+            return {"ok": True, "text": "rendered page"}
+        return {"ok": True, "closed": True}
+
+    monkeypatch.setattr(ingestor_module, "handle_browser_tool", fake_browser_tool)
+    ingestor = KnowledgeIngestor(db_path=tmp_path / "external.sqlite")
+
+    extracted = ingestor.playwright_mcp_fallback("https://docs.example/page")
+
+    assert extracted == "rendered page"
+    assert calls == ["browser_extract", "browser_close"]
+
+
 def test_external_source_stats_and_explicit_purge(tmp_path: Path):
     mem = _make_memory(tmp_path)
     ing = KnowledgeIngestor(memory=mem, db_path=tmp_path / "ext.sqlite")
@@ -333,6 +416,7 @@ def test_external_source_stats_and_explicit_purge(tmp_path: Path):
 
 def test_playwright_fallback_runs_inside_existing_event_loop(tmp_path: Path, monkeypatch):
     import asyncio
+
     from jarvis_one.platform import knowledge_ingestor as ki
 
     async def fake_browser_tool(name, args):

@@ -6,7 +6,7 @@ import asyncio
 import importlib.util
 
 from jarvis_one.platform import chat_backends
-from jarvis_one.platform.chat_backends import GGUFChatBackend, ChatBackendRegistry
+from jarvis_one.platform.chat_backends import ChatBackendRegistry, GGUFChatBackend
 
 
 class FakeLlama:
@@ -166,8 +166,9 @@ def test_from_settings_propagates_n_gpu_layers(tmp_path):
 
 
 def test_repository_gguf_backends_use_loopback_llama_swap():
-    import yaml
     from pathlib import Path
+
+    import yaml
 
     settings_path = Path(__file__).resolve().parents[2] / "configs" / "jarvis.yaml"
     settings = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
@@ -260,9 +261,73 @@ def test_llama_swap_empty_reasoning_budget_response_is_rejected():
         raise AssertionError("empty response with exhausted reasoning budget was accepted")
 
 
+def test_llama_swap_disables_thinking_and_enforces_coding_budget():
+    import json
+
+    import httpx
+
+    bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "gguf-coder"}]})
+        if request.url.path.endswith("/v1/chat/completions"):
+            bodies.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "complete"}}]})
+        return httpx.Response(404)
+
+    backend = chat_backends.OpenAICompatChatBackend(
+        name="gguf-coder",
+        base_url="http://127.0.0.1:8080/v1",
+        model="gguf-coder",
+        _transport=httpx.MockTransport(handler),
+    )
+
+    result = asyncio.run(backend.generate("write a module", max_tokens=128))
+
+    assert result["content"] == "complete"
+    assert bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert bodies[0]["max_tokens"] == 2048
+
+
+def test_llama_swap_rejects_length_truncated_completion():
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v1/models"):
+            return httpx.Response(200, json={"data": [{"id": "gguf-local"}]})
+        if request.url.path.endswith("/v1/chat/completions"):
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{
+                        "message": {"content": "def unfinished("},
+                        "finish_reason": "length",
+                    }]
+                },
+            )
+        return httpx.Response(404)
+
+    backend = chat_backends.OpenAICompatChatBackend(
+        name="gguf-local",
+        base_url="http://127.0.0.1:8080/v1",
+        model="gguf-local",
+        _transport=httpx.MockTransport(handler),
+    )
+
+    try:
+        asyncio.run(backend.generate("write a function"))
+    except chat_backends.ChatBackendError as exc:
+        assert "truncated" in str(exc)
+    else:
+        raise AssertionError("length-truncated completion was returned as complete")
+
+
 def test_openai_compat_and_gguf_delegation_with_mock_transport():
     import json
+
     import httpx
+
     from jarvis_one.platform.chat_backends import OpenAICompatChatBackend
 
     seen_bodies = []

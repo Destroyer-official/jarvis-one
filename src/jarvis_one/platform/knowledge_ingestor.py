@@ -24,6 +24,7 @@ import ipaddress
 import json
 import logging
 import re
+import socket
 import sqlite3
 import threading
 import time
@@ -32,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 
 import httpx
 
@@ -66,6 +67,7 @@ _SENSITIVE_LOCAL_FILENAMES = frozenset(
 )
 _SENSITIVE_LOCAL_EXTS = frozenset({".pem", ".pfx", ".p12", ".key"})
 _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
+_PLAYWRIGHT_FALLBACK_LOCK = threading.BoundedSemaphore(1)
 
 
 def _validate_remote_url(url: str) -> Optional[str]:
@@ -74,15 +76,40 @@ def _validate_remote_url(url: str) -> Optional[str]:
     parsed = urlparse(target)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
         return "only http/https URLs supported"
+    try:
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    except ValueError:
+        return "invalid URL port"
     host = parsed.hostname.strip().lower().rstrip(".")
     if host in {"localhost", "metadata.google.internal"} or host.endswith(_BLOCKED_HOST_SUFFIXES):
         return f"blocked non-public host: {host}"
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
-            return f"blocked non-public IP: {host}"
+        addresses = {ip}
     except ValueError:
-        pass
+        try:
+            addresses = {
+                ipaddress.ip_address(info[4][0].split("%", 1)[0])
+                for info in socket.getaddrinfo(
+                    host,
+                    port,
+                    type=socket.SOCK_STREAM,
+                )
+            }
+        except (OSError, ValueError):
+            return f"hostname could not be resolved safely: {host}"
+    if not addresses:
+        return f"hostname resolved to no addresses: {host}"
+    if any(
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_reserved
+        or address.is_unspecified
+        for address in addresses
+    ):
+        return f"blocked non-public IP: {host}"
     return None
 
 
@@ -213,7 +240,7 @@ class KnowledgeIngestor:
         self.playwright_fallback = playwright_fallback
         self._client_factory = http_client_factory or (
             lambda **kw: httpx.Client(
-                follow_redirects=True,
+                follow_redirects=False,
                 timeout=15.0,
                 event_hooks={"request": [self._guard_request_url]},
                 **kw,
@@ -286,6 +313,60 @@ class KnowledgeIngestor:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_ext_chunks_normalized_hash ON chunks(normalized_hash)"
             )
+        self._init_fts_cache()
+
+    def _init_fts_cache(self) -> None:
+        """Maintain an FTS5 index of clean external chunks for offline search."""
+        try:
+            with self._connect() as conn:
+                conn.executescript(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS external_chunks_fts
+                    USING fts5(source_url UNINDEXED, title, content);
+                    CREATE TABLE IF NOT EXISTS ingestor_schema (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
+                    CREATE TRIGGER IF NOT EXISTS ext_chunks_fts_insert
+                    AFTER INSERT ON chunks WHEN NEW.quarantined = 0
+                    BEGIN
+                        INSERT INTO external_chunks_fts(rowid, source_url, title, content)
+                        VALUES (NEW.id, NEW.source_url, NEW.title, NEW.content);
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS ext_chunks_fts_delete
+                    AFTER DELETE ON chunks
+                    BEGIN
+                        DELETE FROM external_chunks_fts WHERE rowid = OLD.id;
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS ext_chunks_fts_update
+                    AFTER UPDATE ON chunks
+                    BEGIN
+                        DELETE FROM external_chunks_fts WHERE rowid = OLD.id;
+                        INSERT INTO external_chunks_fts(rowid, source_url, title, content)
+                        SELECT NEW.id, NEW.source_url, NEW.title, NEW.content
+                        WHERE NEW.quarantined = 0;
+                    END;
+                    """
+                )
+                initialized = conn.execute(
+                    "SELECT 1 FROM ingestor_schema WHERE key = 'external_chunks_fts'"
+                ).fetchone()
+                if initialized is None:
+                    conn.execute("DELETE FROM external_chunks_fts")
+                    conn.execute(
+                        """
+                        INSERT INTO external_chunks_fts(rowid, source_url, title, content)
+                        SELECT id, source_url, title, content
+                        FROM chunks WHERE quarantined = 0
+                        """
+                    )
+                    conn.execute(
+                        "INSERT INTO ingestor_schema(key, value) VALUES ('external_chunks_fts', '1')"
+                    )
+            self._fts5_available = True
+        except sqlite3.OperationalError as exc:
+            self._fts5_available = False
+            logger.warning("Offline external-source FTS5 is unavailable: %s", exc)
 
     def _store_clean_or_quarantine(
         self,
@@ -494,7 +575,28 @@ class KnowledgeIngestor:
                 req_headers["If-Modified-Since"] = prev_lm
             try:
                 with self._client_factory() as client:
-                    resp = client.get(target, headers=req_headers)
+                    current_target = target
+                    for redirect_count in range(6):
+                        url_error = _validate_remote_url(current_target)
+                        if url_error:
+                            return {"ok": False, "source_url": target, "reason": url_error}
+                        resp = client.get(current_target, headers=req_headers)
+                        if int(resp.status_code) not in {301, 302, 303, 307, 308}:
+                            break
+                        location = str(resp.headers.get("location") or "").strip()
+                        if not location or redirect_count == 5:
+                            return {
+                                "ok": False,
+                                "source_url": target,
+                                "reason": "redirect limit exceeded or Location missing",
+                            }
+                        current_target = urljoin(current_target, location)
+                    else:
+                        return {
+                            "ok": False,
+                            "source_url": target,
+                            "reason": "redirect limit exceeded",
+                        }
                 status = int(resp.status_code)
                 if status == 304:
                     return {"ok": True, "skipped": True, "reason": "http_304_not_modified", "source_url": target}
@@ -568,24 +670,29 @@ class KnowledgeIngestor:
         target = str(url or "").strip()
         if _validate_remote_url(target) is not None:
             return ""
-        running_loop = False
+
+        async def extract_and_close() -> Any:
+            try:
+                return await handle_browser_tool(
+                    "browser_extract",
+                    {"url": target, "max_chars": 12000},
+                )
+            finally:
+                await handle_browser_tool("browser_close", {})
+
+        def run_in_isolated_loop() -> Any:
+            with _PLAYWRIGHT_FALLBACK_LOCK:
+                return asyncio.run(extract_and_close())
+
         try:
-            asyncio.get_running_loop()
-            running_loop = True
-        except RuntimeError:
-            pass
-        try:
-            if running_loop:
-                # A caller's existing event loop cannot be re-entered by asyncio.run().
-                # Execute Playwright in an isolated worker loop.
-                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-playwright") as pool:
-                    future = pool.submit(
-                        asyncio.run,
-                        handle_browser_tool("browser_extract", {"url": target, "max_chars": 12000}),
-                    )
-                    res = future.result(timeout=35.0)
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                res = run_in_isolated_loop()
             else:
-                res = asyncio.run(handle_browser_tool("browser_extract", {"url": target, "max_chars": 12000}))
+                # The synchronous ingestor must not re-enter its caller's event loop.
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-playwright") as pool:
+                    res = pool.submit(run_in_isolated_loop).result(timeout=35.0)
         except Exception as exc:  # noqa: BLE001
             logger.debug("playwright_mcp_fallback error for %s: %s", target, exc)
             return ""

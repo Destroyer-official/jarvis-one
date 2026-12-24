@@ -5,8 +5,8 @@ Creation modes:
   * `custom`   — caller supplies the full `plugin.py`; AST-scanned, then
                  validated in a subprocess before anything is registered.
   * `llm`      — the attached model router drafts `plugin.py` from a
-                 description (same scan + validation pipeline, one retry
-                 with the validation errors fed back).
+                 description (same scan + validation pipeline, up to two
+                 repairs with the validation errors fed back).
 
 Created plugins are registered in `configs/plugins.yaml` **disabled**.
 Nothing generated here is auto-enabled, and built-in plugins cannot be
@@ -17,10 +17,12 @@ removed or overwritten. Every mutating call is approval-gated and audited
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -41,7 +43,7 @@ DEFAULTS: dict[str, Any] = {
     "plugins_config": "configs/plugins.yaml",
     "tests_dir": "tests/unit",
     "llm_max_tokens": 1200,
-    "llm_attempts": 2,
+    "llm_attempts": 3,
 }
 
 _LLM_SYSTEM_PROMPT = """You write a JARVIS ONE plugin. Output ONLY one ```python code block containing the complete plugin.py file. No explanation.
@@ -50,7 +52,7 @@ Hard rules:
 - Define exactly one class subclassing JarvisPlugin with class attribute name = "{name}" and version = "0.1.0".
 - It must expose tools() returning ToolSpec entries named "{name}.<tool>", including "{name}.ping" and at least one real operation beyond ping/health/probe/info/status.
 - The capability operation must do the requested work and return a substantive result; a no-op, empty result, or status-only response is not a capability.
-- Imports allowed ONLY from: jarvis_one.platform.plugin, jarvis_one.platform.events, typing, logging, json, re, math, datetime, collections, dataclasses, asyncio, pathlib, csv, sqlite3, hashlib, base64, uuid, secrets, xml, yaml.
+- Imports allowed ONLY from: jarvis_one.platform.plugin, jarvis_one.platform.events, typing, logging, json, re, math, datetime, collections, dataclasses, asyncio, pathlib, csv, sqlite3, hashlib, base64, uuid, secrets, xml, html, yaml.
 - No os/sys/subprocess/socket/network access. For requested read-only file analysis, use pathlib only; do not write or delete user files. No open(), eval, exec.
 - A local port-latency tool may import `probe_loopback_latency` from `jarvis_one.platform.plugin`; it only times TCP handshakes to 127.0.0.1, sends no application data, and raises on invalid ports or unreachable listeners. Never probe non-loopback hosts.
 - For each requested port-latency measurement, take five successful samples and compute p50/p95 from the sorted observed samples; report failed attempts as errors and never fill missing measurements with fabricated values.
@@ -121,7 +123,7 @@ class PluginForgePlugin(JarvisPlugin):
         self.config_path: Path = REPO_ROOT / "configs" / "plugins.yaml"
         self.tests_dir: Path = REPO_ROOT / "tests" / "unit"
         self.llm_max_tokens = 1200
-        self.llm_attempts = 2
+        self.llm_attempts = 3
         # Injectable seam for tests: run a pytest file, return (rc, tail).
         self.pytest_runner: Callable[[Path], tuple[int, str]] = self._default_pytest_runner
 
@@ -161,7 +163,7 @@ class PluginForgePlugin(JarvisPlugin):
         self.config_path = _resolve(str(cfg.get("plugins_config", DEFAULTS["plugins_config"])))
         self.tests_dir = _resolve(str(cfg.get("tests_dir", DEFAULTS["tests_dir"])))
         self.llm_max_tokens = max(128, min(int(cfg.get("llm_max_tokens", 1200) or 1200), 4000))
-        self.llm_attempts = max(1, min(int(cfg.get("llm_attempts", 2) or 2), 3))
+        self.llm_attempts = max(1, min(int(cfg.get("llm_attempts", 3) or 3), 3))
         logger.info("Plugin forge ready: enabled=%s plugins_dir=%s", self.enabled, self.plugins_dir)
 
     async def teardown(self) -> None:
@@ -185,12 +187,20 @@ class PluginForgePlugin(JarvisPlugin):
                 parameters={
                     "type": "object",
                     "properties": {
-                        "name": {"type": "string", "description": "Valid snake_case package name e.g. unit_converter"},
+                        "name": {"type": "string", "description": "Valid snake_case package name"},
                         "description": {"type": "string", "description": "What tools and behavior to generate"},
                         "category": {"type": "string"},
                         "safety": {"type": "string", "enum": ["safe", "caution", "dangerous"]},
                         "mode": {"type": "string", "enum": ["template", "custom", "llm"]},
                         "code": {"type": "string"},
+                        "functional_test": {
+                            "type": "object",
+                            "description": "Functional test: exact tool and arguments plus JSON assertions (contains, not_contains, min_counts, min_lengths, numeric_paths, sample_statistics).",
+                        },
+                        "isolated": {
+                            "type": "boolean",
+                            "description": "Generate and validate in a temporary directory without registering or retaining the plugin.",
+                        },
                     },
                     "required": ["name", "description"],
                 },
@@ -269,11 +279,19 @@ class PluginForgePlugin(JarvisPlugin):
         except Exception as exc:  # noqa: BLE001
             logger.debug("Failed to publish %s: %s", event_type, exc)
 
-    async def _validate(self, name: str, *, require_capability: bool = False) -> dict[str, Any]:
+    async def _validate(
+        self,
+        name: str,
+        *,
+        require_capability: bool = False,
+        functional_test: Optional[dict[str, Any]] = None,
+        plugins_dir: Optional[Path] = None,
+    ) -> dict[str, Any]:
         return await asyncio.to_thread(
             forge_ops.validate_plugin_dir,
-            self.plugins_dir / name,
+            (plugins_dir or self.plugins_dir) / name,
             require_capability=require_capability,
+            functional_test=functional_test,
         )
 
     def _register(self, name: str, category: str, safety: str) -> dict[str, Any]:
@@ -312,18 +330,46 @@ class PluginForgePlugin(JarvisPlugin):
         code: Optional[str] = None,
         dry_run: bool = False,
         approved: bool = False,
+        functional_test: Optional[dict[str, Any]] = None,
+        isolated: bool = False,
     ) -> dict[str, Any]:
         action = "create"
         mode = (mode or "template").lower()
         if code and mode == "template":
             mode = "custom"
-        params = {"name": name, "mode": mode, "dry_run": bool(dry_run), "code_chars": len(code or "")}
+        params = {
+            "name": name,
+            "mode": mode,
+            "dry_run": bool(dry_run),
+            "code_chars": len(code or ""),
+            "functional_test_supplied": functional_test is not None,
+            "isolated": bool(isolated),
+        }
         blocked = self._guard(action, approved)
         if blocked is not None:
             return self._block(action, blocked, params)
 
         if mode == "llm":
-            return await self._create_llm(name, description, category, safety, params)
+            if isolated:
+                with tempfile.TemporaryDirectory(prefix="jarvis-forge-isolated-") as temp_dir:
+                    plugins_dir = Path(temp_dir) / "plugins"
+                    tests_dir = Path(temp_dir) / "tests"
+                    plugins_dir.mkdir()
+                    tests_dir.mkdir()
+                    return await self._create_llm(
+                        name,
+                        description,
+                        category,
+                        safety,
+                        params,
+                        functional_test,
+                        plugins_dir=plugins_dir,
+                        tests_dir=tests_dir,
+                        isolated=True,
+                    )
+            return await self._create_llm(
+                name, description, category, safety, params, functional_test
+            )
 
         scaffold = forge_ops.scaffold_plugin(
             name,
@@ -383,7 +429,17 @@ class PluginForgePlugin(JarvisPlugin):
         }
 
     async def _create_llm(
-        self, name: str, description: str, category: str, safety: str, params: dict[str, Any]
+        self,
+        name: str,
+        description: str,
+        category: str,
+        safety: str,
+        params: dict[str, Any],
+        functional_test: Optional[dict[str, Any]] = None,
+        *,
+        plugins_dir: Optional[Path] = None,
+        tests_dir: Optional[Path] = None,
+        isolated: bool = False,
     ) -> dict[str, Any]:
         action = "create_llm"
         router = getattr(self._ctx, "models", None) if self._ctx else None
@@ -401,6 +457,8 @@ class PluginForgePlugin(JarvisPlugin):
             class_name="".join(p.capitalize() for p in name.split("_")) + "Plugin",
             category=category or "custom",
         )
+        target_plugins_dir = plugins_dir or self.plugins_dir
+        target_tests_dir = tests_dir or self.tests_dir
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system_prompt},
             {
@@ -408,6 +466,12 @@ class PluginForgePlugin(JarvisPlugin):
                 "content": (
                     f"Write the plugin {name!r} (category {category or 'custom'}). "
                     f"Purpose: {description or 'a small utility plugin'}"
+                    + (
+                        "\nThe isolated validator will execute this exact functional test: "
+                        + json.dumps(functional_test, ensure_ascii=False)
+                        if functional_test else
+                        "\nInclude a real capability operation that works with the validator's supplied sample inputs."
+                    )
                 ),
             },
         ]
@@ -445,16 +509,34 @@ class PluginForgePlugin(JarvisPlugin):
                 description=str(description or ""),
                 category=str(category or "custom"),
                 safety=str(safety or "safe"),
-                plugins_dir=self.plugins_dir,
-                tests_dir=self.tests_dir,
+                plugins_dir=target_plugins_dir,
+                tests_dir=target_tests_dir,
                 code=code,
             )
             if not scaffold.get("ok"):
                 last_errors = [str(scaffold.get("reason"))]
                 continue
-            validation = await self._validate(name, require_capability=True)
+            validation = await self._validate(
+                name,
+                require_capability=True,
+                functional_test=functional_test,
+                plugins_dir=target_plugins_dir,
+            )
             last_validation = validation
             if validation.get("ok"):
+                if isolated:
+                    self._audit(action=action, decision="isolated_validated", params=params, outcome="ok")
+                    return {
+                        "allowed": True,
+                        "ok": True,
+                        "name": name,
+                        "mode": "llm",
+                        "attempt": attempt,
+                        "isolated": True,
+                        "validation": validation,
+                        "enabled": False,
+                        "note": "generated and validated in a temporary directory; no plugin was retained or registered",
+                    }
                 registered = self._register(name, str(category or "custom"), str(safety or "safe"))
                 if not registered.get("ok"):
                     removed = forge_ops.remove_plugin(name, plugins_dir=self.plugins_dir, tests_dir=self.tests_dir)
@@ -484,7 +566,11 @@ class PluginForgePlugin(JarvisPlugin):
                     "note": "LLM-drafted and validated; created disabled — review before forge.enable",
                 }
             last_errors = list(validation.get("errors") or ["validation failed"])
-            forge_ops.remove_plugin(name, plugins_dir=self.plugins_dir, tests_dir=self.tests_dir)
+            forge_ops.remove_plugin(
+                name,
+                plugins_dir=target_plugins_dir,
+                tests_dir=target_tests_dir,
+            )
             messages.append({"role": "assistant", "content": code[:2000]})
             messages.append({"role": "user", "content": f"Validation failed: {'; '.join(last_errors)}. Fix the code and return the complete corrected plugin.py in one python block."})
 

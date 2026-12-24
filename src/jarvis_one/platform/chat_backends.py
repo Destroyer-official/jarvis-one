@@ -90,6 +90,29 @@ def _extract_chat_text(output: Any) -> str:
     return str(output).strip()
 
 
+def _raise_if_truncated(output: Any, backend_name: str) -> None:
+    if not isinstance(output, dict):
+        return
+    choices = output.get("choices") or []
+    if choices and isinstance(choices[0], dict) and choices[0].get("finish_reason") == "length":
+        raise ChatBackendError(
+            f"{backend_name} response was truncated at the generation token limit"
+        )
+
+
+_NON_THINKING_BACKENDS = frozenset(
+    {"gguf-local", "gguf-lfm", "gguf-coder", "gguf-fast"}
+)
+_LONG_OUTPUT_BACKENDS = frozenset({"gguf-coder"})
+
+
+def _effective_max_tokens(backend_name: str, requested: int) -> int:
+    name = str(backend_name or "").lower().replace("_", "-")
+    if name in _LONG_OUTPUT_BACKENDS:
+        return max(2048, int(requested or 512))
+    return int(requested or 512)
+
+
 def _strip_think(text: str) -> str:
     """Remove <think>...</think> blocks some models emit despite no-think mode.
 
@@ -386,7 +409,7 @@ class OpenAICompatChatBackend(ChatBackend):
         else:
             chat_messages.append({"role": "user", "content": prompt})
 
-        effective_max_tokens = int(max_tokens or 512)
+        effective_max_tokens = _effective_max_tokens(self.name, max_tokens)
         if json_schema is None and (
             "thinker" in (self.name or "").lower()
             or (self.name or "").lower() in {"gguf-brain", "gguf_thinker"}
@@ -400,7 +423,8 @@ class OpenAICompatChatBackend(ChatBackend):
             "stream": False,
             "cache_prompt": True,
         }
-        if json_schema is not None:
+        normalized_name = self.name.lower().replace("_", "-")
+        if json_schema is not None or normalized_name in _NON_THINKING_BACKENDS:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         url = self.base_url.rstrip("/") + "/chat/completions"
@@ -420,6 +444,7 @@ class OpenAICompatChatBackend(ChatBackend):
                 response = await client.post(url, json=payload, headers=self._headers())
             response.raise_for_status()
             data = response.json()
+            _raise_if_truncated(data, self.name)
             raw_content = _extract_chat_text(data)
             content = _strip_think(raw_content)
             if not content:
@@ -462,6 +487,7 @@ class OpenAICompatChatBackend(ChatBackend):
                         response = await client.post(url, json=fallback_payload, headers=self._headers())
                     response.raise_for_status()
                     data = response.json()
+                    _raise_if_truncated(data, self.name)
                     raw_content = _extract_chat_text(data)
                     content = _strip_think(raw_content)
                     if not content:
@@ -1255,6 +1281,7 @@ class GGUFChatBackend(ChatBackend):
                             )
                         except TypeError:
                             fast_out = create_chat(fast_messages, **fast_kwargs)
+                        _raise_if_truncated(fast_out, self.name)
                         candidate = _extract_json_block(_extract_chat_text(fast_out))
                         parsed = _normalize_plan_dict(_json.loads(candidate), json_schema)
                         if not _json_schema_errors(parsed, json_schema):
@@ -1270,6 +1297,7 @@ class GGUFChatBackend(ChatBackend):
                     echo=False,
                     grammar=_grammar_for_schema(json_schema),
                 )
+                _raise_if_truncated(output, self.name)
                 return _extract_completion_text(output)
             # Plain path: prefer the model's chat template (raw completion makes
             # Qwen3-class models loop without EOS). Fall back to raw completion
@@ -1311,6 +1339,7 @@ class GGUFChatBackend(ChatBackend):
                     )
                 except TypeError:
                     output = create_chat(messages, **chat_kwargs)
+                _raise_if_truncated(output, self.name)
                 content = _strip_think(_extract_chat_text(output))
                 if not content:
                     raise ChatBackendError(
@@ -1325,6 +1354,7 @@ class GGUFChatBackend(ChatBackend):
                 temperature=float(temperature),
                 echo=False,
             )
+            _raise_if_truncated(output, self.name)
             return _strip_think(_extract_completion_text(output))
 
     async def generate(
@@ -1338,6 +1368,7 @@ class GGUFChatBackend(ChatBackend):
         messages: Optional[list[dict[str, str]]] = None,
     ) -> dict[str, Any]:
         remote = self._remote_backend()
+        max_tokens = _effective_max_tokens(self.name, max_tokens)
         if remote is not None:
             rst = await remote.status()
             if rst.get("available"):

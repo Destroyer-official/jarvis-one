@@ -13,7 +13,9 @@ import ipaddress
 import json
 import logging
 import random
+import re
 import shutil
+import socket
 import sqlite3
 import time
 from collections import defaultdict
@@ -35,6 +37,7 @@ class SearchResult:
     snippet: str = ""
     lane: str = ""
     intent: str = "general"
+    fetched_at: str = ""
 
 
 class ParallelSearchRouter:
@@ -81,6 +84,36 @@ class ParallelSearchRouter:
     def normalize_query(query: str) -> str:
         return " ".join(str(query or "").lower().split())
 
+    _STOPWORDS = frozenset(
+        {
+            "a", "about", "an", "and", "are", "as", "at", "be", "by", "can",
+            "cite", "current", "date", "dates", "day", "days", "find", "for",
+            "from", "give", "how", "in", "is", "last", "latest", "link", "links",
+            "list", "me", "month", "months", "new", "news", "now", "of", "on",
+            "or", "past", "please", "recent", "show", "source", "sources",
+            "stories", "story", "tell", "that", "the", "these", "this", "those",
+            "to", "today", "top", "update", "updates", "url", "urls", "week",
+            "weeks", "what", "when", "where", "which", "who", "why", "with",
+            "year", "years", "you",
+        }
+    )
+
+    @classmethod
+    def _extract_search_keywords(cls, query: str, max_terms: int = 6) -> str:
+        tokens = re.findall(r"[A-Za-z0-9]+", str(query or ""))
+        kept: list[str] = []
+        seen: set[str] = set()
+        for token in tokens:
+            low = token.lower()
+            if low in cls._STOPWORDS or token.isdigit():
+                continue
+            if low not in seen:
+                seen.add(low)
+                kept.append(token)
+            if len(kept) >= max_terms:
+                break
+        return " ".join(kept) if kept else str(query or "").strip()
+
     def _ttl(self, intent: str) -> float:
         return 900.0 if intent in {"news", "live"} else 86400.0
 
@@ -113,6 +146,7 @@ class ParallelSearchRouter:
                     "snippet": item.snippet,
                     "lane": item.lane,
                     "intent": item.intent,
+                    "fetched_at": item.fetched_at,
                 }
                 for item in results
             ]
@@ -152,7 +186,7 @@ class ParallelSearchRouter:
         return None
 
     async def search_lane_a(self, query: str, intent: str) -> list[SearchResult]:
-        if intent not in {"paper", "code", "docs"}:
+        if intent not in {"paper", "code", "docs", "news", "package", "live"}:
             return []
         if intent == "paper":
             url = "https://export.arxiv.org/api/query"
@@ -160,12 +194,32 @@ class ParallelSearchRouter:
         elif intent == "code":
             url = "https://api.github.com/search/repositories"
             params = {"q": query, "per_page": 5}
+        elif intent in {"news", "live"}:
+            url = "https://hn.algolia.com/api/v1/search_by_date"
+            clean_query = self._extract_search_keywords(query, max_terms=4)
+            params = {"query": clean_query, "tags": "story", "hitsPerPage": 5}
+        elif intent == "package":
+            package = re.search(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}", query)
+            if package is None:
+                return []
+            url = f"https://pypi.org/pypi/{package.group(0)}/json"
+            params = {}
         else:
             url = "https://en.wikipedia.org/w/api.php"
             params = {"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": 5}
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
             response = await client.get(url, params=params)
             response.raise_for_status()
+            if intent in {"news", "live"} and not response.json().get("hits"):
+                terms = str(params.get("query") or "").split()
+                if len(terms) > 2:
+                    fallback_params = {
+                        "query": " ".join(terms[:2]),
+                        "tags": "story",
+                        "hitsPerPage": 5,
+                    }
+                    response = await client.get(url, params=fallback_params)
+                    response.raise_for_status()
         results: list[SearchResult] = []
         if intent == "paper":
             import xml.etree.ElementTree as ET
@@ -189,6 +243,37 @@ class ParallelSearchRouter:
                         intent,
                     )
                 )
+        elif intent in {"news", "live"}:
+            for item in response.json().get("hits", [])[:5]:
+                title = str(item.get("title") or item.get("story_title") or "")
+                href = str(item.get("url") or "")
+                if not href:
+                    object_id = str(item.get("objectID") or "")
+                    href = f"https://news.ycombinator.com/item?id={object_id}" if object_id else ""
+                if href:
+                    results.append(
+                        SearchResult(
+                            title,
+                            href,
+                            str(item.get("story_text") or ""),
+                            "official:hn",
+                            intent,
+                        )
+                    )
+        elif intent == "package":
+            data = response.json()
+            info = data.get("info") or {}
+            name = str(info.get("name") or "")
+            if name:
+                results.append(
+                    SearchResult(
+                        name,
+                        f"https://pypi.org/project/{name}/",
+                        str(info.get("summary") or ""),
+                        "official:pypi",
+                        intent,
+                    )
+                )
         else:
             data = response.json()
             for item in data.get("query", {}).get("search", [])[:5]:
@@ -196,14 +281,154 @@ class ParallelSearchRouter:
                 results.append(SearchResult(title, f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}", lane="official", intent=intent))
         return results
 
+    async def search_lane_d(self, query: str, intent: str, limit: int = 5) -> list[SearchResult]:
+        """Search cached, non-quarantined ingested sources through their FTS5 index."""
+        if self.cache_db is None or not self.cache_db.is_file():
+            return []
+        tokens = re.findall(r"[A-Za-z0-9_]{2,}", query)
+        if not tokens:
+            return []
+        match = " OR ".join(f'"{token.replace(chr(34), chr(34) * 2)}"' for token in tokens[:12])
+        cutoff = time.time() - self._ttl(intent)
+
+        def _query() -> list[SearchResult]:
+            try:
+                with sqlite3.connect(self.cache_db) as conn:
+                    rows = conn.execute(
+                        """
+                        SELECT c.source_url, c.title, c.content, c.fetched_at
+                        FROM external_chunks_fts f
+                        JOIN chunks c ON c.id = f.rowid
+                        WHERE external_chunks_fts MATCH ? AND c.quarantined = 0
+                        ORDER BY bm25(external_chunks_fts)
+                        LIMIT ?
+                        """,
+                        (match, max(1, min(int(limit or 5), 20))),
+                    ).fetchall()
+            except sqlite3.OperationalError as exc:
+                logger.debug("Offline FTS5 search unavailable: %s", exc)
+                return []
+            found = []
+            for source_url, title, content, fetched_at in rows:
+                try:
+                    parsed_at = datetime.fromisoformat(str(fetched_at).replace("Z", "+00:00"))
+                    if parsed_at.tzinfo is None:
+                        parsed_at = parsed_at.replace(tzinfo=timezone.utc)
+                    fetched_ts = parsed_at.timestamp()
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if intent in {"news", "live"} and fetched_ts < cutoff:
+                    continue
+                found.append(
+                    SearchResult(
+                        str(title or ""),
+                        str(source_url or ""),
+                        str(content or "")[:600],
+                        "offline:fts5",
+                        intent,
+                        str(fetched_at or ""),
+                    )
+                )
+            return found
+
+        return await asyncio.to_thread(_query)
+
+    @staticmethod
+    def _install_httpx_ddgs_client() -> bool:
+        try:
+            import ddgs.base as ddgs_base
+        except ImportError:
+            return False
+        if getattr(ddgs_base.HttpClient, "__name__", "") == "_HttpxDdgsHttpClient":
+            return False
+
+        class _HttpxDdgsResponse:
+            __slots__ = ("status_code", "content", "text")
+
+            def __init__(self, resp: httpx.Response) -> None:
+                self.status_code = resp.status_code
+                self.content = resp.content
+                self.text = resp.text
+
+        class _HttpxDdgsInner:
+            def __init__(
+                self,
+                proxy: Optional[str] = None,
+                timeout: Optional[int] = 10,
+                verify: bool | str = True,
+            ) -> None:
+                self.headers: dict[str, str] = {
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/131.0.0.0 Safari/537.36"
+                    )
+                }
+                self.cookies = httpx.Cookies()
+                self.timeout = timeout or 10
+                self.verify = verify
+                self.proxy = proxy
+
+            def headers_update(self, headers: Optional[Mapping[str, str]]) -> None:
+                if headers:
+                    self.headers.update(headers)
+
+            def set_cookies(self, _url: str, cookies: object) -> None:
+                if isinstance(cookies, Mapping):
+                    for key, value in cookies.items():
+                        self.cookies.set(str(key), str(value))
+
+            def request(self, method: str, url: str, **kwargs: object) -> _HttpxDdgsResponse:
+                req_headers = dict(self.headers)
+                extra_headers = kwargs.pop("headers", None)
+                if isinstance(extra_headers, Mapping):
+                    req_headers.update({str(k): str(v) for k, v in extra_headers.items()})
+                with httpx.Client(
+                    timeout=self.timeout,
+                    verify=self.verify,
+                    proxy=self.proxy,
+                    follow_redirects=True,
+                    headers=req_headers,
+                    cookies=self.cookies,
+                ) as client:
+                    return _HttpxDdgsResponse(client.request(method, url, **kwargs))  # type: ignore[arg-type]
+
+        class _HttpxDdgsHttpClient:
+            def __init__(
+                self,
+                proxy: Optional[str] = None,
+                timeout: Optional[int] = 10,
+                *,
+                verify: bool | str = True,
+            ) -> None:
+                self.client = _HttpxDdgsInner(proxy=proxy, timeout=timeout, verify=verify)
+
+            def request(self, *args: object, **kwargs: object) -> _HttpxDdgsResponse:
+                return self.client.request(*args, **kwargs)  # type: ignore[arg-type]
+
+            def get(self, url: str, *args: object, **kwargs: object) -> _HttpxDdgsResponse:
+                return self.request("GET", url, *args, **kwargs)
+
+            def post(self, url: str, *args: object, **kwargs: object) -> _HttpxDdgsResponse:
+                return self.request("POST", url, *args, **kwargs)
+
+        ddgs_base.HttpClient = _HttpxDdgsHttpClient  # type: ignore[misc]
+        return True
+
     async def search_lane_c(self, query: str, intent: str, limit: int = 5) -> list[SearchResult]:
         try:
             from ddgs import DDGS
         except ImportError:
             return []
 
+        search_query = (
+            self._extract_search_keywords(query, max_terms=6)
+            if len(query.split()) > 8
+            else query
+        )
+
         def _run(backend: str) -> list[SearchResult]:
-            rows = DDGS(timeout=8).text(query, backend=backend, max_results=limit)
+            rows = DDGS(timeout=8).text(search_query, backend=backend, max_results=limit)
             return [
                 SearchResult(
                     str(row.get("title") or ""),
@@ -227,6 +452,13 @@ class ParallelSearchRouter:
                 return rows
             except Exception as exc:
                 text = str(exc).lower()
+                if ("dnserror" in text or "error resolving dns" in text or "query refused" in text) and self._install_httpx_ddgs_client():
+                    try:
+                        rows = await asyncio.to_thread(_run, backend)
+                        return rows
+                    except Exception as retry_exc:
+                        exc = retry_exc
+                        text = str(exc).lower()
                 if "429" in text or "202" in text or "captcha" in text or "ratelimit" in text:
                     self.trip_breaker(backend)
                 logger.warning("Search backend %s failed: %s", backend, exc)
@@ -248,11 +480,13 @@ class ParallelSearchRouter:
 
         lane_results = await asyncio.gather(
             self.search_lane_a(query, intent),
+            self.search_lane_b(query, intent, limit),
             self.search_lane_c(query, intent, limit),
+            self.search_lane_d(query, intent, limit),
             return_exceptions=True,
         )
         results: list[SearchResult] = []
-        for lane, outcome in zip(("official", "ddgs"), lane_results):
+        for lane, outcome in zip(("official", "rust", "ddgs", "offline"), lane_results):
             if isinstance(outcome, BaseException):
                 logger.warning("Search lane %s failed: %s", lane, outcome)
                 continue
@@ -266,6 +500,137 @@ class ParallelSearchRouter:
         deduped = deduped[:limit]
         self._cache(query, intent, deduped)
         return deduped
+
+    async def search_lane_b(
+        self, query: str, intent: str, limit: int = 5
+    ) -> list[SearchResult]:
+        """Call an installed Rust MCP search server using its advertised tool schema."""
+        if not self.rust_binary:
+            return []
+        proc = None
+
+        async def _read_response(request_id: int) -> dict[str, object]:
+            if proc is None or proc.stdout is None:
+                raise RuntimeError("free-search-mcp stdout is unavailable")
+            while True:
+                line = await asyncio.wait_for(proc.stdout.readline(), timeout=8.0)
+                if not line:
+                    raise RuntimeError("free-search-mcp exited before replying")
+                message = json.loads(line.decode("utf-8"))
+                if message.get("id") == request_id:
+                    if message.get("error"):
+                        raise RuntimeError(f"free-search-mcp RPC error: {message['error']}")
+                    result = message.get("result")
+                    return result if isinstance(result, dict) else {}
+
+        async def _request(request_id: int, method: str, params: dict[str, object]) -> dict[str, object]:
+            if proc is None or proc.stdin is None:
+                raise RuntimeError("free-search-mcp stdin is unavailable")
+            request = {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": method,
+                "params": params,
+            }
+            proc.stdin.write((json.dumps(request) + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+            return await _read_response(request_id)
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self.rust_binary,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await _request(
+                1,
+                "initialize",
+                {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "jarvis-one", "version": "0.1.0"},
+                },
+            )
+            if proc.stdin is None:
+                raise RuntimeError("free-search-mcp stdin is unavailable")
+            proc.stdin.write(
+                (json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n").encode("utf-8")
+            )
+            await proc.stdin.drain()
+            listing = await _request(2, "tools/list", {})
+            tools = listing.get("tools")
+            search_tool = next(
+                (
+                    item for item in tools if isinstance(item, dict)
+                    and "search" in str(item.get("name") or "").casefold()
+                ),
+                None,
+            ) if isinstance(tools, list) else None
+            if search_tool is None:
+                raise RuntimeError("free-search-mcp advertises no search tool")
+            schema = search_tool.get("inputSchema")
+            properties = schema.get("properties") if isinstance(schema, dict) else {}
+            properties = properties if isinstance(properties, dict) else {}
+            query_key = next(
+                (key for key in ("query", "q", "search_query", "query_text") if key in properties),
+                None,
+            )
+            if query_key is None:
+                raise RuntimeError("free-search-mcp search tool has no supported query field")
+            arguments: dict[str, object] = {query_key: query}
+            for key in ("limit", "max_results", "num_results"):
+                if key in properties:
+                    arguments[key] = max(1, min(int(limit or 5), 10))
+            called = await _request(
+                3,
+                "tools/call",
+                {"name": str(search_tool.get("name")), "arguments": arguments},
+            )
+            if called.get("isError"):
+                raise RuntimeError(f"free-search-mcp tool failed: {called.get('content')}")
+            payload: object = called.get("structuredContent")
+            if payload is None:
+                content = called.get("content")
+                if isinstance(content, list):
+                    for item in content:
+                        if isinstance(item, dict) and isinstance(item.get("text"), str):
+                            try:
+                                payload = json.loads(item["text"])
+                                break
+                            except json.JSONDecodeError:
+                                continue
+            if isinstance(payload, dict):
+                payload = payload.get("results") or payload.get("items") or payload.get("hits") or []
+            if not isinstance(payload, list):
+                return []
+            results: list[SearchResult] = []
+            for item in payload[:max(1, min(int(limit or 5), 10))]:
+                if not isinstance(item, dict):
+                    continue
+                url = str(item.get("url") or item.get("href") or "")
+                if url.startswith(("http://", "https://")):
+                    results.append(
+                        SearchResult(
+                            str(item.get("title") or ""),
+                            url,
+                            str(item.get("snippet") or item.get("description") or item.get("body") or ""),
+                            "rust:free-search-mcp",
+                            intent,
+                        )
+                    )
+            return results
+        except (OSError, RuntimeError, asyncio.TimeoutError, json.JSONDecodeError) as exc:
+            logger.warning("Rust search lane failed: %s", exc)
+            return []
+        finally:
+            if proc is not None and proc.returncode is None:
+                proc.terminate()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.wait()
 
     async def fanout(
         self,
@@ -319,6 +684,10 @@ class ParallelFetcher:
         parsed = urlparse(str(url or "").strip())
         if parsed.scheme not in {"http", "https"}:
             return "only http/https URLs are allowed"
+        try:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            return "invalid URL port"
         host = (parsed.hostname or "").lower().rstrip(".")
         if not host:
             return "missing hostname"
@@ -328,14 +697,18 @@ class ParallelFetcher:
             addresses = {ipaddress.ip_address(host)}
         except ValueError:
             try:
-                import socket
-
                 addresses = {
-                    ipaddress.ip_address(str(item))
-                    for item in socket.gethostbyname_ex(host)[2]
+                    ipaddress.ip_address(info[4][0].split("%", 1)[0])
+                    for info in socket.getaddrinfo(
+                        host,
+                        port,
+                        type=socket.SOCK_STREAM,
+                    )
                 }
-            except (OSError, socket.gaierror, ValueError):
+            except (OSError, ValueError):
                 return "hostname could not be resolved"
+        if not addresses:
+            return "hostname resolved to no addresses"
         if any(
             address.is_private
             or address.is_loopback
@@ -415,7 +788,7 @@ class ParallelFetcher:
         if response.status_code in {404, 410}:
             return None
         response.raise_for_status()
-        title, text = self._extract(response.text, current_url)
+        title, text = await asyncio.to_thread(self._extract, response.text, current_url)
         from jarvis_one.platform.injection_guard import sanitize_external_text
 
         sanitized = sanitize_external_text(text)

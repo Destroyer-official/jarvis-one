@@ -259,7 +259,12 @@ def test_startup_items_windows_fake_reg():
     fake.store[(FakeWinreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run")] = {
         "SecurityHealth": (1, r"C:\Windows\sec.exe"),
     }
-    result = system_ops.startup_items(system_name="Windows", winreg_module=fake)
+    result = system_ops.startup_items(
+        system_name="Windows",
+        home=Path("unused-test-home"),
+        winreg_module=fake,
+        startup_dirs=[],
+    )
     names = {i["name"] for i in result["items"]}
     assert names == {"JARVIS ONE Gateway", "SecurityHealth"}
 
