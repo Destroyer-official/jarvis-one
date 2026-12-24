@@ -58,6 +58,7 @@ Hard rules:
 - `.srt` utilities must accept an offset parameter and update every timestamp with rollover across 60 seconds and 60 minutes.
 - SQLite utilities must open supplied databases read-only (URI mode=ro) and query only metadata/schema, never mutate or create files.
 - Markdown link utilities must resolve relative `[label](./path.md)` links from the Markdown file's directory and report missing local targets.
+- `PluginContext` exposes `settings`, `config`, and optional `folder`; use the supplied operation arguments as the source of truth, and use the context's folder only as an explicit fallback rather than assuming a `folder` attribute exists on another object.
 - setup(self, context) is async and stores context; handlers are async and return dicts.
 - Lazy and honest: never download models; return {{"available": False, "reason": "..."}} when something is missing.
 

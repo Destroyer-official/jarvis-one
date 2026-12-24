@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -450,6 +451,7 @@ def scaffold_plugin(
 
 _VALIDATE_SCRIPT = r'''
 import asyncio, importlib.util, inspect, json, sys
+from pathlib import Path
 plugin_py, plugin_name, src_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 require_capability = len(sys.argv) > 4 and sys.argv[4] == "1"
 sys.path.insert(0, src_dir)
@@ -484,22 +486,47 @@ def sample(param, context):
     name = param.name.lower()
     if "markdown" in name:
         return "# Forge validation\n\nFirst slide\n\n---\n\n## Second slide\nSecond content"
+    if "srt" in name or "subtitle" in name:
+        return (
+            "1\n00:00:58,500 --> 00:00:59,500\nFirst caption\n\n"
+            "2\n00:59:58,900 --> 00:59:59,900\nSecond caption\n"
+        )
+    if "offset" in name:
+        return 65
+    if "db" in name or "sqlite" in name or "database" in name:
+        return str(Path(context.folder) / "forge-validation.sqlite")
+    if "yaml" in name:
+        return "name: Forge validation\nitems:\n  - one\n  - two\n"
+    if "json" in name:
+        return '{"name":"Forge validation","items":["one","two"]}'
+    if "host" in name:
+        return "127.0.0.1 localhost\n192.0.2.10 example.test\n192.0.2.10 example.test\nmalformed-entry\n"
+    if "commit" in name:
+        return "feat: add forge validation fixture"
+    if "prefix" in name:
+        return "feat"
+    if "body" in name:
+        return "add forge validation fixture"
+    if "email" in name:
+        return "Contact Test User at test.user@example.test, phone 555-0100"
     if name in {"folder", "directory", "dir"}:
         return getattr(context, "folder", ".") or "."
-    if name in {"path", "file", "file_path", "folder_path", "csv_path", "srt_path", "db_path", "source"}:
+    if "path" in name or name in {"file", "source"}:
         return "."
     if name in {"foreground", "foreground_hex", "fg"}:
         return "#000000"
     if name in {"background", "background_hex", "bg"}:
         return "#ffffff"
-    if name in {"email", "email_column"}:
-        return "user@example.com"
+    if name in {"email_column"}:
+        return "email"
     if name in {"phone", "phone_column"}:
         return "+1-555-0100"
     if name in {"expression", "cron", "cron_expression"}:
         return "*/5 * * * *"
-    if name in {"text", "markdown", "content", "message"}:
+    if name in {"text", "markdown", "content"}:
         return "forge-validation text"
+    if name == "message":
+        return "feat: forge validation"
     if annotation in (str, "str"):
         return "forge-validation"
     if annotation in (int, "int"):
@@ -638,6 +665,22 @@ def validate_plugin_dir(
             (validation_root / "forge-validation-duplicate-a.txt").write_bytes(b"duplicate fixture\n")
             (validation_root / "forge-validation-duplicate-b.txt").write_bytes(b"duplicate fixture\n")
             (validation_root / "forge-validation-unique.txt").write_bytes(b"unique fixture\n")
+            (validation_root / "forge-validation-target.md").write_text(
+                "# Existing target\n", encoding="utf-8"
+            )
+            (validation_root / "forge-validation.md").write_text(
+                "[existing](./forge-validation-target.md)\n"
+                "[missing](./missing.md)\n",
+                encoding="utf-8",
+            )
+            validation_db = validation_root / "forge-validation.sqlite"
+            conn = sqlite3.connect(validation_db)
+            try:
+                conn.execute("CREATE TABLE forge_fixture (id INTEGER PRIMARY KEY, label TEXT)")
+                conn.execute("INSERT INTO forge_fixture(label) VALUES ('fixture row')")
+                conn.commit()
+            finally:
+                conn.close()
             completed = subprocess.run(
                 [
                     sys.executable,

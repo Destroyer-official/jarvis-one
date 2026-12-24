@@ -200,6 +200,55 @@ def test_capability_validation_supplies_markdown_fixture(tmp_path):
     assert "Second content" in html
 
 
+def test_capability_validation_provides_context_and_domain_fixtures(tmp_path):
+    name = "domain_fixture_forge"
+    code = forge_ops.render_plugin_files(name, "Check validation inputs", "probe")["plugin.py"]
+    code = code.replace(
+        f'            ToolSpec(\n                "{name}.info",',
+        f'            ToolSpec("{name}.inspect", "Inspect fixtures", self._inspect, safety="safe"),\n'
+        f'            ToolSpec(\n                "{name}.info",',
+    )
+    code += (
+        "\n    async def _inspect(self, srt_text: str, offset_seconds: int, "
+        "db_path: str, context: PluginContext) -> dict[str, Any]:\n"
+        "        from pathlib import Path\n"
+        "        import sqlite3\n"
+        "        with sqlite3.connect('file:' + db_path + '?mode=ro', uri=True) as conn:\n"
+        "            tables = [row[0] for row in conn.execute(\"SELECT name FROM sqlite_master WHERE type='table'\")]\n"
+        "        return {\n"
+        '            "has_two_captions": srt_text.count("-->") == 2,\n'
+        '            "offset": offset_seconds,\n'
+        '            "fixture_db_exists": Path(db_path).is_file(),\n'
+        '            "tables": tables,\n'
+        '            "folder_has_duplicates": len(list(Path(context.folder).glob("forge-validation-duplicate-*.txt"))) == 2,\n'
+        '            "config_attached": isinstance(context.config, dict),\n'
+        "        }\n"
+    )
+    scaffold = forge_ops.scaffold_plugin(
+        name,
+        "Check validation inputs",
+        "probe",
+        plugins_dir=tmp_path / "plugins",
+        tests_dir=None,
+        code=code,
+    )
+    assert scaffold["ok"] is True
+
+    result = forge_ops.validate_plugin_dir(
+        tmp_path / "plugins" / name,
+        require_capability=True,
+    )
+
+    assert result["ok"] is True, result.get("errors")
+    details = result["capability"]["result"]
+    assert details["has_two_captions"] is True
+    assert details["offset"] == 65
+    assert details["fixture_db_exists"] is True
+    assert "forge_fixture" in details["tables"]
+    assert details["folder_has_duplicates"] is True
+    assert details["config_attached"] is True
+
+
 @pytest.mark.parametrize("kind", ["ping_only", "no_op", "status_only"])
 def test_create_llm_does_not_verify_ping_only_or_no_op_plugins(tmp_path, kind):
     name = f"{kind}_forge"
