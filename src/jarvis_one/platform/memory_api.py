@@ -1069,6 +1069,7 @@ class MemoryAPI:
         *,
         attempt: bool,
         pool_limit: Optional[int] = None,
+        min_candidates: int = 1,
     ) -> tuple[list[MemoryItem], dict[str, Any]]:
         """Order *dense_items* (dense order) by hybrid reranking, or fall back.
 
@@ -1121,6 +1122,8 @@ class MemoryAPI:
             return _fallback("query is empty; reranking skipped")
         if not pool:
             return _fallback("no candidates to rerank")
+        if min_candidates > 1 and len(pool) < min_candidates:
+            return _fallback(f"fewer than {min_candidates} candidates ({len(pool)}); rerank skipped")
 
         with self._rerank_lock:
             plugin, import_reason = self._load_rerank_plugin()
@@ -1218,6 +1221,8 @@ class MemoryAPI:
         top_k: int = 5,
         tier: str = "all",
         cross_session: bool = False,
+        rerank: Optional[bool] = None,
+        rerank_min_candidates: int = 1,
     ) -> list[MemoryItem]:
         """Retrieve relevant memories for a query across tiers.
 
@@ -1241,7 +1246,7 @@ class MemoryAPI:
         top_k_int = _cfg_int(top_k, 5)
         if top_k_int is None:
             top_k_int = 5
-        enabled = self._rerank_enabled
+        enabled = self._rerank_enabled if rerank is None else bool(rerank)
         final_n = self._rerank_final_n(top_k_int) if enabled else max(0, top_k_int)
         if final_n <= 0:
             _, info = self._apply_rerank(query, [], 0, attempt=enabled)
@@ -1262,6 +1267,7 @@ class MemoryAPI:
             final_n,
             attempt=enabled,
             pool_limit=candidate_n if enabled else None,
+            min_candidates=max(1, int(rerank_min_candidates or 1)),
         )
         self._record_recall(info, attempted=enabled)
         return items

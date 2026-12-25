@@ -80,6 +80,7 @@ class ChatResponse(BaseModel):
     agents_used: Optional[list[str]] = None
     sent_at: Optional[str] = None
     replied_at: Optional[str] = None
+    timings: Optional[dict[str, Any]] = None
 
 
 class AgentRunRequest(BaseModel):
@@ -472,7 +473,25 @@ def _is_personal_memory_summary_request(message: str) -> bool:
         re.search(r"\bwhat do you know about me\b", normalized)
         or re.search(r"\bwhat you know about me\b", normalized)
         or re.search(r"\buser (?:memory )?card\b", normalized)
+        or re.search(r"\bwho am i(?:\s+to\s+you)?\b", normalized)
+        or re.search(r"\bwhat(?:'s| is) my name\b", normalized)
+        or re.search(r"\bdo you know me\b", normalized)
     )
+
+
+_CASUAL_GREETING_RE = re.compile(
+    r"^(?:hi|hello|hey|yo|sup|hiya|good\s+(?:morning|afternoon|evening|night)|"
+    r"how\s+are\s+you(?:\s+doing)?|thanks|thank\s+you|thx|ok|okay|k|bye|"
+    r"see\s+ya|cool|nice|great)(?:\s+(?:jarvis|there|bro|mate|man|buddy))?[!.?]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_casual_greeting(message: str) -> bool:
+    text = " ".join(str(message or "").strip().split())
+    if not text or len(text.split()) > 8:
+        return False
+    return bool(_CASUAL_GREETING_RE.match(text))
 
 
 def _is_recent_working_brief_request(message: str) -> bool:
@@ -1009,20 +1028,17 @@ async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
             "content": prefix + context,
         })
     user_content = str(req.message or "")
-    task_hint = _infer_chat_task_hint(user_content) if req.backend is None else None
-    if (
-        not context
-        and (task_hint == "chat" or task_hint is None)
-        and len(user_content.split()) <= 8
-        and re.match(
-            r"^(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|thanks|thank\s+you)\b",
-            user_content.strip(),
-            re.IGNORECASE,
-        )
-    ):
+    is_casual = _is_casual_greeting(user_content)
+    task_hint = (
+        "simple"
+        if (req.backend is None and is_casual and not context)
+        else (_infer_chat_task_hint(user_content) if req.backend is None else None)
+    )
+    if not context and is_casual:
         user_content = f"{user_content}\n(Reply naturally in 1-2 concise sentences.)"
     messages.append({"role": "user", "content": user_content})
 
+    llm_t0 = time.perf_counter()
     try:
         result = await router.chat(
             messages,
@@ -1045,8 +1061,11 @@ async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
             "backend": req.backend or getattr(router, "default", None),
             "model": None,
             "degraded_reason": str(exc),
+            "timings": {"llm_wall_ms": round((time.perf_counter() - llm_t0) * 1000, 2)},
         }
 
+    llm_wall_ms = round((time.perf_counter() - llm_t0) * 1000, 2)
+    raw_timings = result.get("timings") if isinstance(result.get("timings"), dict) else {}
     cleaned_content = _MEMORY_TIER_TAG_RE.sub("", str(result.get("content") or "")).strip()
     return {
         "content": cleaned_content,
@@ -1054,6 +1073,12 @@ async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
         "backend": result.get("backend"),
         "model": result.get("model"),
         "degraded_reason": None,
+        "timings": {
+            "llm_wall_ms": llm_wall_ms,
+            "llm_prompt_n": raw_timings.get("prompt_n"),
+            "llm_cache_n": raw_timings.get("cache_n"),
+            "llm_prompt_ms": raw_timings.get("prompt_ms"),
+        },
     }
 
 
@@ -1084,10 +1109,82 @@ async def chat(req: ChatRequest):
             replied_at=replied_at,
         )
 
+    t_start = time.perf_counter()
     mode = str(req.mode or "chat").strip().lower()
     orchestrator = get_orchestrator()
-    needs_live = _needs_live_research(req.message)
-    needs_repo = _needs_repository_evidence(req.message)
+
+    # Deterministic Tier-0 reflex check at the very top (time, date, mute, volume, disks, uptime)
+    tier0_t0 = time.perf_counter()
+    tier0_hit = None
+    if (
+        orchestrator is not None
+        and mode in {"auto", "agent"}
+        and hasattr(orchestrator, "_try_early_tier0_reflex")
+    ):
+        tier0_hit = orchestrator._try_early_tier0_reflex(req.message)
+    tier0_check_ms = round((time.perf_counter() - tier0_t0) * 1000, 2)
+    if tier0_hit is not None:
+        run = await orchestrator.run(
+            req.message,
+            session_id=req.session_id,
+            backend=req.backend,
+            auto_approve_caution=req.auto_approve_caution,
+            approved_dangerous=req.approved_dangerous,
+        )
+        payload = run.to_dict()
+        response_text = payload["final_answer"]
+        available = bool(payload["available"])
+        replied_at = payload.get("replied_at") or datetime.now(timezone.utc).isoformat()
+        total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+        stage_timings = {
+            "tier0_check_ms": tier0_check_ms,
+            "recall_ms": 0.0,
+            "rerank_ms": 0.0,
+            "web_or_code_ms": 0.0,
+            "llm_wall_ms": 0.0,
+            "llm_prompt_n": 0,
+            "llm_cache_n": 0,
+            "llm_prompt_ms": 0.0,
+            "post_save_ms": 0.0,
+            "total_ms": total_ms,
+        }
+        logger.info("/api/chat tier0 reflex hit: %s", stage_timings)
+        await manager.broadcast(req.session_id, {
+            "type": "chat_response",
+            "session_id": req.session_id,
+            "response": response_text,
+            "run_id": payload["run_id"],
+            "status": payload["status"],
+            "steps": payload["steps"],
+            "backend": payload["backend"],
+            "available": available,
+            "sent_at": payload.get("sent_at") or sent_at,
+            "replied_at": replied_at,
+        })
+        return ChatResponse(
+            session_id=req.session_id,
+            response=response_text,
+            memories_used=0,
+            backend=payload["backend"],
+            model=payload["model"],
+            available=available,
+            degraded_reason=payload.get("degraded_reason"),
+            run_id=payload["run_id"],
+            status=payload["status"],
+            steps=payload["steps"],
+            pending_step=payload["pending_step"],
+            thinking=payload.get("thinking") or "",
+            trace=payload.get("trace") or [],
+            agents_used=payload.get("agents_used") or [],
+            sent_at=payload.get("sent_at") or sent_at,
+            replied_at=replied_at,
+            timings=stage_timings,
+        )
+
+    is_casual = _is_casual_greeting(req.message) and mode != "agent"
+    web_t0 = time.perf_counter()
+    needs_live = False if is_casual else _needs_live_research(req.message)
+    needs_repo = False if is_casual else _needs_repository_evidence(req.message)
     live_context = None
     repository_context = None
     if needs_live and needs_repo:
@@ -1099,6 +1196,7 @@ async def chat(req: ChatRequest):
         live_context = await _build_live_research_context(req.message)
     elif needs_repo:
         repository_context = await _build_repository_evidence(req.message)
+    web_or_code_ms = round((time.perf_counter() - web_t0) * 1000, 2)
 
     if needs_live and live_context is None:
         response = "I couldn't retrieve usable live sources for this request, so I can't verify a current answer."
@@ -1222,14 +1320,34 @@ async def chat(req: ChatRequest):
 
     memory = get_memory()
 
-    # Adaptive-RAG: skip heavy vector/Chroma recall when direct SQLite/live/CodeGraph evidence already owns the turn.
+    # Adaptive-RAG: skip heavy vector/Chroma recall on casual greetings or when direct SQLite/live/CodeGraph evidence owns the turn.
     skip_vector_recall = bool(
-        needs_live
+        is_casual
+        or needs_live
         or needs_repo
         or _is_recent_working_brief_request(req.message)
         or re.search(r"\b\d{4}\.\d{4,5}\b", req.message or "")
     )
-    memories = [] if skip_vector_recall else memory.recall(req.session_id, req.message, top_k=5)
+    is_identity_query = _is_personal_memory_summary_request(req.message)
+    recall_t0 = time.perf_counter()
+    if skip_vector_recall:
+        memories = []
+    else:
+        recall_kwargs: dict[str, Any] = {"top_k": 5}
+        try:
+            import inspect
+
+            sig = inspect.signature(memory.recall)
+            if "rerank_min_candidates" in sig.parameters:
+                recall_kwargs["rerank_min_candidates"] = 6
+            if is_identity_query and "rerank" in sig.parameters:
+                recall_kwargs["rerank"] = False
+        except (TypeError, ValueError):
+            pass
+        memories = memory.recall(req.session_id, req.message, **recall_kwargs)
+    recall_ms = round((time.perf_counter() - recall_t0) * 1000, 2)
+    last_recall = getattr(memory, "last_recall_result", None) or {}
+    rerank_ms = round(float(last_recall.get("rerank_ms") or 0.0), 2) if last_recall.get("rerank_applied") else 0.0
     context = _build_chat_memory_context(
         memories,
         message=req.message,
@@ -1264,19 +1382,47 @@ async def chat(req: ChatRequest):
         result["degraded_reason"] = "generated repository answer omitted file/line citation"
     replied_at = datetime.now(timezone.utc).isoformat()
 
-    # 3. Store the turn in memory
-    memory.remember(
-        session_id=req.session_id,
-        user_input=req.message,
-        assistant_response=response,
-        metadata={
+    # 3. Store the turn in memory (off critical HTTP path in production)
+    post_t0 = time.perf_counter()
+    remember_kwargs = {
+        "session_id": req.session_id,
+        "user_input": req.message,
+        "assistant_response": response,
+        "metadata": {
             "source": "gateway_chat",
             "backend": result["backend"],
             "available": result["available"],
             "sent_at": sent_at,
             "replied_at": replied_at,
         },
-    )
+    }
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        memory.remember(**remember_kwargs)
+    else:
+        async def _bg_remember() -> None:
+            try:
+                await asyncio.to_thread(memory.remember, **remember_kwargs)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Background memory.remember failed: %s", exc)
+
+        asyncio.create_task(_bg_remember())
+    post_save_ms = round((time.perf_counter() - post_t0) * 1000, 2)
+
+    llm_timings = result.get("timings") if isinstance(result.get("timings"), dict) else {}
+    total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+    stage_timings = {
+        "tier0_check_ms": tier0_check_ms,
+        "recall_ms": recall_ms,
+        "rerank_ms": rerank_ms,
+        "web_or_code_ms": web_or_code_ms,
+        "llm_wall_ms": llm_timings.get("llm_wall_ms", 0.0),
+        "llm_prompt_n": llm_timings.get("llm_prompt_n"),
+        "llm_cache_n": llm_timings.get("llm_cache_n"),
+        "llm_prompt_ms": llm_timings.get("llm_prompt_ms"),
+        "post_save_ms": post_save_ms,
+        "total_ms": total_ms,
+    }
+    logger.info("/api/chat stage timings (backend=%s): %s", result.get("backend"), stage_timings)
 
     # 4. Broadcast to any connected websocket clients for this session
     await manager.broadcast(req.session_id, {
@@ -1300,6 +1446,7 @@ async def chat(req: ChatRequest):
         degraded_reason=result["degraded_reason"],
         sent_at=sent_at,
         replied_at=replied_at,
+        timings=stage_timings,
     )
 
 
