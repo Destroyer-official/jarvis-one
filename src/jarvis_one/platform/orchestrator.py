@@ -2985,7 +2985,7 @@ class WorklistOrchestrator:
         paths = cls._explicit_paths(text)
         if any(p.suffix.lower() == ".py" for p in paths):
             return False
-        text_no_paths = re.sub(r"[A-Za-z]:[\\/][^\s\"',;:]+", " ", text)
+        text_no_paths = re.sub(r"(?:[A-Za-z]:[\\/]|/)[^\s\"',;:]+", " ", text)
         if re.search(r"\bpytest\b|\.py\b", text_no_paths, re.I):
             return False
         if not _AGGREGATION_VERB_RE.search(text_no_paths):

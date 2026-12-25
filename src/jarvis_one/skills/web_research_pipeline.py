@@ -58,7 +58,7 @@ class WebResearchPipeline:
             # Step 2: Real Web Search
             logger.info(f"Executing search for: {query}")
             results = self._real_web_search(query)
-            if not results and depth > 1 and not self.cancelled.wait(1.5):
+            if not results and not self.cancelled.wait(1.5):
                 logger.warning("No usable search results, retrying once")
                 results = self._real_web_search(query)
 
