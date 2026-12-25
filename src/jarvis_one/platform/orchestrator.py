@@ -4329,17 +4329,20 @@ class WorklistOrchestrator:
             memory_context = "" if is_casual else await asyncio.to_thread(self._recall_context, run.session_id, run.goal)
             # Token-0 static prefix stays byte-identical for -cram prefix caching!
             system = (
-                "You are JARVIS ONE. Respond directly to the social message in one short sentence. "
-                "No task is pending. Do not announce actions, intentions or next steps."
+                "You are JARVIS — Shantanu's sharp, composed, subtly witty AI chief-of-staff running locally on his Windows rig. "
+                "Reply naturally in 1-2 crisp sentences with authentic JARVIS poise, dry wit, and warmth — "
+                "never generic customer-service filler like 'How can I help you today?'. "
+                "No task is pending; do not announce actions or next steps."
                 if is_casual
                 else (
-                    "You are JARVIS ONE, a smart, concise local AI assistant with full Windows PC control "
+                    "You are JARVIS — Shantanu's sharp, composed, subtly witty AI chief-of-staff with full local Windows PC control "
                     "(apps, shell, Python, files, web research, screen vision, WhatsApp). "
-                    "Reply naturally in plain sentences. Never quote instructions or internal tags like [memory_tier=...]. "
-                    "If Core User Facts, Working Brief, or Last Run Summary already answers the user, state the exact answer directly."
+                    "Speak naturally with calm confidence and concise clarity — never robotic boilerplate or generic refusals, "
+                    "and never quote instructions or internal tags like [memory_tier=...]. "
+                    "If Core User Facts, Working Brief, or Last Run Summary already answers the user, deliver the exact answer directly."
                 )
             )
-            user_content = re.sub(r"^\s*helo\b", "hello", run.goal, flags=re.I) if is_casual else run.goal
+            user_content = re.sub(r"^\s*(?:hw?el{1,2}o+|hllo+)\b", "hello", run.goal, flags=re.I) if is_casual else run.goal
             if not is_casual:
                 extra_blocks = [b for b in (core_ctx, memory_context, tail_ctx) if b]
                 if extra_blocks:
@@ -4371,8 +4374,8 @@ class WorklistOrchestrator:
                     res = await chat_fn(
                         chat_messages,
                         system=system,
-                        temperature=0.5,
-                        max_tokens=80 if is_casual else (200 if is_short_chat else 512),
+                        temperature=0.72 if is_casual else 0.6,
+                        max_tokens=96 if is_casual else (200 if is_short_chat else 512),
                         backend=backend,
                         smart=True if backend is None else None,
                         task_hint=chat_hint,
@@ -4381,7 +4384,7 @@ class WorklistOrchestrator:
                     res = await generate_fn(
                         run.goal,
                         system=system,
-                        temperature=0.5,
+                        temperature=0.72 if is_casual else 0.6,
                         max_tokens=200 if is_short_chat else 512,
                         backend=backend,
                         smart=True if backend is None else None,
@@ -4398,9 +4401,6 @@ class WorklistOrchestrator:
                 run.model_used = res.get("model") or run.model_used
                 answer = str(res.get("content") or "").strip()
                 answer = re.sub(r"`?\[memory_tier=[^\]]+\]`?\s*", "", answer).strip()
-                if is_casual and re.match(r"^(?:hi+|hel{1,2}o+|hey+)\b", run.goal.strip(), re.I):
-                    if not answer or re.search(r"\b(?:next step|proceed|ready to respond|task completed|information about)\b", answer, re.I):
-                        return "Hi! What would you like help with?"
                 return answer
             except ModelRouterError as exc:
                 run.available = False
