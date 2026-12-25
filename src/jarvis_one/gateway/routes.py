@@ -905,15 +905,15 @@ async def _build_repository_evidence(message: str) -> Optional[str]:
     if not hits:
         return None
     sections = []
-    for item in hits[:4]:
+    for item in hits[:3]:
         snippet = graph.get_code_snippet(
             str(item.get("path") or ""),
             symbol=str(item.get("name") or ""),
             start_line=int(item.get("start_line") or 1),
-            end_line=min(int(item.get("end_line") or 1), int(item.get("start_line") or 1) + 35),
-            max_lines=35,
+            end_line=min(int(item.get("end_line") or 1), int(item.get("start_line") or 1) + 22),
+            max_lines=22,
         )
-        content = str(snippet.get("content") or "").strip()[:900]
+        content = str(snippet.get("content") or "").strip()[:650]
         if content:
             relative = Path(str(item["path"])).resolve().relative_to(REPO_ROOT.resolve())
             sections.append(
@@ -1058,36 +1058,44 @@ async def chat(req: ChatRequest):
 
     mode = str(req.mode or "chat").strip().lower()
     orchestrator = get_orchestrator()
+    needs_live = _needs_live_research(req.message)
+    needs_repo = _needs_repository_evidence(req.message)
     live_context = None
     repository_context = None
-    if _needs_live_research(req.message):
+    if needs_live and needs_repo:
+        live_context, repository_context = await asyncio.gather(
+            _build_live_research_context(req.message),
+            _build_repository_evidence(req.message),
+        )
+    elif needs_live:
         live_context = await _build_live_research_context(req.message)
-        if live_context is None:
-            response = "I couldn't retrieve usable live sources for this request, so I can't verify a current answer."
-            return ChatResponse(
-                session_id=req.session_id,
-                response=response,
-                memories_used=0,
-                backend=None,
-                available=False,
-                degraded_reason="no usable live research sources",
-                sent_at=sent_at,
-                replied_at=datetime.now(timezone.utc).isoformat(),
-            )
-    if _needs_repository_evidence(req.message):
+    elif needs_repo:
         repository_context = await _build_repository_evidence(req.message)
-        if repository_context is None:
-            response = "I couldn't retrieve matching local code evidence, so I can't make a verified claim about the repository."
-            return ChatResponse(
-                session_id=req.session_id,
-                response=response,
-                memories_used=0,
-                backend=None,
-                available=False,
-                degraded_reason="no matching code graph evidence",
-                sent_at=sent_at,
-                replied_at=datetime.now(timezone.utc).isoformat(),
-            )
+
+    if needs_live and live_context is None:
+        response = "I couldn't retrieve usable live sources for this request, so I can't verify a current answer."
+        return ChatResponse(
+            session_id=req.session_id,
+            response=response,
+            memories_used=0,
+            backend=None,
+            available=False,
+            degraded_reason="no usable live research sources",
+            sent_at=sent_at,
+            replied_at=datetime.now(timezone.utc).isoformat(),
+        )
+    if needs_repo and repository_context is None:
+        response = "I couldn't retrieve matching local code evidence, so I can't make a verified claim about the repository."
+        return ChatResponse(
+            session_id=req.session_id,
+            response=response,
+            memories_used=0,
+            backend=None,
+            available=False,
+            degraded_reason="no matching code graph evidence",
+            sent_at=sent_at,
+            replied_at=datetime.now(timezone.utc).isoformat(),
+        )
     use_orchestrator = (
         orchestrator is not None
         and (
@@ -1186,8 +1194,14 @@ async def chat(req: ChatRequest):
 
     memory = get_memory()
 
-    # 1. Recall relevant memories for context
-    memories = memory.recall(req.session_id, req.message, top_k=5)
+    # Adaptive-RAG: skip heavy vector/Chroma recall when direct SQLite/live/CodeGraph evidence already owns the turn.
+    skip_vector_recall = bool(
+        needs_live
+        or needs_repo
+        or _is_recent_working_brief_request(req.message)
+        or re.search(r"\b\d{4}\.\d{4,5}\b", req.message or "")
+    )
+    memories = [] if skip_vector_recall else memory.recall(req.session_id, req.message, top_k=5)
     context = _build_chat_memory_context(
         memories,
         message=req.message,
