@@ -235,7 +235,7 @@ _CASUAL_SHORT_RE = re.compile(
     r"(?:say\s+)?(?:hi+|hey+|hw?el{1,2}o+|hllo+|yo|sup|good\s+(?:morning|afternoon|evening|night))"
     r"(?:[\s,!.]+(?:jarvis|there|bro|man|mate|bot|buddy|how\s+(?:are\s+you|r\s+u)(?:\s+doing)?|what'?s\s+up|quick\s+vibe\s+check|ready\s+to\s+ship(?:\s+some)?(?:\s+code)?))*|"
     r"how\s+(?:are\s+you|r\s+u)(?:\s+doing)?(?:\s+jarvis)?|"
-    r"ok(?:ay)?|k|thanks?(?:\s+jarvis)?|thank\s+you(?:\s+jarvis)?|ty|"
+    r"ok(?:ay)?|k|(?:thanks?|thx)(?:\s+(?:bro|man|mate|buddy|jarvis))?|thank\s+you(?:\s+jarvis)?|ty|"
     r"what\??|why\??|huh\??|nice|cool|yes|no|sure"
     r")\s*[!?.]*\s*$",
     re.IGNORECASE,
