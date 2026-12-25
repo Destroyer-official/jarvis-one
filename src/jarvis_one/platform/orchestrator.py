@@ -6746,6 +6746,7 @@ class WorklistOrchestrator:
             and early_tier0 is None
             and self.models is not None
             and _ACTION_HINT_RE.search(goal)
+            and not str((run.blackboard or {}).get("direct_reply") or "").strip()
             and plan_source not in {
                 "clarification",
                 "tier3-chat",
