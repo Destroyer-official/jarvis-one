@@ -20,7 +20,7 @@ $script:lastWrite = [datetime]::MinValue
 $script:qrShownAt = Get-Date
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'JARVIS WhatsApp QR - scan from bot phone +91 80164 23198'
+$form.Text = 'JARVIS WhatsApp QR - scan from bot phone +91 78109 15518'
 $form.Size = New-Object System.Drawing.Size(560, 660)
 $form.StartPosition = 'CenterScreen'
 $form.TopMost = $true
@@ -63,7 +63,7 @@ $timer.Add_Tick({
                 $script:qrShownAt = Get-Date
             }
             $age = [int]((Get-Date) - $script:qrShownAt).TotalSeconds
-            $label.Text = "Bot phone: +91 80164 23198`nWhatsApp > Settings > Linked devices > Link a device`nQR auto-refreshes (this QR shown ${age}s ago; fresh one every ~60s)"
+            $label.Text = "Bot phone: +91 78109 15518`nWhatsApp > Settings > Linked devices > Link a device`nQR auto-refreshes (this QR shown ${age}s ago; fresh one every ~60s)"
         }
     } catch {
         $label.Text = "Reading QR... $($_.Exception.Message)"
