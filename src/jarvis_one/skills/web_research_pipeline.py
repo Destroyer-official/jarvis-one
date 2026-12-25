@@ -58,7 +58,7 @@ class WebResearchPipeline:
             # Step 2: Real Web Search
             logger.info(f"Executing search for: {query}")
             results = self._real_web_search(query)
-            if not results and not self.cancelled.wait(1.5):
+            if not results and depth > 1 and not self.cancelled.wait(1.5):
                 logger.warning("No usable search results, retrying once")
                 results = self._real_web_search(query)
 
@@ -121,7 +121,7 @@ class WebResearchPipeline:
                 for token in ("latest", "today", "live", "breaking", "news")
             ) else "docs"
             router = ParallelSearchRouter(cache_db=DATA_DIR / "external_sources.sqlite")
-            rows = asyncio.run(router.search(query, intent=intent, limit=3))
+            rows = asyncio.run(asyncio.wait_for(router.search(query, intent=intent, limit=3), timeout=25.0))
             if rows:
                 return [
                     {"title": row.title, "url": row.url, "snippet": row.snippet}

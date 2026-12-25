@@ -122,3 +122,194 @@ def test_memory_recall_gates_rerank_below_six_candidates(tmp_path) -> None:
     assert len(out) == 4
     assert info["rerank_applied"] is False
     assert "fewer than 6 candidates" in str(info["reason"])
+
+
+def test_t1_casual_checkin_skips_tools_in_orchestrator() -> None:
+    import asyncio
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, is_casual_checkin
+
+    assert is_casual_checkin("hey bro, quick check — how are you doing?") is True
+    assert is_casual_checkin("check disk usage on C:") is False
+    assert is_casual_checkin("hey open chrome") is False
+
+    seen: dict = {}
+
+    class _FakeRouter:
+        default = "gguf-local"
+
+        async def chat(self, messages, *, system=None, task_hint=None, **kwargs):
+            seen["task_hint"] = task_hint
+            seen["system"] = system
+            return {"content": "All good, ready when you are!", "backend": "gguf-lfm", "model": "gguf-lfm"}
+
+    orch = WorklistOrchestrator(models=_FakeRouter())
+    run = asyncio.run(orch.run("hey bro, quick check — how are you doing?", session_id="t1-sid"))
+    assert run.intent == "chat"
+    assert run.steps == []
+    assert seen["task_hint"] == "simple"
+    assert run.backend_used == "gguf-lfm"
+
+
+def test_t2_simple_identity_caps_context_and_routes_simple(monkeypatch) -> None:
+    captured: dict = {}
+
+    class _FakeRouter:
+        default = "gguf-local"
+
+        async def chat(self, messages, *, system=None, task_hint=None, **kwargs):
+            captured["task_hint"] = task_hint
+            captured["messages"] = messages
+            return {"content": "You are Shantanu.", "backend": "gguf-lfm", "model": "gguf-lfm"}
+
+    class _FakeOrch:
+        __module__ = "jarvis_one.platform.orchestrator"
+
+        def _core_context_block(self, session_id: str) -> str:
+            return "Core User Facts:\n- User Name: Shantanu\n- Preferred Python: python\n" + ("x" * 900)
+
+    fake_memory = MagicMock()
+    fake_memory.recent_turns.return_value = [{"user_input": "old", "assistant_response": "old reply"}]
+    fake_memory.last_recall_result = {}
+
+    monkeypatch.setattr(routes, "get_models", lambda: _FakeRouter())
+    monkeypatch.setattr(routes, "get_orchestrator", lambda: _FakeOrch())
+    monkeypatch.setattr(routes, "get_memory", lambda: fake_memory)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/chat",
+            json={"session_id": "t2-sid", "message": "who am I to you?", "mode": "auto"},
+        )
+        assert resp.status_code == 200
+        fake_memory.recall.assert_not_called()
+        assert captured["task_hint"] == "simple"
+        ctx_msg = captured["messages"][0]["content"]
+        assert "Shantanu" in ctx_msg
+        assert len(ctx_msg) <= 660
+        assert len(captured["messages"]) == 2  # context + user turn only (no verbose history)
+
+    # Multi-source audit queries must still route to memory (4B) rather than simple.
+    assert routes._is_simple_identity_fact_lookup("what do you know about me?") is False
+    assert routes._is_simple_identity_fact_lookup("user memory card") is False
+    assert routes._infer_chat_task_hint("what do you know about me?") == "memory"
+
+
+def test_t4_hinglish_prompt_contract_and_bilingual_routing() -> None:
+    from jarvis_one.platform import orchestrator as orch_mod
+
+    expected_line = "Match the user's language and script (reply in Hinglish, Hindi, or Bengali when the user writes in them)."
+    assert expected_line in routes.JARVIS_CHAT_SYSTEM_PROMPT
+    assert "Hinglish, Hindi, or Bengali" in orch_mod.JARVIS_CHAT_SYSTEM_PROMPT
+    assert "English when the user writes in English" in orch_mod.JARVIS_CHAT_SYSTEM_PROMPT
+    assert routes._infer_chat_task_hint("bhai SQLite WAL mode kya hota hai, 2 line mein batao") == "bilingual"
+    assert routes._infer_chat_task_hint("বাংলায় বলো SQLite WAL কি") == "bilingual"
+
+
+def test_t6_codeact_log_aggregation_uses_exec_python(tmp_path) -> None:
+    import asyncio
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator
+
+    log_file = tmp_path / "sample.log"
+    out_file = tmp_path / "summary.json"
+    log_file.write_text(
+        "2026-12-25 ERROR code=E104 boom\n2026-12-25 ERROR code=E209 bad\n2026-12-25 ERROR code=E104 again\n",
+        encoding="utf-8",
+    )
+    goal = (
+        f'Read {log_file}, count how many ERROR lines exist, list the unique error codes sorted ascending, '
+        f'and save JSON {{"error_count": <int>, "codes": [<str>, ...]}} to {out_file}.'
+    )
+    assert WorklistOrchestrator._is_log_or_data_aggregation_goal(goal) is True
+
+    script = (
+        "```python\n"
+        "import json, re, pathlib\n"
+        f"lines = pathlib.Path(r'{log_file}').read_text(encoding='utf-8').splitlines()\n"
+        "errs = [l for l in lines if 'ERROR' in l]\n"
+        "codes = sorted({m.group(1) for l in errs if (m := re.search(r'code=([A-Za-z0-9_-]+)', l))})\n"
+        "out = {'error_count': len(errs), 'codes': codes}\n"
+        f"pathlib.Path(r'{out_file}').write_text(json.dumps(out, indent=2), encoding='utf-8')\n"
+        "print(json.dumps(out)); print('OK')\n"
+        "```"
+    )
+
+    class _FakeCoder:
+        default = "gguf-coder"
+
+        async def generate(self, *args, **kwargs):
+            return {"content": script, "backend": "gguf-coder", "model": "gguf-coder"}
+
+    orch = WorklistOrchestrator(models=_FakeCoder())
+    by_name = {"exec_python": {"name": "exec_python", "safety": "caution"}}
+    plan = asyncio.run(orch._try_direct_log_aggregation_plan(goal, by_name))
+    assert plan is not None
+    summary, steps, backend, _ = plan
+    assert backend == "gguf-coder"
+    assert len(steps) == 1
+    assert steps[0].tool == "exec_python"
+    assert "error_count" in steps[0].arguments["code"]
+    assert "sample.log" in summary
+
+    # Verify _missing_requested_output_files accepts exec_python once summary.json exists on disk.
+    from jarvis_one.platform.orchestrator import WorklistRun
+
+    out_file.write_text('{"error_count": 3, "codes": ["E104", "E209"]}\n', encoding="utf-8")
+    step = steps[0]
+    step.status = "done"
+    step.result = {"ok": True, "stdout": "OK"}
+    run = WorklistRun(
+        run_id="r-t6-1",
+        session_id="s1",
+        goal=goal,
+        goal_summary=summary,
+        intent="action",
+        steps=[step],
+        status="completed",
+        backend_used="gguf-coder",
+        model_used="gguf-coder",
+    )
+    assert WorklistOrchestrator._missing_requested_output_files(run) == []
+
+
+def test_t8_research_fast_path_single_step_and_skips_followup() -> None:
+    import asyncio
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, WorklistRun, WorklistStep
+
+    goal = "Search the web for the latest stable Python 3.13 release version and reply in 1-2 concise sentences including the source URL."
+    by_name = {"research.deep_run": {"name": "research.deep_run", "safety": "caution"}}
+    fast = WorklistOrchestrator._try_fast_research_plan(goal, by_name)
+    assert fast is not None
+    summary, steps = fast
+    assert len(steps) == 1
+    assert steps[0].tool == "research.deep_run"
+    assert steps[0].arguments["depth"] == 1
+    assert "Python 3.13" in steps[0].arguments["topic"]
+
+    # Format fast answer returns report + any missing URL directly without LLM synthesis.
+    step = steps[0]
+    step.status = "done"
+    step.result = {
+        "available": True,
+        "report": "Python 3.13.5 is the latest maintenance release.",
+        "sources": [{"url": "https://www.python.org/downloads/"}],
+    }
+    run = WorklistRun(
+        run_id="r-fast-1",
+        session_id="s1",
+        goal=goal,
+        goal_summary=summary,
+        intent="action",
+        steps=[step],
+        status="completed",
+        backend_used="deterministic",
+        model_used="research-fast-path",
+    )
+    ans = WorklistOrchestrator._format_fast_answer(run)
+    assert ans is not None
+    assert "Python 3.13.5" in ans
+    assert "https://www.python.org/downloads/" in ans
+
+    orch = WorklistOrchestrator(models=object())
+    followups = asyncio.run(orch._maybe_plan_followup(run, backend=None))
+    assert followups == []
+

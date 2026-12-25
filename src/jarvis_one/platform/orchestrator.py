@@ -241,6 +241,88 @@ _CASUAL_SHORT_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CASUAL_CHECKIN_RE = re.compile(
+    r"^\s*(?:yo|hi+|hey+|hw?el{1,2}o+|hllo+|sup|hiya|good\s+(?:morning|afternoon|evening|night)|"
+    r"how\s+(?:are\s+you|r\s+u)(?:\s+doing)?|how'?s\s+it\s+going|what'?s\s+up|all\s+good)"
+    r"(?:\s+(?:jarvis|there|bro|man|mate|bot|buddy|quick\s+(?:vibe\s+)?check|vibe\s+check|"
+    r"just\s+checking\s+in|checking\s+in|how\s+(?:are\s+you|r\s+u)(?:\s+doing)?|"
+    r"how'?s\s+(?:it\s+going|everything|life)|what'?s\s+up|all\s+good|ready\s+to\s+ship(?:\s+some\s+code)?))*"
+    r"[!?.]*\s*$",
+    re.IGNORECASE,
+)
+
+_CASUAL_CONCRETE_TARGET_RE = re.compile(
+    r"\b(?:open|launch|start|run|execute|kill|close|quit|uninstall|install|create|make|build|copy|move|"
+    r"delete|remove|trash|zip|archive|schedule|remind|monitor|watch|send|read|upload|download|whatsapp|"
+    r"screenshot|capture|click|type|press|volume|mute|brightness|wallpaper|clipboard|speak|transcribe|"
+    r"search|browse|visit|fetch|write|edit|rename|clean|set|change|adjust|cpu|ram|disk|disks|process|"
+    r"processes|status|info|stats|usage|space|installed|running|file|files|folder|folders|desktop|"
+    r"downloads|documents|powershell|cmd|python|pytest|git|url|http|log|json|csv)\b",
+    re.IGNORECASE,
+)
+
+_SIMPLE_IDENTITY_RE = re.compile(
+    r"\b(?:who\s+am\s+i(?:\s+to\s+you)?|what(?:'s| is)\s+my\s+name|do\s+you\s+know\s+me)\b",
+    re.IGNORECASE,
+)
+
+_MULTISOURCE_MEMORY_AUDIT_RE = re.compile(
+    r"\b(?:what\s+(?:do\s+)?you\s+know\s+about\s+me|user\s+(?:memory\s+)?card|audit|sources?|source\s+labels?|"
+    r"working\s+brief|memory\s+tiers?|history|everything|p011|p030)\b",
+    re.IGNORECASE,
+)
+
+_BILINGUAL_EXPLAIN_RE = re.compile(
+    r"(?:[\u0900-\u097f\u0980-\u09ff]|"
+    r"\b(?:hinglish|hindi|bengali|bangla|bilingual|mein\s+samjhao|mein\s+batao|"
+    r"kya\s+hota\s+hai|kya\s+hai|batao|samjhao|kaise|ki\s+hoy|bujhiye)\b)",
+    re.IGNORECASE,
+)
+
+_CODING_CHAT_RE = re.compile(
+    r"\b(?:code|python|script|function|debug|sql|javascript|typescript|rust|regex|class|pytest|traceback)\b",
+    re.IGNORECASE,
+)
+
+_RESEARCH_FAST_TRIGGER_RE = re.compile(
+    r"\b(?:search\s+the\s+web|web\s+search|web\s+research|deep\s+research|"
+    r"latest\s+stable|latest\s+release|current\s+latest\s+version|"
+    r"look\s+up\s+online|search\s+online|find\s+online)\b",
+    re.IGNORECASE,
+)
+
+_AGGREGATION_VERB_RE = re.compile(
+    r"\b(?:count|counts|aggregate|filter|parse|sort|sorted|unique|distinct|group\s+by|summari[sz]e|tally)\b",
+    re.IGNORECASE,
+)
+
+_DATA_FILE_EXT_RE = re.compile(r"\.(?:log|csv|tsv|jsonl|json|txt)\b", re.IGNORECASE)
+
+
+def is_casual_checkin(text: str) -> bool:
+    """Return True for pure greetings/check-ins without concrete OS/app/file/URL targets."""
+    raw = str(text or "").strip()
+    if not raw or _URL_OR_FILE_EXT_RE.search(raw):
+        return False
+    if _CASUAL_SHORT_RE.match(raw):
+        return True
+    cleaned = re.sub(r"[—–\-_,;:]+", " ", raw)
+    cleaned = " ".join(cleaned.split())
+    if not cleaned or len(cleaned.split()) > 12:
+        return False
+    if _CASUAL_CONCRETE_TARGET_RE.search(cleaned):
+        return False
+    return bool(_CASUAL_CHECKIN_RE.match(cleaned))
+
+
+def is_simple_identity_fact_query(text: str) -> bool:
+    """Return True for simple personal identity lookups (excluding multi-source audits)."""
+    normalized = " ".join(str(text or "").replace("’", "'").split())
+    if not normalized or _MULTISOURCE_MEMORY_AUDIT_RE.search(normalized):
+        return False
+    return bool(_SIMPLE_IDENTITY_RE.search(normalized))
+
+
 _PURE_CHAT_START_RE = re.compile(
     r"^\s*(?:what\s+(?:is|are|was|were)\b|who\s+(?:is|are|was)\b|"
     r"why\s+(?:is|are|do|does|did|would)\b|how\s+(?:do|does|did|can|to)\b|"
@@ -255,7 +337,8 @@ JARVIS_CHAT_SYSTEM_PROMPT = (
     "Respond with calm confidence, dry wit, and concise natural prose. "
     "Answer directly using any supplied Core User Facts, Working Brief, "
     "Last Run Summary, or grounded evidence, weaving facts naturally into "
-    "plain sentences without exposing internal labels or metadata tags."
+    "plain sentences without exposing internal labels or metadata tags. "
+    "Match the user's language and script (reply in Hinglish, Hindi, or Bengali when the user writes in them, and in English when the user writes in English)."
 )
 
 _INTERNAL_TAG_RE = re.compile(r"\s*`?\[(?:memory_tier|source|wing|trust_ring)=[^\]]+\]`?")
@@ -2854,6 +2937,149 @@ class WorklistOrchestrator:
         return f"Repair {source_path.name} and verify {test_path.name}", steps
 
     @staticmethod
+    def _try_fast_research_plan(
+        goal: str,
+        by_name: Mapping[str, Mapping[str, Any]],
+    ) -> Optional[tuple[str, list[WorklistStep]]]:
+        """Single-step research.deep_run fast-path for explicit live-web/latest-release goals."""
+        if "research.deep_run" not in by_name:
+            return None
+        raw = " ".join(str(goal or "").strip().split())
+        if len(raw) < 8 or not _RESEARCH_FAST_TRIGGER_RE.search(raw):
+            return None
+        # Skip when user supplied an explicit URL or local file path (let browser/file paths handle it).
+        if re.search(r"https?://", raw, re.I) or _DATA_FILE_EXT_RE.search(raw) or re.search(r"\.(?:py|js|ts|exe|zip)\b", raw, re.I):
+            return None
+        if re.search(r"\b(?:pytest|screenshot|viewport|uninstall|delete|remove)\b", raw, re.I):
+            return None
+        topic = re.sub(
+            r"\s+and\s+(?:reply|answer|respond|summarize)\b.*$",
+            "",
+            raw,
+            flags=re.IGNORECASE,
+        ).strip(" .,:;")
+        topic = re.sub(
+            r"^(?:please\s+)?(?:search\s+the\s+web\s+(?:for|about)\s+|web\s+(?:search|research)\s+(?:for|about|on)\s+|"
+            r"deep\s+research\s+(?:on|about)\s+|look\s+up\s+online\s+(?:for\s+)?|search\s+online\s+(?:for\s+)?|find\s+online\s+)",
+            "",
+            topic,
+            flags=re.IGNORECASE,
+        ).strip(" .,:;")
+        if len(topic) < 3:
+            topic = raw[:400]
+        topic = topic[:400]
+        meta = by_name["research.deep_run"]
+        step = WorklistStep(
+            id=1,
+            title=f"Research: {topic[:72]}",
+            tool="research.deep_run",
+            arguments={"topic": topic, "depth": 1},
+            safety=str(meta.get("safety") or "caution"),
+        )
+        return f"Web research on {topic[:80]}", [step]
+
+    @classmethod
+    def _is_log_or_data_aggregation_goal(cls, goal: str) -> bool:
+        """True when a goal asks to parse/count/aggregate a data file and write structured JSON output."""
+        text = str(goal or "")
+        paths = cls._explicit_paths(text)
+        if any(p.suffix.lower() == ".py" for p in paths):
+            return False
+        text_no_paths = re.sub(r"[A-Za-z]:[\\/][^\s\"',;:]+", " ", text)
+        if re.search(r"\bpytest\b|\.py\b", text_no_paths, re.I):
+            return False
+        if not _AGGREGATION_VERB_RE.search(text_no_paths):
+            return False
+        has_input = any(_DATA_FILE_EXT_RE.search(p.name) for p in paths)
+        has_json_output = any(p.suffix.lower() == ".json" for p in paths) and bool(
+            re.search(r"\b(?:save|write|output|export|create|dump)\b", text_no_paths, re.I)
+        )
+        return bool(has_input and has_json_output)
+
+    async def _try_direct_log_aggregation_plan(
+        self,
+        goal: str,
+        by_name: Mapping[str, Mapping[str, Any]],
+    ) -> Optional[tuple[str, list[WorklistStep], str, str]]:
+        """CodeAct fast-path: solve log/CSV/JSON counting & aggregation via one exec_python step."""
+        if "exec_python" not in by_name or not self._is_log_or_data_aggregation_goal(goal):
+            return None
+        generate_fn = getattr(self.models, "generate", None)
+        if not callable(generate_fn):
+            return None
+
+        explicit_paths = self._explicit_paths(goal)
+        input_paths = [p for p in explicit_paths if p.is_file() and _DATA_FILE_EXT_RE.search(p.name)]
+        sample_block = ""
+        if input_paths:
+            src = input_paths[0]
+            try:
+                head_lines = src.read_text(encoding="utf-8", errors="ignore").splitlines()[:10]
+                if head_lines:
+                    sample_block = (
+                        f"\nInput preview ({src}, first {len(head_lines)} lines):\n"
+                        + "\n".join(line[:240] for line in head_lines)
+                        + "\n"
+                    )
+            except OSError:
+                sample_block = ""
+
+        prompt = (
+            "Write ONE concise, self-contained Python 3 script using ONLY the standard library "
+            "(pathlib, json, re, csv, collections) to complete the request accurately.\n"
+            "Rules:\n"
+            "- Read the exact input file path(s) as UTF-8.\n"
+            "- Compute exact counts/filters/sorted unique values from the actual file contents (never hardcode results).\n"
+            "- Write valid UTF-8 JSON (indent=2) to the exact output file path, creating parent dirs if needed.\n"
+            "- Never delete files or call os.remove/unlink/shutil.rmtree.\n"
+            "- Print the resulting JSON and 'OK' at the end.\n"
+            "Output ONLY a single ```python ... ``` block with no extra prose.\n"
+            f"{sample_block}\nRequest:\n{goal}"
+        )
+        try:
+            res = await asyncio.wait_for(
+                generate_fn(
+                    prompt,
+                    system="You are a precise Python CodeAct specialist. Output ONLY one fenced ```python``` block.",
+                    temperature=0.0,
+                    max_tokens=1024,
+                    backend="gguf-coder",
+                    fallback=True,
+                    task_hint="coding",
+                ),
+                timeout=90.0,
+            )
+        except Exception:  # noqa: BLE001
+            return None
+
+        raw_text = str(res.get("content") or "")
+        match = re.search(r"```(?:python|py)?\s*\r?\n(.*?)```", raw_text, flags=re.DOTALL | re.IGNORECASE)
+        code = (match.group(1) if match else raw_text).strip()
+        if not code or "json" not in code or len(code) < 20:
+            return None
+        try:
+            compile(code, "<codeact_aggregation>", "exec")
+        except SyntaxError:
+            return None
+
+        exec_meta = by_name["exec_python"]
+        out_name = next((p.name for p in explicit_paths if p.suffix.lower() == ".json"), "output.json")
+        in_name = input_paths[0].name if input_paths else "input"
+        step = WorklistStep(
+            id=1,
+            title=f"Aggregate {in_name} -> {out_name} via Python",
+            tool="exec_python",
+            arguments={"code": code},
+            safety=str(exec_meta.get("safety") or "caution"),
+        )
+        return (
+            f"Aggregate {in_name} to {out_name} via exec_python",
+            [step],
+            str(res.get("backend") or "gguf-coder"),
+            str(res.get("model") or "gguf-coder"),
+        )
+
+    @staticmethod
     def _try_fast_browser_plan(
         goal: str,
         by_name: Mapping[str, Mapping[str, Any]],
@@ -3012,7 +3238,11 @@ class WorklistOrchestrator:
             elif not test_path_str:
                 test_path_str = str(Path(steps[-1].arguments["path"]))
             cwd_str = str(Path(test_path_str).parent) if Path(test_path_str).parent != Path(".") else "."
-            py_exe = self._shell_literal(sys.executable)
+            py_exe = (
+                sys.executable
+                if not any(ch.isspace() for ch in sys.executable)
+                else f"& {self._shell_literal(sys.executable)}"
+            )
             steps.append(
                 WorklistStep(
                     id=len(steps) + 1,
@@ -3399,10 +3629,14 @@ class WorklistOrchestrator:
             return "chat", goal, [], None, None, None
 
         if (
-            (_CASUAL_SHORT_RE.match(goal) or (
-                (_PERSONAL_MEMORY_RE.search(goal) or _PURE_CHAT_START_RE.match(goal))
+            (is_casual_checkin(goal)
+             or is_simple_identity_fact_query(goal)
+             or (
+                (_PERSONAL_MEMORY_RE.search(goal)
+                 or _PURE_CHAT_START_RE.match(goal)
+                 or _BILINGUAL_EXPLAIN_RE.search(goal))
                 and not _ACTION_HINT_RE.search(goal)
-            ))
+             ))
             and not _URL_OR_FILE_EXT_RE.search(goal)
         ):
             set_plan(thinking="Direct chat intent matched (fast conversational route).", source="chat-shortcut", reply="")
@@ -3470,7 +3704,47 @@ class WorklistOrchestrator:
                     )
                     return "action", b_summary, allowed_b, "deterministic", "browser-fast-path", None
 
+            research_fast = self._try_fast_research_plan(goal, by_name)
+            if research_fast is not None:
+                r_summary, r_steps = research_fast
+                allowed_r = [
+                    st for st in r_steps
+                    if st.tool not in forbidden_tools
+                    and not any(st.tool.startswith(p) for p in forbidden_prefixes)
+                    and not (forbid_dangerous and st.safety == "dangerous")
+                ]
+                if allowed_r:
+                    set_plan(
+                        thinking=f"Research fast-path: single research.deep_run step ({r_summary})",
+                        source="research-fast-path",
+                        task_hint="research",
+                        menu=[{"name": st.tool, "pinned": st.tool in _PINNED_UNIVERSAL_TOOLS, "safety": st.safety} for st in allowed_r],
+                        core_context_len=0,
+                        reply="",
+                    )
+                    return "action", r_summary, allowed_r, "deterministic", "research-fast-path", None
+
             if self.models is not None:
+                log_agg_plan = await self._try_direct_log_aggregation_plan(goal, by_name)
+                if log_agg_plan is not None:
+                    a_summary, a_steps, a_backend, a_model = log_agg_plan
+                    allowed_a = [
+                        st for st in a_steps
+                        if st.tool not in forbidden_tools
+                        and not any(st.tool.startswith(p) for p in forbidden_prefixes)
+                        and not (forbid_dangerous and st.safety == "dangerous")
+                    ]
+                    if allowed_a:
+                        set_plan(
+                            thinking=f"CodeAct log/data aggregation via exec_python ({a_summary})",
+                            source="codeact-aggregation-fast-path",
+                            task_hint="coding",
+                            menu=[{"name": st.tool, "pinned": st.tool in _PINNED_UNIVERSAL_TOOLS, "safety": st.safety} for st in allowed_a],
+                            core_context_len=0,
+                            reply="",
+                        )
+                        return "action", a_summary, allowed_a, a_backend, a_model, None
+
                 direct_code = await self._try_direct_coding_plan(goal, by_name)
                 if direct_code is not None:
                     c_summary, c_steps, c_backend, c_model = direct_code
@@ -4182,6 +4456,39 @@ class WorklistOrchestrator:
         if len(run.steps) != 1:
             return None
         step = run.steps[0]
+        if step.tool == "research.deep_run":
+            if step.status == "done" and isinstance(step.result, Mapping) and step.result.get("available") is not False:
+                report = str(step.result.get("report") or "").strip()
+                if report:
+                    sources = step.result.get("sources") or []
+                    missing_urls = [
+                        str(s.get("url") or "").strip()
+                        for s in sources
+                        if isinstance(s, Mapping)
+                        and str(s.get("url") or "").strip()
+                        and str(s.get("url") or "").strip() not in report
+                    ]
+                    if missing_urls:
+                        report = report + "\n\nSources:\n" + "\n".join(f"- {u}" for u in dict.fromkeys(missing_urls))
+                    return report
+            err_detail = step.error or (
+                str(step.result.get("error") or step.result.get("reason") or "research failed")
+                if isinstance(step.result, Mapping)
+                else "research failed"
+            )
+            return f"research.deep_run reported an error: {err_detail}."
+        if step.tool == "exec_python" and step.title.startswith("Aggregate "):
+            if step.status == "done" and isinstance(step.result, Mapping) and step.result.get("ok") is not False:
+                stdout = str(step.result.get("stdout") or "").strip()
+                if stdout:
+                    return f"Completed Python aggregation:\n{stdout[:1200]}"
+                return f"Completed {step.title}."
+            err_detail = step.error or (
+                str(step.result.get("stderr") or step.result.get("error") or "execution error")
+                if isinstance(step.result, Mapping)
+                else "execution error"
+            )
+            return f"Python aggregation failed: {err_detail[:600]}"
         if step.tool == "system.file_write":
             target_p = str((step.arguments or {}).get("path") or "").strip()
             if step.status == "done" and isinstance(step.result, Mapping) and step.result.get("ok") is not False:
@@ -4378,17 +4685,26 @@ class WorklistOrchestrator:
             return "[No local model backend is available]\nYour request was recorded."
 
         if run.intent == "chat" and not run.steps:
-            is_casual = bool(_CASUAL_SHORT_RE.match(run.goal))
+            is_casual = is_casual_checkin(run.goal)
+            is_simple_identity = not is_casual and is_simple_identity_fact_query(run.goal)
             lower_g = run.goal.lower()
             _needs_memory_re = re.compile(
                 r"\b(?:my|i|me|mine|remember|recall|earlier|yesterday|last|brief|forget|know\s+about|working|previous|name|who\s+am)\b",
                 re.I,
             )
             needs_memory = not is_casual and (
-                bool(_needs_memory_re.search(lower_g)) or len(run.goal.split()) > 12
+                is_simple_identity
+                or bool(_needs_memory_re.search(lower_g))
+                or len(run.goal.split()) > 12
             )
             core_ctx = self._core_context_block(run.session_id) if needs_memory else ""
-            tail_ctx = self._last_run_summary_block(run.session_id, exclude_run_id=run.run_id) if needs_memory else ""
+            if is_simple_identity and core_ctx:
+                core_ctx = core_ctx[:600]
+            tail_ctx = (
+                self._last_run_summary_block(run.session_id, exclude_run_id=run.run_id)
+                if (needs_memory and not is_simple_identity)
+                else ""
+            )
             # Casual turns ("thx bro", "nice", "yo") only keep brief casual exchanges (< 60 chars, single-line)
             # and exclude refusals / substantive Q&A turns so 1.7B never parrots a prior technical topic.
             _refuse_pat = re.compile(r"don't have the ability|cannot|can't|unable to|no tool access", re.I)
@@ -4399,10 +4715,16 @@ class WorklistOrchestrator:
                 and not _ACTION_HINT_RE.search(m["content"])
                 and not _refuse_pat.search(m["content"])
                 and "Steps:" not in m["content"]
-            ] if is_casual else self._recent_history_messages(
-                run.session_id, limit=4 if needs_memory else 2, explicit_history=run.history or None
+            ] if is_casual else (
+                [] if is_simple_identity else self._recent_history_messages(
+                    run.session_id, limit=4 if needs_memory else 2, explicit_history=run.history or None
+                )
             )
-            memory_context = await asyncio.to_thread(self._recall_context, run.session_id, run.goal) if needs_memory else ""
+            memory_context = (
+                await asyncio.to_thread(self._recall_context, run.session_id, run.goal)
+                if (needs_memory and not (is_simple_identity and core_ctx))
+                else ""
+            )
             # Token-0 static prefix stays 100% byte-identical for -cram / --ctx-checkpoints!
             system = JARVIS_CHAT_SYSTEM_PROMPT
             normalized_goal = (
@@ -4411,6 +4733,14 @@ class WorklistOrchestrator:
                 else run.goal
             )
             user_content = build_chat_turn_prefix(is_casual) + normalized_goal
+            if not is_casual and backend is None and _BILINGUAL_EXPLAIN_RE.search(run.goal):
+                if re.search(r"[\u0900-\u097f]", run.goal):
+                    lang_hint = "[Reply in Hindi (Devanagari script).]\n"
+                elif re.search(r"[\u0980-\u09ff]", run.goal):
+                    lang_hint = "[Reply in Bengali script.]\n"
+                else:
+                    lang_hint = "[Reply in natural Hinglish (Hindi words in Roman letters mixed with simple English).]\n"
+                user_content = lang_hint + user_content
             if not is_casual:
                 extra_blocks = [b for b in (core_ctx, memory_context, tail_ctx) if b]
                 if extra_blocks:
@@ -4419,18 +4749,19 @@ class WorklistOrchestrator:
             chat_hint: Optional[str] = None
             is_short_chat = False
             if backend is None:
-                is_coding_chat = any(
-                    w in lower_g
-                    for w in ("code", "python", "script", "function", "debug", "sql", "javascript", "rust", "regex")
+                is_bilingual = bool(_BILINGUAL_EXPLAIN_RE.search(run.goal))
+                is_coding_chat = (
+                    not is_simple_identity
+                    and not is_bilingual
+                    and bool(_CODING_CHAT_RE.search(lower_g))
                 )
-                is_long_chat = not is_casual and len(run.goal.split()) > 24
+                is_long_chat = not is_casual and not is_simple_identity and len(run.goal.split()) > 24
                 is_short_chat = not is_casual and not is_coding_chat and not is_long_chat
-                # Route casual & short/medium chat (<= 24 words) to gguf-lfm ("simple") for 2-4s replies;
-                # use gguf-local ("tool_calling", thinking OFF) for longer chat — never gguf-brain thinking
-                # in plain chat (which can stall for minutes on 3200G/Vega 8).
+                # Route casual, simple identity lookups, bilingual/Hinglish & short/medium chat (<= 24 words)
+                # to gguf-lfm ("simple"/"bilingual") for 1-4s replies; use gguf-local only for longer chat.
                 chat_hint = (
-                    "simple" if (is_casual or is_short_chat)
-                    else ("coding" if is_coding_chat else "tool_calling")
+                    "simple" if (is_casual or is_simple_identity or (is_short_chat and not is_bilingual))
+                    else ("bilingual" if is_bilingual else ("coding" if is_coding_chat else "tool_calling"))
                 )
             try:
                 chat_fn = getattr(self.models, "chat", None)
@@ -5229,6 +5560,21 @@ class WorklistOrchestrator:
                     path_keys = ("path",)
                 elif step.tool in {"system.file_copy", "system.file_move"}:
                     path_keys = ("dst",)
+                elif step.tool == "exec_python":
+                    code_txt = str(args.get("code") or "")
+                    code_low = code_txt.replace("\\\\", "/").replace("\\", "/").casefold()
+                    if expected_name not in code_low:
+                        continue
+                    try:
+                        cand_path = Path(expected)
+                        if cand_path.is_file() and cand_path.stat().st_size > 0:
+                            if cand_path.suffix.lower() == ".json":
+                                json.loads(cand_path.read_text(encoding="utf-8"))
+                            verified = True
+                            break
+                    except (OSError, UnicodeError, ValueError):
+                        pass
+                    continue
                 else:
                     continue
 
@@ -5275,8 +5621,22 @@ class WorklistOrchestrator:
         if _software_request(run.goal):
             return []
         if run.backend_used == "deterministic" and (
-            (len(run.steps) == 1 and run.steps[0].tool in {"system.download_speed", "system.close_app", "system.defender_status"})
-            or (run.model_used == "browser-fast-path" and all(s.status == "done" for s in run.steps))
+            (len(run.steps) == 1 and run.steps[0].tool in {"system.download_speed", "system.close_app", "system.defender_status", "research.deep_run"})
+            or (run.model_used in {"browser-fast-path", "research-fast-path"} and all(s.status == "done" for s in run.steps))
+        ):
+            return []
+        if (
+            len(run.steps) == 1
+            and run.steps[0].tool == "exec_python"
+            and run.steps[0].title.startswith("Aggregate ")
+            and run.steps[0].status == "done"
+            and isinstance(run.steps[0].result, Mapping)
+            and run.steps[0].result.get("ok") is not False
+            and all(
+                p.is_file() and p.stat().st_size > 0
+                for p in self._explicit_paths(run.goal)
+                if p.suffix.lower() == ".json"
+            )
         ):
             return []
         if self.models is None or (
