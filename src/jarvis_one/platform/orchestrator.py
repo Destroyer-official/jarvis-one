@@ -232,9 +232,9 @@ def _software_request(goal):
 _CASUAL_SHORT_RE = re.compile(
     r"^\s*(?:"
     r"yo\b[^?\n]*(?:vibe\s+check|ready\s+to\s+ship)[^?\n]*\?|"
-    r"(?:say\s+)?(?:hi+|hey+|hel{1,2}o+|yo|sup|good\s+(?:morning|afternoon|evening|night))"
-    r"(?:[\s,!.]+(?:jarvis|there|bro|man|mate|bot|buddy|how\s+are\s+you(?:\s+doing)?|what'?s\s+up|quick\s+vibe\s+check|ready\s+to\s+ship(?:\s+some)?(?:\s+code)?))*|"
-    r"how\s+are\s+you(?:\s+doing)?(?:\s+jarvis)?|"
+    r"(?:say\s+)?(?:hi+|hey+|hw?el{1,2}o+|hllo+|yo|sup|good\s+(?:morning|afternoon|evening|night))"
+    r"(?:[\s,!.]+(?:jarvis|there|bro|man|mate|bot|buddy|how\s+(?:are\s+you|r\s+u)(?:\s+doing)?|what'?s\s+up|quick\s+vibe\s+check|ready\s+to\s+ship(?:\s+some)?(?:\s+code)?))*|"
+    r"how\s+(?:are\s+you|r\s+u)(?:\s+doing)?(?:\s+jarvis)?|"
     r"ok(?:ay)?|k|thanks?(?:\s+jarvis)?|thank\s+you(?:\s+jarvis)?|ty|"
     r"what\??|why\??|huh\??|nice|cool|yes|no|sure"
     r")\s*[!?.]*\s*$",
@@ -2079,12 +2079,15 @@ class WorklistOrchestrator:
     def _recent_history_messages(
         self, session_id: str, limit: int = 6, explicit_history: Optional[Sequence[Mapping[str, Any]]] = None
     ) -> list[dict[str, str]]:
+        _refuse_pat = re.compile(r"don't have the ability|cannot|can't|unable to|no tool access", re.I)
         if explicit_history:
             out: list[dict[str, str]] = []
             for item in list(explicit_history)[-limit * 2 :]:
                 if isinstance(item, Mapping):
                     role = str(item.get("role") or "user").lower()
                     content = str(item.get("content") or "").strip()
+                    if role == "assistant" and _refuse_pat.search(content):
+                        continue
                     if role in {"user", "assistant"} and content:
                         out.append({"role": role, "content": content[:800]})
             return out
@@ -2102,6 +2105,7 @@ class WorklistOrchestrator:
             if (
                 low_a.startswith("step 1: greeting via ")
                 or low_a == "[pending user confirmation]"
+                or _refuse_pat.search(a)
             ):
                 continue
             # Strip noisy raw tool step dumps & JSON blocks from older turns so 4B stays sharp.
