@@ -248,6 +248,30 @@ _PURE_CHAT_START_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Frozen token-0 constant: 100% byte-identical across casual AND substantive turns
+# so llama-server --cache-ram (-cram) and hybrid --ctx-checkpoints always hit.
+JARVIS_CHAT_SYSTEM_PROMPT = (
+    "You are JARVIS, Shantanu's local Windows AI chief-of-staff. "
+    "Respond with calm confidence, dry wit, and concise natural prose. "
+    "Answer directly using any supplied Core User Facts, Working Brief, "
+    "Last Run Summary, or grounded evidence, weaving facts naturally into "
+    "plain sentences without exposing internal labels or metadata tags."
+)
+
+_INTERNAL_TAG_RE = re.compile(r"\s*`?\[(?:memory_tier|source|wing|trust_ring)=[^\]]+\]`?")
+
+
+def build_chat_turn_prefix(is_casual: bool) -> str:
+    """Appended inside the user turn (after frozen system prompt) so token 0 never drifts."""
+    if is_casual:
+        return "[Brief casual exchange: reply naturally in 1-2 crisp sentences; no task is pending.]\n"
+    return ""
+
+
+def sanitize_chat_reply(text: str) -> str:
+    """Deterministic guardrail — catches leaked internal tags with 100% reliability."""
+    return _INTERNAL_TAG_RE.sub("", text).strip()
+
 _URL_OR_FILE_EXT_RE = re.compile(
     r"(?:https?://|\b[\w.-]+\.(?:txt|py|js|ts|json|md|csv|pdf|doc|docx|png|jpg|jpeg|log|yaml|yml|exe|zip)\b)",
     re.IGNORECASE,
@@ -4327,26 +4351,18 @@ class WorklistOrchestrator:
                 run.session_id, limit=6, explicit_history=run.history or None
             )
             memory_context = "" if is_casual else await asyncio.to_thread(self._recall_context, run.session_id, run.goal)
-            # Token-0 static prefix stays byte-identical for -cram prefix caching!
-            system = (
-                "You are JARVIS — Shantanu's sharp, composed, subtly witty AI chief-of-staff running locally on his Windows rig. "
-                "Reply naturally in 1-2 crisp sentences with authentic JARVIS poise, dry wit, and warmth — "
-                "never generic customer-service filler like 'How can I help you today?'. "
-                "No task is pending; do not announce actions or next steps."
+            # Token-0 static prefix stays 100% byte-identical for -cram / --ctx-checkpoints!
+            system = JARVIS_CHAT_SYSTEM_PROMPT
+            normalized_goal = (
+                re.sub(r"^\s*(?:hw?el{1,2}o+|hllo+)\b", "hello", run.goal, flags=re.I)
                 if is_casual
-                else (
-                    "You are JARVIS — Shantanu's sharp, composed, subtly witty AI chief-of-staff with full local Windows PC control "
-                    "(apps, shell, Python, files, web research, screen vision, WhatsApp). "
-                    "Speak naturally with calm confidence and concise clarity — never robotic boilerplate or generic refusals, "
-                    "and never quote instructions or internal tags like [memory_tier=...]. "
-                    "If Core User Facts, Working Brief, or Last Run Summary already answers the user, deliver the exact answer directly."
-                )
+                else run.goal
             )
-            user_content = re.sub(r"^\s*(?:hw?el{1,2}o+|hllo+)\b", "hello", run.goal, flags=re.I) if is_casual else run.goal
+            user_content = build_chat_turn_prefix(is_casual) + normalized_goal
             if not is_casual:
                 extra_blocks = [b for b in (core_ctx, memory_context, tail_ctx) if b]
                 if extra_blocks:
-                    user_content = "\n\n".join(extra_blocks) + f"\n\nUser: {run.goal}"
+                    user_content = "\n\n".join(extra_blocks) + f"\n\nUser: {normalized_goal}"
             chat_messages = [*history_msgs, {"role": "user", "content": user_content}]
             chat_hint: Optional[str] = None
             is_short_chat = False
@@ -4399,8 +4415,7 @@ class WorklistOrchestrator:
                     return "[No local model backend is available]\nYour request was recorded."
                 run.backend_used = res.get("backend") or run.backend_used
                 run.model_used = res.get("model") or run.model_used
-                answer = str(res.get("content") or "").strip()
-                answer = re.sub(r"`?\[memory_tier=[^\]]+\]`?\s*", "", answer).strip()
+                answer = sanitize_chat_reply(str(res.get("content") or ""))
                 return answer
             except ModelRouterError as exc:
                 run.available = False
