@@ -4337,20 +4337,26 @@ class WorklistOrchestrator:
 
         if run.intent == "chat" and not run.steps:
             is_casual = bool(_CASUAL_SHORT_RE.match(run.goal))
-            core_ctx = "" if is_casual else self._core_context_block(run.session_id)
-            tail_ctx = "" if is_casual else self._last_run_summary_block(run.session_id, exclude_run_id=run.run_id)
-            # Keep short social context but exclude old tool transcripts, refusals, and action requests.
-            _refuse_pat = re.compile(r"don't have the ability|cannot|can't|unable to|no tool access", re.I)
-            history_msgs = [
-                m for m in run.history[-4:]
-                if len(m["content"]) < 120
-                and not _ACTION_HINT_RE.search(m["content"])
-                and not _refuse_pat.search(m["content"])
-                and "Steps:" not in m["content"]
-            ] if is_casual else self._recent_history_messages(
-                run.session_id, limit=6, explicit_history=run.history or None
+            lower_g = run.goal.lower()
+            _needs_memory_re = re.compile(
+                r"\b(?:my|i|me|mine|remember|recall|earlier|yesterday|last|brief|forget|know\s+about|working|previous|name|who\s+am)\b",
+                re.I,
             )
-            memory_context = "" if is_casual else await asyncio.to_thread(self._recall_context, run.session_id, run.goal)
+            needs_memory = not is_casual and (
+                bool(_needs_memory_re.search(lower_g)) or len(run.goal.split()) > 12
+            )
+            core_ctx = self._core_context_block(run.session_id) if needs_memory else ""
+            tail_ctx = self._last_run_summary_block(run.session_id, exclude_run_id=run.run_id) if needs_memory else ""
+            # Casual turns ("thx bro", "nice", "yo") must NOT inherit substantive Q&A turns
+            # (e.g. FastAPI explanations) or 1.7B will parrot the previous topic.
+            history_msgs = (
+                []
+                if is_casual
+                else self._recent_history_messages(
+                    run.session_id, limit=4 if needs_memory else 2, explicit_history=run.history or None
+                )
+            )
+            memory_context = await asyncio.to_thread(self._recall_context, run.session_id, run.goal) if needs_memory else ""
             # Token-0 static prefix stays 100% byte-identical for -cram / --ctx-checkpoints!
             system = JARVIS_CHAT_SYSTEM_PROMPT
             normalized_goal = (
@@ -4367,21 +4373,18 @@ class WorklistOrchestrator:
             chat_hint: Optional[str] = None
             is_short_chat = False
             if backend is None:
-                lower_g = run.goal.lower()
                 is_coding_chat = any(
                     w in lower_g
                     for w in ("code", "python", "script", "function", "debug", "sql", "javascript", "rust", "regex")
                 )
-                is_deep_chat = not is_casual and (
-                    len(run.goal.split()) > 18
-                    or any(w in lower_g for w in ("prove", "analyze", "architecture", "design", "compare"))
-                )
-                is_short_chat = not is_casual and not is_coding_chat and not is_deep_chat and len(run.goal.split()) <= 12
-                # Route casual & short direct chat to gguf-lfm ("simple") for fast replies;
-                # use gguf-local ("tool_calling") for longer/multi-part chat.
+                is_long_chat = not is_casual and len(run.goal.split()) > 24
+                is_short_chat = not is_casual and not is_coding_chat and not is_long_chat
+                # Route casual & short/medium chat (<= 24 words) to gguf-lfm ("simple") for 2-4s replies;
+                # use gguf-local ("tool_calling", thinking OFF) for longer chat — never gguf-brain thinking
+                # in plain chat (which can stall for minutes on 3200G/Vega 8).
                 chat_hint = (
                     "simple" if (is_casual or is_short_chat)
-                    else ("coding" if is_coding_chat else ("reasoning" if is_deep_chat else "tool_calling"))
+                    else ("coding" if is_coding_chat else "tool_calling")
                 )
             try:
                 chat_fn = getattr(self.models, "chat", None)

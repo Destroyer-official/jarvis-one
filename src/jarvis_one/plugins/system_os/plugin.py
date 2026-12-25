@@ -103,9 +103,19 @@ CRITICAL_PIDS = {0, 1, 4}
 MAX_CLIPBOARD_CHARS = 100_000
 
 
+_USER_SHELL_FOLDERS = frozenset({"desktop", "documents", "downloads", "pictures", "music", "videos"})
+
+
 def _resolve(value: str) -> Path:
-    path = Path(value)
-    return path if path.is_absolute() else REPO_ROOT / path
+    raw = str(value or "").strip()
+    if raw == "~" or raw.startswith("~/") or raw.startswith("~\\"):
+        return Path(raw).expanduser()
+    path = Path(raw)
+    if path.is_absolute():
+        return path
+    if path.parts and path.parts[0].lower() in _USER_SHELL_FOLDERS:
+        return Path.home() / path
+    return REPO_ROOT / path
 
 
 def _load_plugins_file(settings: dict[str, Any]) -> dict[str, Any]:
