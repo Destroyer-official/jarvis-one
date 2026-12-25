@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from pathlib import Path
 
@@ -123,8 +124,7 @@ def test_file_edit_syntax_error_auto_rollback(
     assert target.read_text(encoding="utf-8") == initial
 
 
-@pytest.mark.asyncio
-async def test_plugin_exposes_compact_system_file_edit_and_not_pinned(
+def test_plugin_exposes_compact_system_file_edit_and_not_pinned(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -132,35 +132,38 @@ async def test_plugin_exposes_compact_system_file_edit_and_not_pinned(
     monkeypatch.setattr(undo_journal_mod, "DATA_DIR", tmp_path)
     monkeypatch.setattr(system_ops, "DATA_DIR", tmp_path)
 
-    plugin = SystemOSPlugin()
-    await plugin.setup(
-        PluginContext(
-            settings={
-                "system_os": {
-                    "enabled": True,
-                    "require_approval": True,
-                    "full_pc_access": True,
-                    "audit_log": str(tmp_path / "audit.jsonl"),
-                }
-            },
-            events=EventBus(),
+    async def _run() -> None:
+        plugin = SystemOSPlugin()
+        await plugin.setup(
+            PluginContext(
+                settings={
+                    "system_os": {
+                        "enabled": True,
+                        "require_approval": True,
+                        "full_pc_access": True,
+                        "audit_log": str(tmp_path / "audit.jsonl"),
+                    }
+                },
+                events=EventBus(),
+            )
         )
-    )
-    tools = {spec.name: spec for spec in plugin.tools()}
-    assert "system.file_edit" in tools
-    spec = tools["system.file_edit"]
-    assert spec.safety == "caution"
-    assert set(spec.parameters["properties"].keys()) == {"path", "old_str", "new_str"}
-    assert spec.parameters["required"] == ["path", "old_str", "new_str"]
+        tools = {spec.name: spec for spec in plugin.tools()}
+        assert "system.file_edit" in tools
+        spec = tools["system.file_edit"]
+        assert spec.safety == "caution"
+        assert set(spec.parameters["properties"].keys()) == {"path", "old_str", "new_str"}
+        assert spec.parameters["required"] == ["path", "old_str", "new_str"]
 
-    target = tmp_path / "cfg.json"
-    target.write_text('{"mode": "dev"}\n', encoding="utf-8")
+        target = tmp_path / "cfg.json"
+        target.write_text('{"mode": "dev"}\n', encoding="utf-8")
 
-    blocked = await spec.handler(path=str(target), old_str='"dev"', new_str='"prod"', approved=False)
-    assert blocked["allowed"] is False
-    assert blocked["decision"] == "approval_required"
+        blocked = await spec.handler(path=str(target), old_str='"dev"', new_str='"prod"', approved=False)
+        assert blocked["allowed"] is False
+        assert blocked["decision"] == "approval_required"
 
-    allowed = await spec.handler(path=str(target), old_str='"dev"', new_str='"prod"', approved=True)
-    assert allowed["allowed"] is True
-    assert allowed["ok"] is True
-    assert '"prod"' in target.read_text(encoding="utf-8")
+        allowed = await spec.handler(path=str(target), old_str='"dev"', new_str='"prod"', approved=True)
+        assert allowed["allowed"] is True
+        assert allowed["ok"] is True
+        assert '"prod"' in target.read_text(encoding="utf-8")
+
+    asyncio.run(_run())
