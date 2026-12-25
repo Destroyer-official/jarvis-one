@@ -34,7 +34,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
-      -c 8192 -b 512 -ub 512 -fa on --jinja --ctx-checkpoints 32 --cache-reuse 256 -cram 1024 -np 1 -t 3 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning-budget 384
+      -c 4096 -b 512 -ub 128 -fa on -ctk q8_0 -ctv q8_0 --jinja --ctx-checkpoints 16 --cache-reuse 256 -cram 512 -np 1 -t 3 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning-budget 384
     filters:
       setParamsByID:
         gguf-coder:
@@ -110,6 +110,6 @@ matrix:
   sets:
     brain_lfm: "e & b & l"
     brain_lfm_rerank: "e & b & l & r"
-    coder_slot: "e & b & c"
+    coder_slot: "e & b & l & c"
     vision_slot: "e & (b | l) & v"
     fast_slot: "e & b & l & f"

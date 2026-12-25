@@ -856,4 +856,21 @@ Prefix cache (`-cram`) check on `:8080`: `gguf-lfm` turn1 `22.18s` (`cache_n=0`,
   - `artifacts\venv\Scripts\python.exe scripts/eval_blind_200.py`: **`224/224 passed (100.0%)`**, `p50=4.63ms`, `p95=6.46ms`
   - `artifacts\venv\Scripts\python.exe -m pytest -q --basetemp="artifacts\pytest-ci-tmp-redteam7" tests/security/test_harness_redteam.py`: **`10 passed in 0.93s`**
 
+---
+
+## 12. Post-Restart Non-Elevated `llama-swap` Benchmark & Exact Canary Follow-Up (2026-12-25)
+
+- **Non-Elevated Stack (`jarvis_doctor.py`):** Exit code `0` (`llama_swap_8080: UP`, `gateway_8000: UP`, `llama_swap_processes: [{'pid': 2988, 'elevated': False}]`, `47/47` SQLite DBs WAL/OK, `14` active learned skills, `12` GGUF models, `5/5` portable tools). `/v1/models` confirmed `gguf-local` (`8192`) and `gguf-thinker` listed alongside all 7 model IDs.
+- **Co-Resident `llama-swap.yaml` Tuning:** Updated `coder_slot: "e & b & l & c"` with `-c 4096 -b 512 -ub 128 -ctk q8_0 -ctv q8_0` on `gguf-coder` so all 4 models remain co-resident without `ttl: 0` eviction deadlocks (`CODER_OK: 18.58 tok/s`).
+- **11-Task `stress_test_jarvis.py` (`11/11 PASS`, Peak RAM `81.6%`):**
+  - `OS Time`: `0.30s` | `OS Disks`: `0.32s` | `OS Info`: `0.52s`
+  - `Working Brief Recall`: `33.05s` (`gguf-lfm`) | `Live Web (HN)`: **`12.73s`** (`gguf-lfm`) | `Bilingual arXiv`: `67.63s` (`gguf-local`)
+  - `Repo CodeGraph Trace`: **`60.74s`** (`gguf-local`) | `Browser Screenshot`: `17.03s` (`browser-fast-path`)
+  - `Coding + Pytest` (`calc_utils.py`): `39.53s` (`gguf-coder`, `2 passed`) | `File Edit + UndoJournal`: `2.95s` (`edited=True`, `undo=True`) | `GUI PreAct Replay (Calc)`: `77.09s` (`fallback_stream`)
+- **5 Exact Original Canary Follow-Ups:**
+  - `P080` (Microsoft CEO live web): `36.79s`, `avail=True`, `nadella=True`, `len=674` (**PASS**).
+  - `P169` (Reused-page `1440x900` + `390x844` screenshots): `53.08s`, `status=completed`, exact PIL dimensions **`(1440, 900)`** & **`(390, 844)`** (**PASS**).
+  - `P095` (`retry_async.py`), `P107` (`rate_limiter.py`), `P299` (`validate_swap.py`): timed out at `240s` on exact multi-file prompts when `gguf-coder` repair loops fell back to planner (`FAIL`).
+
+
   - `python -m pytest -q --basetemp="artifacts\pytest-ci-tmp-redteam" tests/security/test_harness_redteam.py`: **`10 passed`** (`0.45s`)

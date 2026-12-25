@@ -2839,26 +2839,31 @@ class WorklistOrchestrator:
         open_meta = by_name["mcp:playwright:browser_open"]
 
         if "screenshot" in lowered and "mcp:playwright:browser_screenshot" in by_name:
-            vp_m = re.search(r"\b(\d{3,4})\s*[x×]\s*(\d{3,4})\b", lowered)
-            w, h = (int(vp_m.group(1)), int(vp_m.group(2))) if vp_m else (1440, 900)
+            vps = re.findall(r"\b(\d{3,4})\s*[x×]\s*(\d{3,4})\b", lowered)
+            dims = [(int(w), int(h)) for w, h in vps[:4]] if vps else [(1440, 900)]
             shot_meta = by_name["mcp:playwright:browser_screenshot"]
-            steps = [
-                WorklistStep(
-                    id=1,
-                    title=f"Open {url} at {w}x{h}",
-                    tool="mcp:playwright:browser_open",
-                    arguments={"url": url, "width": w, "height": h},
-                    safety=str(open_meta.get("safety") or "safe"),
-                ),
-                WorklistStep(
-                    id=2,
-                    title=f"Capture {w}x{h} screenshot",
-                    tool="mcp:playwright:browser_screenshot",
-                    arguments={"path": f"browser_{w}x{h}.png"},
-                    safety=str(shot_meta.get("safety") or "safe"),
-                ),
-            ]
-            return f"Open {url} ({w}x{h}) and capture screenshot", steps
+            steps: list[WorklistStep] = []
+            for w, h in dims:
+                steps.append(
+                    WorklistStep(
+                        id=len(steps) + 1,
+                        title=f"Open {url} at {w}x{h}",
+                        tool="mcp:playwright:browser_open",
+                        arguments={"url": url, "width": w, "height": h},
+                        safety=str(open_meta.get("safety") or "safe"),
+                    )
+                )
+                steps.append(
+                    WorklistStep(
+                        id=len(steps) + 1,
+                        title=f"Capture {w}x{h} screenshot",
+                        tool="mcp:playwright:browser_screenshot",
+                        arguments={"path": f"browser_{w}x{h}.png", "width": w, "height": h},
+                        safety=str(shot_meta.get("safety") or "safe"),
+                    )
+                )
+            desc = ", ".join(f"{w}x{h}" for w, h in dims)
+            return f"Open {url} ({desc}) and capture screenshot(s)", steps
 
         if ("code block" in lowered or ("extract" in lowered and "code" in lowered)) and "mcp:playwright:browser_extract" in by_name:
             ext_meta = by_name["mcp:playwright:browser_extract"]
@@ -2971,16 +2976,19 @@ class WorklistOrchestrator:
                 )
             if not steps:
                 return None
-            if not test_path_str:
-                py_cands = [p for p in explicit_paths if p.suffix.lower() == ".py" and p.name.lower().startswith("test")]
-                test_path_str = str(py_cands[0]) if py_cands else str(Path(steps[-1].arguments["path"]))
+            py_cands = [p for p in explicit_paths if p.suffix.lower() == ".py" and p.name.lower().startswith("test")]
+            if py_cands:
+                test_path_str = str(py_cands[0])
+            elif not test_path_str:
+                test_path_str = str(Path(steps[-1].arguments["path"]))
             cwd_str = str(Path(test_path_str).parent) if Path(test_path_str).parent != Path(".") else "."
+            py_exe = self._shell_literal(sys.executable)
             steps.append(
                 WorklistStep(
                     id=len(steps) + 1,
                     title=f"Run pytest on {Path(test_path_str).name}",
                     tool="system.shell",
-                    arguments={"command": f"python -m pytest -q {self._shell_literal(test_path_str)}", "cwd": cwd_str},
+                    arguments={"command": f"{py_exe} -m pytest -q {self._shell_literal(test_path_str)}", "cwd": cwd_str},
                     safety=str(shell_meta.get("safety") or "dangerous"),
                 )
             )

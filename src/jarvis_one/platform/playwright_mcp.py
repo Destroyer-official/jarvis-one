@@ -43,13 +43,14 @@ def _validate_browser_url(url: str) -> Optional[str]:
     return None
 
 
-async def _ensure_page(width: int = 1280, height: int = 800) -> tuple[Any, Optional[str]]:
+async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing: bool = True) -> tuple[Any, Optional[str]]:
     existing = _STATE.get("page")
     if existing is not None:
         try:
             is_closed = existing.is_closed() if hasattr(existing, "is_closed") else False
             if not is_closed:
-                await existing.set_viewport_size({"width": width, "height": height})
+                if resize_existing:
+                    await existing.set_viewport_size({"width": width, "height": height})
                 return existing, None
         except Exception:  # noqa: BLE001
             pass
@@ -166,12 +167,13 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         _STATE["page"] = tab
         return {"ok": True, "tab": index, "tabs": len(tabs), "url": tab.url, "title": await tab.title()}
 
+    has_explicit_vp = ("width" in args and args.get("width") is not None) or ("height" in args and args.get("height") is not None)
     try:
         width = max(320, min(int(args.get("width") or 1280), 3840))
         height = max(240, min(int(args.get("height") or 800), 2160))
     except (TypeError, ValueError):
         return {"ok": False, "error": "width and height must be integers"}
-    page, err = await _ensure_page(width=width, height=height)
+    page, err = await _ensure_page(width=width, height=height, resize_existing=has_explicit_vp)
     if page is None:
         return {"ok": False, "available": False, "error": err or "browser unavailable"}
 
