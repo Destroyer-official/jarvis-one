@@ -20,10 +20,27 @@ from jarvis_one.platform.injection_guard import scan_skill_for_admission
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _probe_http(url: str, timeout: float = 2.0) -> dict[str, Any]:
+def _probe_http(
+    url: str,
+    timeout: float = 2.0,
+    *,
+    accept_401: bool = False,
+    method: str = "GET",
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    import urllib.error
+
+    req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return {"ok": True, "status": resp.status}
+    except urllib.error.HTTPError as exc:
+        if accept_401 and exc.code == 401:
+            return {"ok": True, "status": 401, "auth_protected": True, "note": "UP (auth-protected)"}
+        if method == "POST" and exc.code in {400, 405, 406}:
+            return {"ok": True, "status": exc.code, "note": f"UP (HTTP {exc.code})"}
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -89,8 +106,14 @@ def main() -> int:
         "services": {
             "llama_swap_8080": _probe_http("http://127.0.0.1:8080/health"),
             "gateway_8000": _probe_http("http://127.0.0.1:8000/api/health"),
-            "whatsapp_18082": _probe_http("http://127.0.0.1:18082/status"),
-            "mcp_8765_optional": _probe_http("http://127.0.0.1:8765/health"),
+            "whatsapp_18082": _probe_http("http://127.0.0.1:18082/status", accept_401=True),
+            "mcp_8765_optional": _probe_http(
+                "http://127.0.0.1:8765/mcp",
+                timeout=1.5,
+                method="POST",
+                body=b'{"jsonrpc":"2.0","id":1,"method":"ping"}',
+                headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+            ),
         },
         "portable_tools": {
             name: (ROOT / rel).is_file()

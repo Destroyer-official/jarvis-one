@@ -1,0 +1,279 @@
+"""Durable SQLite-Backed Background Goal Queue (Wave 2)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from .paths import DATA_DIR
+
+logger = logging.getLogger("jarvis_one.platform.goal_queue")
+
+
+class DurableGoalQueue:
+    """Reboot-safe background Goal Queue (Decompose -> Execute -> Observe -> Replan -> Escalate)."""
+
+    def __init__(self, *, db_path: Optional[Path] = None, max_attempts: int = 3) -> None:
+        self.db_path = Path(db_path) if db_path else (DATA_DIR / "memory" / "goal_queue.sqlite")
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.max_attempts = max(1, int(max_attempts))
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS goal_queue (
+                    goal_id TEXT PRIMARY KEY,
+                    goal TEXT NOT NULL,
+                    session_id TEXT NOT NULL DEFAULT 'hud:owner',
+                    priority INTEGER NOT NULL DEFAULT 5,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 3,
+                    progress_note TEXT NOT NULL DEFAULT '',
+                    result_json TEXT NOT NULL DEFAULT '{}',
+                    error TEXT NOT NULL DEFAULT '',
+                    run_id TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_gq_status_prio ON goal_queue(status, priority DESC, created_at ASC);
+                """
+            )
+            # Recover any goals left 'running' across a crash/reboot back to 'queued'
+            conn.execute(
+                "UPDATE goal_queue SET status = 'queued', updated_at = ? WHERE status = 'running'",
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+
+    @staticmethod
+    def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            result = json.loads(row["result_json"] or "{}")
+        except Exception:
+            result = {}
+        return {
+            "goal_id": row["goal_id"],
+            "goal": row["goal"],
+            "session_id": row["session_id"],
+            "priority": row["priority"],
+            "status": row["status"],
+            "attempts": row["attempts"],
+            "max_attempts": row["max_attempts"],
+            "progress_note": row["progress_note"],
+            "result": result,
+            "error": row["error"],
+            "run_id": row["run_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def enqueue(
+        self,
+        goal: str,
+        *,
+        session_id: str = "hud:owner",
+        priority: int = 5,
+        max_attempts: Optional[int] = None,
+    ) -> dict[str, Any]:
+        clean_goal = str(goal or "").strip()
+        if not clean_goal:
+            raise ValueError("goal must not be empty")
+        gid = uuid.uuid4().hex[:12]
+        now = datetime.now(timezone.utc).isoformat()
+        eff_attempts = max(1, int(max_attempts or self.max_attempts))
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO goal_queue
+                    (goal_id, goal, session_id, priority, status, attempts, max_attempts, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?)
+                """,
+                (gid, clean_goal, str(session_id or "hud:owner"), int(priority), eff_attempts, now, now),
+            )
+            row = conn.execute("SELECT * FROM goal_queue WHERE goal_id = ?", (gid,)).fetchone()
+        return self._row_to_dict(row)
+
+    def claim_next(self) -> Optional[dict[str, Any]]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM goal_queue WHERE status = 'queued' ORDER BY priority DESC, created_at ASC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute(
+                "UPDATE goal_queue SET status = 'running', attempts = attempts + 1, updated_at = ? WHERE goal_id = ? AND status = 'queued'",
+                (now, row["goal_id"]),
+            )
+            updated = conn.execute("SELECT * FROM goal_queue WHERE goal_id = ?", (row["goal_id"],)).fetchone()
+        return self._row_to_dict(updated) if updated else None
+
+    def update_progress(self, goal_id: str, note: str, *, run_id: str = "") -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE goal_queue SET progress_note = ?, run_id = CASE WHEN ? != '' THEN ? ELSE run_id END, updated_at = ? WHERE goal_id = ?",
+                (str(note or "")[:500], run_id, run_id, now, goal_id),
+            )
+
+    def complete(self, goal_id: str, result: dict[str, Any], *, run_id: str = "") -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE goal_queue SET status = 'completed', result_json = ?, error = '', run_id = CASE WHEN ? != '' THEN ? ELSE run_id END, updated_at = ? WHERE goal_id = ?",
+                (json.dumps(result or {}, default=str), run_id, run_id, now, goal_id),
+            )
+
+    def fail(self, goal_id: str, error: str, *, retry: bool = True) -> str:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            row = conn.execute("SELECT attempts, max_attempts FROM goal_queue WHERE goal_id = ?", (goal_id,)).fetchone()
+            if row is None:
+                return "missing"
+            can_retry = retry and int(row["attempts"]) < int(row["max_attempts"])
+            new_status = "queued" if can_retry else "escalated"
+            conn.execute(
+                "UPDATE goal_queue SET status = ?, error = ?, updated_at = ? WHERE goal_id = ?",
+                (new_status, str(error or "")[:800], now, goal_id),
+            )
+            return new_status
+
+    def cancel(self, goal_id: str) -> Optional[dict[str, Any]]:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE goal_queue SET status = 'cancelled', updated_at = ? WHERE goal_id = ? AND status IN ('queued', 'running')",
+                (now, goal_id),
+            )
+            row = conn.execute("SELECT * FROM goal_queue WHERE goal_id = ?", (goal_id,)).fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def get(self, goal_id: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM goal_queue WHERE goal_id = ?", (goal_id,)).fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def list_goals(self, *, status: Optional[str] = None, limit: int = 50) -> list[dict[str, Any]]:
+        cap = max(1, min(int(limit or 50), 200))
+        with self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM goal_queue WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                    (status, cap),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM goal_queue ORDER BY created_at DESC LIMIT ?",
+                    (cap,),
+                ).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+
+class GoalQueueWorker:
+    """Async background worker that executes DurableGoalQueue items via WorklistOrchestrator."""
+
+    def __init__(
+        self,
+        queue: DurableGoalQueue,
+        *,
+        orchestrator: Any = None,
+        events: Any = None,
+        poll_seconds: float = 3.0,
+        notify_fn: Optional[Callable[[dict[str, Any]], Any]] = None,
+    ) -> None:
+        self.queue = queue
+        self.orchestrator = orchestrator
+        self.events = events
+        self.poll_seconds = max(0.2, float(poll_seconds))
+        self.notify_fn = notify_fn
+        self._running = False
+        self._task: Optional[asyncio.Task[None]] = None
+
+    async def process_one(self) -> Optional[dict[str, Any]]:
+        item = self.queue.claim_next()
+        if item is None:
+            return None
+        gid = item["goal_id"]
+        if self.orchestrator is None:
+            self.queue.fail(gid, "orchestrator unavailable", retry=False)
+            return self.queue.get(gid)
+        try:
+            self.queue.update_progress(gid, "Executing via WorklistOrchestrator")
+            run = await self.orchestrator.run(
+                item["goal"],
+                session_id=item["session_id"],
+                auto_approve_caution=True,
+            )
+            payload = run.to_dict() if hasattr(run, "to_dict") else {"final_answer": str(run)}
+            run_id = str(payload.get("run_id") or "")
+            if payload.get("status") == "failed":
+                errs = "; ".join(str(e) for e in (payload.get("errors") or [])) or "run failed"
+                self.queue.fail(gid, errs, retry=True)
+            else:
+                self.queue.complete(gid, {
+                    "run_id": run_id,
+                    "status": payload.get("status"),
+                    "final_answer": str(payload.get("final_answer") or "")[:1500],
+                }, run_id=run_id)
+        except Exception as exc:  # noqa: BLE001
+            self.queue.fail(gid, f"{type(exc).__name__}: {exc}", retry=True)
+
+        updated = self.queue.get(gid)
+        if updated and self.events is not None and hasattr(self.events, "publish"):
+            try:
+                await self.events.publish(f"goal.{updated['status']}", updated)
+            except Exception:
+                pass
+        if updated and callable(self.notify_fn):
+            try:
+                res = self.notify_fn(updated)
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                pass
+        return updated
+
+    async def _loop(self) -> None:
+        while self._running:
+            try:
+                processed = await self.process_one()
+                if processed is not None:
+                    continue
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("GoalQueueWorker error: %s", exc)
+            await asyncio.sleep(self.poll_seconds)
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        try:
+            self._task = asyncio.get_running_loop().create_task(self._loop())
+        except RuntimeError:
+            self._running = False
+
+    async def stop(self) -> None:
+        self._running = False
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None

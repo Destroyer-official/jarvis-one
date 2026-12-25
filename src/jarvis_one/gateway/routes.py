@@ -3954,3 +3954,138 @@ async def undo_agent_run(run_id: str):
     ):
         raise HTTPException(status_code=404, detail=f"no undo entries found for run_id: {target_run}")
     return result
+
+
+# ── Wave 1/2/3: Proactive Heartbeat, Durable Goal Queue & Self-Evolution ─────
+
+
+class GoalEnqueueRequest(BaseModel):
+    goal: str = Field(..., min_length=1, max_length=4000)
+    session_id: str = Field(default="hud:owner", max_length=120)
+    priority: int = Field(default=5, ge=1, le=10)
+
+
+class WikiLessonRequest(BaseModel):
+    pattern: str = Field(..., min_length=1, max_length=300)
+    root_cause: str = Field(..., min_length=1, max_length=1000)
+    fix: str = Field(..., min_length=1, max_length=1000)
+    source_run_id: str = Field(default="", max_length=64)
+
+
+@router.get("/api/heartbeat/status")
+async def heartbeat_status():
+    """Return proactive HeartbeatDaemon status and last OS snapshot."""
+    hb = _state.get("heartbeat")
+    if hb is None:
+        from jarvis_one.platform.heartbeat import HeartbeatDaemon  # noqa: PLC0415
+
+        hb = HeartbeatDaemon()
+        _state["heartbeat"] = hb
+    return hb.status()
+
+
+@router.post("/api/heartbeat/tick")
+async def heartbeat_tick():
+    """Trigger one proactive Heartbeat OS/Git/Downloads check immediately."""
+    hb = _state.get("heartbeat")
+    if hb is None:
+        from jarvis_one.platform.heartbeat import HeartbeatDaemon  # noqa: PLC0415
+
+        hb = HeartbeatDaemon()
+        _state["heartbeat"] = hb
+    return await hb.tick_once()
+
+
+@router.get("/api/heartbeat/alerts")
+async def heartbeat_alerts(limit: int = 20):
+    """List recent persisted Heartbeat alerts."""
+    hb = _state.get("heartbeat")
+    if hb is None:
+        from jarvis_one.platform.heartbeat import HeartbeatDaemon  # noqa: PLC0415
+
+        hb = HeartbeatDaemon()
+        _state["heartbeat"] = hb
+    return {"alerts": hb.list_alerts(limit=limit)}
+
+
+@router.post("/api/goals/enqueue")
+async def goals_enqueue(req: GoalEnqueueRequest):
+    """Enqueue a durable background goal (survives reboots)."""
+    gq = _state.get("goal_queue")
+    if gq is None:
+        from jarvis_one.platform.goal_queue import DurableGoalQueue  # noqa: PLC0415
+
+        gq = DurableGoalQueue()
+        _state["goal_queue"] = gq
+    return gq.enqueue(req.goal, session_id=req.session_id, priority=req.priority)
+
+
+@router.get("/api/goals")
+async def goals_list(status: Optional[str] = None, limit: int = 50):
+    """List queued/running/completed/escalated background goals."""
+    gq = _state.get("goal_queue")
+    if gq is None:
+        from jarvis_one.platform.goal_queue import DurableGoalQueue  # noqa: PLC0415
+
+        gq = DurableGoalQueue()
+        _state["goal_queue"] = gq
+    return {"goals": gq.list_goals(status=status, limit=limit)}
+
+
+@router.get("/api/goals/{goal_id}")
+async def goals_get(goal_id: str):
+    """Get status and result of a background goal."""
+    gq = _state.get("goal_queue")
+    if gq is None:
+        from jarvis_one.platform.goal_queue import DurableGoalQueue  # noqa: PLC0415
+
+        gq = DurableGoalQueue()
+        _state["goal_queue"] = gq
+    item = gq.get(goal_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"goal not found: {goal_id}")
+    return item
+
+
+@router.post("/api/goals/{goal_id}/cancel")
+async def goals_cancel(goal_id: str):
+    """Cancel a queued or running background goal."""
+    gq = _state.get("goal_queue")
+    if gq is None:
+        from jarvis_one.platform.goal_queue import DurableGoalQueue  # noqa: PLC0415
+
+        gq = DurableGoalQueue()
+        _state["goal_queue"] = gq
+    item = gq.cancel(goal_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"goal not found: {goal_id}")
+    return item
+
+
+@router.get("/api/evolution/scorecard")
+async def evolution_scorecard():
+    """Return closed-loop metacognitive scorecard (WikiSkill + Critic + Skills Curator)."""
+    from jarvis_one.platform.self_evolution import metacognitive_scorecard  # noqa: PLC0415
+
+    return metacognitive_scorecard()
+
+
+@router.post("/api/evolution/mine")
+async def evolution_mine(limit: int = 30):
+    """Auto-mine failed critic_events into train/holdout GEPA eval cases."""
+    from jarvis_one.platform.self_evolution import mine_critic_evals  # noqa: PLC0415
+
+    return mine_critic_evals(limit=limit)
+
+
+@router.post("/api/evolution/lesson")
+async def evolution_record_lesson(req: WikiLessonRequest):
+    """Append a verified root-cause -> fix lesson to the WikiSkill anti-amnesia ledger."""
+    from jarvis_one.platform.self_evolution import WikiSkillLedger  # noqa: PLC0415
+
+    return WikiSkillLedger().record_lesson(
+        req.pattern,
+        req.root_cause,
+        req.fix,
+        source_run_id=req.source_run_id,
+    )

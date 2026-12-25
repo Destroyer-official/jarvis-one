@@ -826,3 +826,57 @@ class ParallelFetcher:
         tasks = [self.fetch(url) for url in urls]
         outcomes = await asyncio.gather(*tasks, return_exceptions=True)
         return [item for item in outcomes if isinstance(item, FetchResult)]
+
+
+def arex_verify_and_distill(
+    query: str,
+    fetched: Sequence[FetchResult],
+    *,
+    max_claims: int = 5,
+) -> dict[str, Any]:
+    """AREX cross-source verification & distillation over fetched live pages."""
+    q_terms = {t for t in re.findall(r"[a-z0-9]{3,}", str(query or "").casefold())}
+    valid = [f for f in fetched if f.text and not f.quarantined]
+    sources = [{"url": f.url, "title": f.title, "fetched_at": f.fetched_at, "sha256": f.sha256} for f in valid]
+    if not valid:
+        return {"verified": False, "confidence": 0.0, "source_count": 0, "claims": [], "sources": []}
+
+    # Score sentences across independent sources by query overlap and cross-source corroboration
+    claim_candidates: list[tuple[float, str, list[str]]] = []
+    for item in valid:
+        for sent in re.split(r"(?<=[.!?])\s+", item.text[:3500]):
+            s = " ".join(sent.split())
+            if len(s) < 40 or len(s) > 320:
+                continue
+            s_terms = set(re.findall(r"[a-z0-9]{3,}", s.casefold()))
+            q_overlap = len(q_terms & s_terms)
+            if q_terms and q_overlap == 0:
+                continue
+            corroborating = [
+                other.url for other in valid
+                if other.url != item.url and len(s_terms & set(re.findall(r"[a-z0-9]{3,}", other.text[:3500].casefold()))) >= 3
+            ]
+            score = q_overlap + 1.5 * len(corroborating)
+            claim_candidates.append((score, s, [item.url, *corroborating]))
+
+    claim_candidates.sort(key=lambda x: x[0], reverse=True)
+    claims: list[dict[str, Any]] = []
+    seen_txt: set[str] = set()
+    for score, s, urls in claim_candidates:
+        norm = s[:80].casefold()
+        if norm in seen_txt:
+            continue
+        seen_txt.add(norm)
+        claims.append({"text": s, "score": round(score, 2), "citations": list(dict.fromkeys(urls))})
+        if len(claims) >= max_claims:
+            break
+
+    corroborated = sum(1 for c in claims if len(c["citations"]) >= 2)
+    confidence = min(1.0, round(0.35 * min(len(valid), 2) + 0.15 * corroborated, 3))
+    return {
+        "verified": len(valid) >= 1 and bool(claims),
+        "confidence": confidence,
+        "source_count": len(valid),
+        "claims": claims,
+        "sources": sources,
+    }

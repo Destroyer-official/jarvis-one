@@ -580,6 +580,37 @@ async def lifespan(app: FastAPI):
     else:
         sleep_task = None
 
+    # Proactive Heartbeat & Durable Background Goal Queue (Wave 1 & 2)
+    heartbeat_inst = None
+    goal_queue = None
+    goal_worker = None
+    try:
+        from jarvis_one.platform.goal_queue import DurableGoalQueue, GoalQueueWorker
+        from jarvis_one.platform.heartbeat import HeartbeatDaemon
+
+        async def _notify_hud(payload: dict[str, Any]) -> None:
+            try:
+                await manager.broadcast("hud:owner", {"type": "proactive_event", **payload})
+            except Exception:
+                pass
+
+        heartbeat_inst = HeartbeatDaemon(events=plugin_events, notify_fn=_notify_hud)
+        goal_queue = DurableGoalQueue()
+        goal_worker = GoalQueueWorker(
+            goal_queue,
+            orchestrator=orchestrator,
+            events=plugin_events,
+            notify_fn=_notify_hud,
+        )
+        _state["heartbeat"] = heartbeat_inst
+        _state["goal_queue"] = goal_queue
+        _state["goal_worker"] = goal_worker
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            heartbeat_inst.start()
+            goal_worker.start()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Heartbeat / GoalQueue setup skipped: %s", exc)
+
     logger.info(
         "Gateway started: integrated=%s modules=%d/%d plugins_discovered=%d "
         "proactive_started=%s auth=%s trusted_hosts=%d",
@@ -595,6 +626,10 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    if goal_worker is not None:
+        await goal_worker.stop()
+    if heartbeat_inst is not None:
+        await heartbeat_inst.stop()
     if sleep_task is not None:
         sleep_task.cancel()
     if timeline_inst is not None:
