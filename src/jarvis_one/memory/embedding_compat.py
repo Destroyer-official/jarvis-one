@@ -179,8 +179,10 @@ def load_sentence_transformer(model_path: str | Any, **kwargs: Any):
 
     base_url_override = kwargs.pop("base_url", None)
     allow_local_fallback = bool(kwargs.pop("allow_local_fallback", False))
+    provider = str(kwargs.pop("provider", "") or "").strip().lower()
+    model_name = str(kwargs.pop("model", "") or "").strip()
 
-    mode = str(os.environ.get("JARVIS_EMBEDDER_MODE") or "auto").strip().lower()
+    mode = str(os.environ.get("JARVIS_EMBEDDER_MODE") or provider or "auto").strip().lower()
     base_url = str(
         base_url_override
         or os.environ.get("JARVIS_LLAMA_SWAP_URL")
@@ -189,8 +191,13 @@ def load_sentence_transformer(model_path: str | Any, **kwargs: Any):
     if mode in {"local-fallback", "fallback"}:
         allow_local_fallback = True
 
-    if mode in {"llama-swap", "http", "auto", "local-fallback", "fallback"}:
-        key = (base_url.rstrip("/"), "embedder")
+    if mode in {"llama_swap", "llama-swap", "http", "auto", "local-fallback", "fallback"}:
+        resolved_model = model_name or (
+            str(model_path).strip()
+            if str(model_path).strip() and "/" not in str(model_path) and "\\" not in str(model_path)
+            else "embedder"
+        )
+        key = (base_url.rstrip("/"), resolved_model)
         with _cache_lock():
             client = _LLAMA_SWAP_CLIENT_CACHE.get(key)
         if client is not None:

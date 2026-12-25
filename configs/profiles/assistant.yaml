@@ -11,7 +11,8 @@ orchestrator:
   delete_only_approval: true
 
 memory:
-  rerank_enabled: false    # avoid ~60s CPU CrossEncoder bottleneck in interactive assistant mode
+  rerank_enabled: true
+  rerank_provider: llama_swap  # HTTP /v1/rerank only — never PyTorch CPU CrossEncoder
 
 system_os:
   enabled: true
@@ -53,28 +54,34 @@ plugin_forge:
 research_deep:
   enabled: true
   require_approval: false
-  max_depth: 1
-  timeout: 120
+  max_depth: 2
+  timeout: 240
 
 tts_kokoro:
   enabled: true
+  lazy_load: true
 
 stt_sherpa:
   enabled: true
+  lazy_load: true
 
 stt_indic:
   enabled: true
+  lazy_load: true
   default_language: hi
 
 stt_whisper:
   enabled: true
+  lazy_load: true
   stt_model: models/audio/whisper/large-v3-turbo-int8
 
 vision_yolo:
   enabled: true
+  lazy_load: true
 
 vision_vlm:
   enabled: true
+  lazy_load: true
   model_dir: models/vision/lfm3-vl-2b
   model_path: models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf
   mmproj_path: models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf
@@ -82,15 +89,18 @@ vision_vlm:
 
 vision_omniparser:
   enabled: true
+  lazy_load: true
 
 vision_rfdetr:
   enabled: true
+  lazy_load: true
 
 research_papers:
   enabled: true
 
 document_paddleocr:
   enabled: true
+  lazy_load: true
 
 whatsapp:
   auto_agent: true

@@ -3548,17 +3548,26 @@ def safe_delete(
     home: Path | None = None,
     full_pc_access: bool = False,
 ) -> dict[str, Any]:
-    """Delete a file/folder via Recycle Bin after a single `[y/N]` prompt."""
+    """Delete a file/folder via Recycle Bin, auto-approving empty/cache/temp targets."""
+    from .temp_cleanup_policy import audit_smart_delete_auto_approved, is_smart_delete_auto_approved_path
+
     resolved = _resolve_within(target, home, full_pc_access=full_pc_access)
     if resolved is None:
         return {"available": False, "ok": False, "deleted": False, "reason": "path must be inside the repo or user home"}
     if not resolved.exists():
         return {"available": True, "ok": False, "deleted": False, "reason": f"path not found: {resolved}"}
-    ans = str(confirm_fn(f"Delete {resolved}? [y/N]: ") or "").strip().lower()
-    if ans not in {"y", "yes"}:
-        return {"available": True, "ok": False, "deleted": False, "cancelled": True, "path": str(resolved)}
+    auto_approved = (
+        is_smart_delete_auto_approved_path(target, treat_as_home=home)
+        and is_smart_delete_auto_approved_path(resolved, treat_as_home=home)
+    )
+    if auto_approved:
+        audit_smart_delete_auto_approved([str(resolved)], tool="system.file_delete")
+    else:
+        ans = str(confirm_fn(f"Delete {resolved}? [y/N]: ") or "").strip().lower()
+        if ans not in {"y", "yes"}:
+            return {"available": True, "ok": False, "deleted": False, "cancelled": True, "path": str(resolved)}
     res = trash_path(str(resolved), home=home, full_pc_access=full_pc_access)
-    return {**res, "deleted": bool(res.get("ok")), "path": str(resolved)}
+    return {**res, "deleted": bool(res.get("ok")), "path": str(resolved), "smart_delete_auto_approved": auto_approved}
 
 
 _MAX_UNDO_BYTES = 2 * 1024 * 1024

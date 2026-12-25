@@ -190,15 +190,23 @@ class MemoryAPI:
             else {}
         )
         llama_swap_base_url = (
-            str(llama_swap_cfg.get("base_url") or "").strip()
-            if isinstance(llama_swap_cfg, dict) and llama_swap_cfg.get("enabled", True)
-            else ""
+            str(memory_cfg.get("embedding_base_url") or "").strip()
+            or (
+                str(llama_swap_cfg.get("base_url") or "").strip()
+                if isinstance(llama_swap_cfg, dict) and llama_swap_cfg.get("enabled", True)
+                else ""
+            )
         ) or None
         allow_local_fallback = _cfg_bool(
             memory_cfg.get("local_embedding_fallback", memory_cfg.get("allow_local_fallback", False)),
             default=False,
         )
-        embedder = _embedding_model_path(memory_cfg)
+        embedding_provider = str(memory_cfg.get("embedding_provider") or "").strip().lower()
+        embedder = (
+            None
+            if embedding_provider in {"llama_swap", "llama-swap", "http"}
+            else _embedding_model_path(memory_cfg)
+        )
         if embedder is None and not llama_swap_base_url:
             logger.warning(
                 "Archival vector store disabled: no local embedding model at %s. "
@@ -287,7 +295,9 @@ class MemoryAPI:
         )
         swap_cfg = dict((settings.get("model_backends") or {}).get("llama_swap") or {})
         env_swap = (os.environ.get("JARVIS_LLAMA_SWAP_URL") or "").strip()
-        if bool(swap_cfg.get("enabled", False)) or env_swap:
+        rerank_provider = str(memory_cfg.get("rerank_provider") or "").strip().lower()
+        self._rerank_api_only = rerank_provider in {"llama_swap", "llama-swap", "http"}
+        if bool(swap_cfg.get("enabled", False)) or env_swap or self._rerank_api_only:
             self._rerank_api_base: Optional[str] = env_swap or str(
                 swap_cfg.get("base_url") or "http://127.0.0.1:8080/v1"
             )
@@ -1034,6 +1044,7 @@ class MemoryAPI:
 
             plugin = MemoryRerankPlugin(model_path=self._rerank_model_path)
             plugin.allow_model_download = self._rerank_allow_download
+            plugin.api_only = self._rerank_api_only
             if self._rerank_api_base:
                 plugin.api_base = self._rerank_api_base
         except Exception as exc:  # noqa: BLE001 - honest reason, dense fallback
@@ -2128,6 +2139,7 @@ class MemoryAPI:
 
                 plugin = MemoryRerankPlugin(model_path=self._rerank_model_path)
                 plugin.allow_model_download = self._rerank_allow_download
+                plugin.api_only = self._rerank_api_only
                 if self._rerank_api_base:
                     plugin.api_base = self._rerank_api_base
             plugin_status = plugin.model_status()

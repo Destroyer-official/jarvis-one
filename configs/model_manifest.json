@@ -3,15 +3,15 @@
   "roster_date": "2026-12-18",
   "notes": "Verified ungated December 2026 specialist model roster for JARVIS ONE. Weights are never committed to Git; run scripts/setup/download_models.py to populate models/.",
   "profiles": {
-    "minimal": ["gguf-fast", "gguf-lfm", "memory_embedder"],
+    "minimal": ["gguf-fast", "gguf-lfm", "embedder_gguf", "memory_embedder"],
     "standard": [
       "gguf-fast", "gguf-lfm", "gguf-coder", "gguf-brain",
-      "vision_vlm", "memory_embedder", "reranker_gguf",
+      "vision_vlm", "embedder_gguf", "memory_embedder", "reranker_gguf",
       "tts_kokoro", "stt_sherpa", "vision_yolo"
     ],
     "full": [
       "gguf-fast", "gguf-lfm", "gguf-coder", "gguf-brain",
-      "vision_vlm", "memory_embedder", "reranker_gguf", "reranker_hf",
+      "vision_vlm", "embedder_gguf", "memory_embedder", "reranker_gguf", "reranker_hf",
       "tts_kokoro", "stt_sherpa", "stt_indic", "stt_whisper",
       "vision_yolo", "vision_omniparser"
     ]
@@ -20,7 +20,7 @@
     {
       "id": "gguf-fast",
       "group": "llm",
-      "role": "Ultra-fast triage, greetings, summaries, translation (llama-swap ttl=0)",
+      "role": "Ultra-fast triage, greetings, summaries, translation (llama-swap ttl=180, c=4096)",
       "source": "huggingface",
       "repo_id": "openbmb/MiniCPM5-1B-GGUF",
       "files": [{"remote": "MiniCPM5-1B-Q4_K_M.gguf", "local": "models/jarvis/fast/MiniCPM5-1B-Q4_K_M.gguf", "bytes": 688065920}]
@@ -28,7 +28,7 @@
     {
       "id": "gguf-lfm",
       "group": "llm",
-      "role": "Fast hybrid talk and strict JSON tool routing (llama-swap ttl=0)",
+      "role": "Fast hybrid talk and strict JSON tool routing (llama-swap ttl=0, c=8192)",
       "source": "huggingface",
       "repo_id": "LiquidAI/LFM3-1.7B-GGUF",
       "files": [{"remote": "LFM3-1.7B-QAD-Q4_0.gguf", "local": "models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf", "bytes": 1049615680}]
@@ -77,9 +77,17 @@
       "local_dir": "models/reranker/qwen3-reranker-0.6b"
     },
     {
+      "id": "embedder_gguf",
+      "group": "memory",
+      "role": "Primary 768-dim archival embeddings via llama-swap /v1/embeddings (ttl=0, c=2048)",
+      "source": "huggingface",
+      "repo_id": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+      "files": [{"remote": "nomic-embed-text-v1.5.Q8_0.gguf", "local": "models/embed/nomic-embed-text-v1.5.Q8_0.gguf"}]
+    },
+    {
       "id": "memory_embedder",
       "group": "memory",
-      "role": "768-dim ChromaDB archival embeddings (SentenceTransformer local_files_only)",
+      "role": "Explicit opt-in local PyTorch SentenceTransformer fallback (never auto-loaded at boot)",
       "source": "huggingface_snapshot",
       "repo_id": "nomic-ai/nomic-embed-text-v1.5",
       "local_dir": "models/jarvis/memory_embedder"
@@ -203,13 +211,6 @@
           "sha256": "6fd65188839bcd6ecc91b277ad471e22a0edfada4699a0fe82f1165c18cfcce2"
         }
       ]
-    },
-    {
-      "id": "ollama_structured",
-      "group": "llm",
-      "role": "Optional Ollama structured-output smoke",
-      "source": "ollama",
-      "model": "qwen2.5:3b"
     }
   ],
   "optional_exports": [

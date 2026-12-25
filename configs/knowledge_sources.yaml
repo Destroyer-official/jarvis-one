@@ -2,6 +2,10 @@
 # All ingested content is strictly tagged trust_ring=3, wing="external_knowledge",
 # sanitized for OWASP LLM01:2026 indirect prompt injection, and cited with source_url.
 
+fetch:
+  per_fetch_timeout_s: 12
+  max_redirects: 5
+
 search:
   brave_api_secret_ref: BRAVE_API_KEY
   fallback: duckduckgo

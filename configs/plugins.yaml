@@ -57,7 +57,7 @@ plugins:
     enabled: false
     category: models
     safety: safe
-    default: gguf-fast
+    default: gguf-local
   system_os:
     enabled: false          # read-only system tools still answer; actions need enabled + approval
     category: system
@@ -80,7 +80,7 @@ plugins:
     safety: safe
     poll_seconds: 10
     history_size: 120
-    notify_on_breach: false
+    notify_on_breach: true
     thresholds:
       cpu_percent: 90
       memory_percent: 90
@@ -92,7 +92,7 @@ plugins:
     require_approval: true
     paths: [Documents, Downloads]
     recursive: false
-    notify_on_event: false
+    notify_on_event: true
   plugin_forge:
     enabled: false          # self-creation stays off until deliberately enabled
     category: forge
@@ -139,4 +139,12 @@ plugins:
     enabled: true           # deny-all until whatsapp.allow_from is set; token-gated fail-closed
     category: messaging
     safety: dangerous
-    require_approval: true
+    require_approval: false
+  probe_plugin_x:
+    enabled: false          # self-created; enable deliberately
+    category: custom
+    safety: safe
+  probe_plugin:
+    enabled: false          # self-created; enable deliberately
+    category: custom
+    safety: safe

@@ -157,6 +157,51 @@ def check_delete_guard(code: str, *, kind: str = "shell") -> dict[str, Any]:
             if _SUBPROC_CALL_RE.search(text) and _SHELL_DELETE_RE.search(text):
                 found.append("syntax_fallback:shell_delete")
         if found:
+            # Check if every Python delete call targets an auto-approved empty/cache/temp path
+            try:
+                py_targets: list[str] = []
+                all_static = True
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call):
+                        fn = node.func
+                        fn_name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+                        if fn_name in _PYTHON_DELETE_FUNCS:
+                            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                                py_targets.append(node.args[0].value)
+                            elif (
+                                isinstance(fn, ast.Attribute)
+                                and isinstance(fn.value, ast.Call)
+                                and isinstance(fn.value.func, ast.Name)
+                                and fn.value.func.id == "Path"
+                                and fn.value.args
+                                and isinstance(fn.value.args[0], ast.Constant)
+                                and isinstance(fn.value.args[0].value, str)
+                            ):
+                                py_targets.append(fn.value.args[0].value)
+                            else:
+                                all_static = False
+                                break
+                        elif any(f"subprocess:{fn_name}" == sym for sym in found):
+                            all_static = False
+                            break
+                if all_static and py_targets:
+                    from .temp_cleanup_policy import (
+                        audit_smart_delete_auto_approved,
+                        is_smart_delete_auto_approved_path,
+                    )
+
+                    if all(is_smart_delete_auto_approved_path(t) for t in py_targets):
+                        audit_smart_delete_auto_approved(py_targets, tool="warm_python")
+                        return {
+                            "blocked": False,
+                            "delete_detected": False,
+                            "smart_delete_auto_approved": True,
+                            "reason": "",
+                            "symbols": [],
+                            "targets": py_targets,
+                        }
+            except Exception:  # noqa: BLE001
+                pass
             return {
                 "blocked": False,
                 "delete_detected": True,
@@ -190,6 +235,21 @@ def check_delete_guard(code: str, *, kind: str = "shell") -> dict[str, Any]:
             if nested.get("delete_detected") or nested.get("blocked"):
                 return nested
     if _SHELL_DELETE_RE.search(text):
+        from .temp_cleanup_policy import (
+            are_all_targets_smart_delete_auto_approved,
+            audit_smart_delete_auto_approved,
+        )
+
+        step_like = {"tool": "system.shell", "arguments": {"command": text}}
+        if are_all_targets_smart_delete_auto_approved(step_like):
+            audit_smart_delete_auto_approved(step_like, tool="warm_shell")
+            return {
+                "blocked": False,
+                "delete_detected": False,
+                "smart_delete_auto_approved": True,
+                "reason": "",
+                "symbols": [],
+            }
         m = _SHELL_DELETE_RE.search(text)
         token = (m.group(0).strip(" ;&|") if m else "delete").lower()
         return {

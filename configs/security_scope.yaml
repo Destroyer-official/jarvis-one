@@ -63,3 +63,39 @@ privacy_blinder:
     - secrets.yaml
   protected_walk_processes:
     - code.exe
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Smart-Delete-Only Policy (used by system.file_trash, WarmShellWorker,
+# WarmPythonWorker, and WorklistOrchestrator)
+# ─────────────────────────────────────────────────────────────────────────────
+smart_delete:
+  enabled: true
+  auto_approve:
+    empty_dirs: true
+    empty_files: true
+    cache_dirs:
+      - __pycache__
+      - .pytest_cache
+      - .ruff_cache
+      - .mypy_cache
+      - .cache
+      - node_modules/.cache
+      - pip/cache
+      - uv/cache
+      - npm-cache
+      - _cacache
+    cache_extensions:
+      - .pyc
+      - .pyo
+    temp_extensions:
+      - .tmp
+      - .temp
+    temp_roots:
+      - "%TEMP%"
+      - "C:\\Windows\\Temp"
+      - "artifacts\\pytest-ci-tmp*"
+  require_confirmation_for:
+    - non_empty_files_outside_temp_cache
+    - non_empty_dirs_outside_temp_cache
+    - symlink_or_junction_escapes
+    - wildcard_or_recursive_with_non_exempt_targets

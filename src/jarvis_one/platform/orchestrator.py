@@ -3682,10 +3682,18 @@ class WorklistOrchestrator:
     @staticmethod
     def _is_delete_step(step: WorklistStep) -> bool:
         """True only for steps that delete/trash files or directories."""
-        from .temp_cleanup_policy import are_all_targets_jarvis_temp, audit_unattended_temp_cleanup
+        from .temp_cleanup_policy import (
+            are_all_targets_jarvis_temp,
+            are_all_targets_smart_delete_auto_approved,
+            audit_smart_delete_auto_approved,
+            audit_unattended_temp_cleanup,
+        )
 
         if are_all_targets_jarvis_temp(step):
             audit_unattended_temp_cleanup(step)
+            return False
+        if are_all_targets_smart_delete_auto_approved(step):
+            audit_smart_delete_auto_approved(step)
             return False
         tool_low = str(step.tool or "").strip().lower()
         if tool_low in {"system.file_trash", "system.file_delete"} or tool_low.endswith(

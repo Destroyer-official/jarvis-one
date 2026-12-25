@@ -240,6 +240,7 @@ class MemoryRerankPlugin(JarvisPlugin):
         self.api_base: Optional[str] = None
         self.api_model: str = "reranker"
         self.api_timeout: float = 30.0
+        self.api_only: bool = False
         self._api_last_check: float = 0.0
         self._api_available: bool = False
         self._api_client: Any = None
@@ -271,6 +272,11 @@ class MemoryRerankPlugin(JarvisPlugin):
         if cfg.get("api_model"):
             self.api_model = str(cfg["api_model"])
         self.api_timeout = float(cfg.get("api_timeout", self.api_timeout))
+        mem_cfg = settings.get("memory") if isinstance(settings.get("memory"), dict) else {}
+        rerank_provider = str(cfg.get("provider") or mem_cfg.get("rerank_provider") or "").strip().lower()
+        self.api_only = rerank_provider in {"llama_swap", "llama-swap", "http"}
+        if self.api_only and not self.api_base:
+            self.api_base = env_swap or str(swap_cfg.get("base_url") or "http://127.0.0.1:8080/v1")
         logger.info(
             "memory_rerank ready (lazy): model=%s device=%s api_base=%s downloads=%s",
             self.resolved_model_path(),
@@ -392,6 +398,9 @@ class MemoryRerankPlugin(JarvisPlugin):
         """Load the cross-encoder on first use. Returns True when usable."""
         if self._probe_api():
             return True
+        if self.api_only:
+            self._load_error = "llama-swap /v1/rerank unavailable (api_only=true; CPU CrossEncoder disabled)"
+            return False
         if self._cross_encoder is not None:
             return True
         with self._load_lock:

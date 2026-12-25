@@ -10,7 +10,7 @@ macros:
   "vulkan-base": >-
     D:/code/Side_projects/ai/artifacts/tools/llama-swap/llama-server.exe
     --host 127.0.0.1 --port ${PORT}
-    -ngl all -fa on -np 1 -t 3 --metrics
+    -ngl all -np 1 -t 3 --metrics
 
 models:
   gguf-fast:
@@ -18,14 +18,14 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/fast/MiniCPM5-1B-Q4_K_M.gguf
-      -c 4096 -cram 256 --cache-reuse 256 -ctxcp 8 --checkpoint-min-step 0 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning off
+      -fa on -c 4096 -b 512 -ub 512 --jinja --ctx-checkpoints 8 --checkpoint-min-step 0 --cache-reuse 256 -cram 256 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning off
 
   gguf-lfm:
     ttl: 0
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf
-      -c 8192 -b 512 -ub 512 -fa on --jinja --swa-full --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 512 -np 1 -t 3 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning off
+      -fa on -c 8192 -b 512 -ub 512 --jinja --swa-full --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 512 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning off
 
   gguf-coder:
     ttl: 180
@@ -34,7 +34,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
-      -c 4096 -b 512 -ub 128 -fa on -ctk q8_0 -ctv q8_0 --jinja --ctx-checkpoints 16 --checkpoint-min-step 0 --cache-reuse 256 -cram 512 -np 1 -t 3 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning-budget 384
+      -fa on -c 8192 -b 512 -ub 512 -ctk q8_0 -ctv q8_0 --jinja --ctx-checkpoints 16 --checkpoint-min-step 0 --cache-reuse 256 -cram 512 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning-budget 384
     filters:
       setParamsByID:
         gguf-coder:
@@ -51,7 +51,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      -c 8192 -b 512 -ub 512 -fa off --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 -np 1 -t 3 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16
+      -fa off -c 8192 -b 512 -ub 512 --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning-budget 768
     filters:
       setParamsByID:
         gguf-local:
@@ -67,21 +67,21 @@ models:
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf
       --mmproj D:/code/Side_projects/ai/models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf
-      -c 4096 -b 512 -ub 128 -cram 256 --no-mmproj-offload --reasoning off
+      -fa on -c 4096 -b 512 -ub 128 -cram 256 --no-mmproj-offload --reasoning off
 
   reranker:
     ttl: 180
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/reranker/qwen3-reranker-0.6b-q8_0.gguf
-      --reranking --pooling rank -b 2048 -ub 2048
+      -fa on -c 2048 --reranking --pooling rank -b 2048 -ub 2048
 
   embedder:
     ttl: 0
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/embed/nomic-embed-text-v1.5.Q8_0.gguf
-      --embeddings --pooling mean -c 2048 -b 2048 -ub 2048
+      -fa on --embeddings --pooling mean -c 2048 -b 2048 -ub 2048
 
 hooks:
   on_startup:
@@ -110,6 +110,6 @@ matrix:
   sets:
     brain_lfm: "e & b & l"
     brain_lfm_rerank: "e & b & l & r"
-    coder_slot: "e & b & l & c"
+    coder_slot: "e & (b | l) & c"
     vision_slot: "e & (b | l) & v"
-    fast_slot: "e & b & l & f"
+    fast_slot: "e & (b | l) & f"

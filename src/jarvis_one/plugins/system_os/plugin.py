@@ -927,16 +927,25 @@ class SystemOSPlugin(JarvisPlugin):
         if blocked is not None:
             return self._block(action, blocked, params)
         if values is not None and is_delete_command(values) and getattr(self, "require_delete_approval", True) and not approved:
-            return self._block(
-                action,
-                {
-                    "allowed": False,
-                    "decision": "approval_required",
-                    "reason": "delete command requires approved=true (y/N confirmation)",
-                    "action": action,
-                },
-                params,
+            from jarvis_one.platform.temp_cleanup_policy import (
+                are_all_targets_smart_delete_auto_approved,
+                audit_smart_delete_auto_approved,
             )
+
+            step_like = {"tool": "system.launch", "arguments": {"argv": values}}
+            if are_all_targets_smart_delete_auto_approved(step_like):
+                audit_smart_delete_auto_approved(step_like, tool="system.launch")
+            else:
+                return self._block(
+                    action,
+                    {
+                        "allowed": False,
+                        "decision": "approval_required",
+                        "reason": "delete command requires approved=true (y/N confirmation)",
+                        "action": action,
+                    },
+                    params,
+                )
         if values is None:
             self._audit(action=action, decision="invalid", params=params, outcome="blocked", detail=error)
             return {"allowed": False, "decision": "invalid", "reason": error, "action": action}
@@ -1034,16 +1043,25 @@ class SystemOSPlugin(JarvisPlugin):
         if blocked is not None:
             return self._block(action, blocked, params)
         if values is not None and is_delete_command(values) and getattr(self, "require_delete_approval", True) and not approved:
-            return self._block(
-                action,
-                {
-                    "allowed": False,
-                    "decision": "approval_required",
-                    "reason": "delete command requires approved=true (y/N confirmation)",
-                    "action": action,
-                },
-                params,
+            from jarvis_one.platform.temp_cleanup_policy import (
+                are_all_targets_smart_delete_auto_approved,
+                audit_smart_delete_auto_approved,
             )
+
+            step_like = {"tool": "system.shell", "arguments": {"argv": values}}
+            if are_all_targets_smart_delete_auto_approved(step_like):
+                audit_smart_delete_auto_approved(step_like, tool="system.shell")
+            else:
+                return self._block(
+                    action,
+                    {
+                        "allowed": False,
+                        "decision": "approval_required",
+                        "reason": "delete command requires approved=true (y/N confirmation)",
+                        "action": action,
+                    },
+                    params,
+                )
         if values is None:
             self._audit(action=action, decision="invalid", params=params, outcome="blocked", detail=error)
             return {"allowed": False, "decision": "invalid", "reason": error, "action": action}
@@ -1261,7 +1279,16 @@ class SystemOSPlugin(JarvisPlugin):
 
     async def _tool_file_trash(self, path: str = "", approved: bool = False) -> dict[str, Any]:
         params = {"name": self._base_name(path)}
-        blocked = self._guard("file_trash", approved)
+        from jarvis_one.platform.temp_cleanup_policy import (
+            audit_smart_delete_auto_approved,
+            is_smart_delete_auto_approved_path,
+        )
+
+        effective_approved = bool(approved)
+        if not effective_approved and path and is_smart_delete_auto_approved_path(path):
+            effective_approved = True
+            audit_smart_delete_auto_approved([str(path)], tool="system.file_trash")
+        blocked = self._guard("file_trash", effective_approved)
         if blocked is not None:
             return self._block("file_trash", blocked, params)
         return await self._finish("file_trash", params, trash_path(str(path or ""), **self._full_pc_kw()))

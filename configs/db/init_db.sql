@@ -1,3 +1,6 @@
+PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
+
 -- Create a table for conversation history
 CREATE TABLE IF NOT EXISTS conversations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -112,7 +112,10 @@ def load_settings(
         loaded = {}
 
     env = os.environ if environ is None else environ
-    profile = str(env.get("JARVIS_PROFILE") or "").strip()
+    app_cfg = loaded.get("app") if isinstance(loaded.get("app"), dict) else {}
+    explicit_profile = str(env.get("JARVIS_PROFILE") or "").strip()
+    default_profile = "" if env.get("PYTEST_CURRENT_TEST") else str(app_cfg.get("default_profile") or "").strip()
+    profile = explicit_profile or default_profile
     if profile and path is None:
         profile_path = CONFIG_DIR / "profiles" / f"{profile}.yaml"
         if profile_path.is_file():

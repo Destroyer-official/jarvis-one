@@ -242,3 +242,219 @@ def audit_unattended_temp_cleanup(
         )
         records.append(record)
     return records
+
+
+_CACHE_DIR_NAMES = frozenset({
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    ".cache",
+})
+_CACHE_EXTS = frozenset({".pyc", ".pyo"})
+_TEMP_EXTS = frozenset({".tmp", ".temp"})
+
+
+def _all_temp_roots() -> list[Path]:
+    """Return canonical roots for %TEMP%, %TMP%, tempfile.gettempdir(), and C:\\Windows\\Temp."""
+    roots = _temp_roots()
+    seen = set(roots)
+    for extra in (r"C:\Windows\Temp", "/tmp"):
+        try:
+            resolved = Path(extra).resolve(strict=False)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            roots.append(resolved)
+    return roots
+
+
+def _is_within_temp_or_pytest_root(resolved: Path, *, treat_as_home: Optional[Path] = None) -> bool:
+    """Return True when ``resolved`` is strictly inside %TEMP%, C:\\Windows\\Temp, or artifacts/pytest-ci-tmp*."""
+    if treat_as_home is not None:
+        try:
+            home_res = treat_as_home.resolve(strict=False)
+            if resolved == home_res or home_res in resolved.parents:
+                return False
+        except (OSError, ValueError, RuntimeError):
+            pass
+    for root in _all_temp_roots():
+        try:
+            rel = resolved.relative_to(root)
+        except ValueError:
+            continue
+        if rel.parts:
+            return True
+
+    try:
+        artifacts_root = (REPO_ROOT / "artifacts").resolve(strict=False)
+        rel_art = resolved.relative_to(artifacts_root)
+    except (OSError, ValueError, RuntimeError):
+        rel_art = None
+    if rel_art is not None and rel_art.parts and rel_art.parts[0].lower().startswith("pytest-ci-tmp"):
+        return True
+    return False
+
+
+def _is_cache_or_build_junk(resolved: Path) -> bool:
+    """Return True when ``resolved`` is cache/build junk (__pycache__, .pytest_cache, *.pyc, etc.)."""
+    name_low = resolved.name.lower()
+    if name_low in _CACHE_DIR_NAMES or resolved.suffix.lower() in _CACHE_EXTS:
+        return True
+    parts_low = [p.lower() for p in resolved.parts]
+    if any(p in _CACHE_DIR_NAMES for p in parts_low):
+        return True
+    for i in range(len(parts_low) - 1):
+        pair = (parts_low[i], parts_low[i + 1])
+        if pair in {("node_modules", ".cache"), ("pip", "cache"), ("uv", "cache")}:
+            return True
+    if any(p in {"npm-cache", "_cacache", "pip-cache", "uv-cache"} for p in parts_low):
+        return True
+    return False
+
+
+def _has_symlink_escape(raw_path: Path, resolved: Path) -> bool:
+    """Return True if ``raw_path`` is a symlink/junction whose resolved target is outside temp/cache."""
+    try:
+        if raw_path.is_symlink():
+            return not (_is_within_temp_or_pytest_root(resolved) or _is_cache_or_build_junk(resolved))
+        # Also check parent components for junctions/symlinks on Windows
+        cur = raw_path
+        for _ in range(len(raw_path.parts)):
+            if cur.is_symlink():
+                return not (_is_within_temp_or_pytest_root(resolved) or _is_cache_or_build_junk(resolved))
+            if cur.parent == cur:
+                break
+            cur = cur.parent
+    except OSError:
+        return True
+    return False
+
+
+def is_smart_delete_auto_approved_path(
+    path_str: str | Path,
+    *,
+    treat_as_home: Optional[Path] = None,
+) -> bool:
+    """Smart-delete-only policy: auto-approve ONLY empty dirs, 0-byte files, cache junk, or canonical temp files."""
+    if not isinstance(path_str, (str, Path)):
+        return False
+    raw = str(path_str).strip()
+    if not raw or "\x00" in raw or "*" in raw or "?" in raw:
+        return False
+
+    expanded = _expand_path_vars(raw)
+    if "%" in expanded or _PWSH_ENV_RE.search(expanded):
+        return False
+
+    raw_path = Path(expanded)
+    if not raw_path.is_absolute():
+        raw_path = REPO_ROOT / raw_path
+
+    try:
+        resolved = raw_path.resolve(strict=False)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+    # Block symlink/junction escapes pointing outside temp/cache
+    if _has_symlink_escape(raw_path, resolved):
+        return False
+
+    # Never auto-approve drive roots, repo root, or user home root
+    try:
+        if resolved.parent == resolved or resolved == REPO_ROOT.resolve(strict=False) or resolved == Path.home().resolve(strict=False):
+            return False
+    except OSError:
+        return False
+
+    # 1. Temp & scratch files strictly inside %TEMP%, C:\Windows\Temp, artifacts/pytest-ci-tmp*, or *.tmp/*.temp
+    if _is_within_temp_or_pytest_root(resolved, treat_as_home=treat_as_home):
+        return True
+    if resolved.suffix.lower() in _TEMP_EXTS and not raw_path.is_symlink():
+        return True
+
+    # 2. Cache & build junk
+    if _is_cache_or_build_junk(resolved):
+        return True
+
+    # 3. Empty directories (is_dir with 0 entries) or 0-byte files (is_file with st_size == 0)
+    try:
+        if resolved.is_symlink():
+            return False
+        if resolved.is_dir():
+            return next(resolved.iterdir(), None) is None
+        if resolved.is_file():
+            return resolved.stat().st_size == 0
+    except OSError:
+        return False
+
+    return False
+
+
+def _expand_wildcard_targets(cmd_targets: list[str]) -> Optional[list[Path]]:
+    """Expand wildcard patterns into concrete paths; returns None if a wildcard matches nothing or is invalid."""
+    import glob
+
+    expanded_paths: list[Path] = []
+    for raw in cmd_targets:
+        expanded = _expand_path_vars(raw)
+        if "%" in expanded or _PWSH_ENV_RE.search(expanded):
+            return None
+        if "*" in expanded or "?" in expanded:
+            p = Path(expanded)
+            pattern = str(p if p.is_absolute() else (REPO_ROOT / p))
+            matches = [Path(m) for m in glob.glob(pattern, recursive=False)]
+            if not matches:
+                return None
+            expanded_paths.extend(matches)
+        else:
+            expanded_paths.append(Path(expanded))
+    return expanded_paths
+
+
+def are_all_targets_smart_delete_auto_approved(step: Any) -> bool:
+    """Return True ONLY when every resolved target in ``step`` satisfies the smart-delete-only policy."""
+    targets = extract_delete_targets(step)
+    if not targets:
+        return False
+    resolved_targets = _expand_wildcard_targets(targets)
+    if not resolved_targets:
+        return False
+    return all(is_smart_delete_auto_approved_path(t) for t in resolved_targets)
+
+
+def audit_smart_delete_auto_approved(
+    targets_or_step: Any,
+    *,
+    tool: str = "smart_delete",
+    audit_log: Optional[SecurityAuditLog] = None,
+) -> list[dict[str, Any]]:
+    """Record every path auto-approved by smart_delete via ``SecurityAuditLog``."""
+    if isinstance(targets_or_step, (list, tuple)):
+        targets = [str(t) for t in targets_or_step if str(t).strip()]
+        tool_name = tool
+    else:
+        targets = extract_delete_targets(targets_or_step)
+        tool_name = (
+            str(targets_or_step.get("tool") or tool)
+            if isinstance(targets_or_step, Mapping)
+            else str(getattr(targets_or_step, "tool", tool) or tool)
+        )
+    if not targets:
+        return []
+    log = audit_log or _get_default_audit_log()
+    records: list[dict[str, Any]] = []
+    for raw_target in targets:
+        resolved = resolve_temp_candidate(raw_target)
+        record = log.write(
+            tool=tool_name,
+            decision="allow_smart_delete",
+            source="smart_delete_policy",
+            arguments={"path": str(resolved) if resolved is not None else raw_target},
+            outcome="allowed",
+            detail="auto-approved under smart-delete-only policy (empty/cache/temp)",
+            scope="smart_delete",
+        )
+        records.append(record)
+    return records

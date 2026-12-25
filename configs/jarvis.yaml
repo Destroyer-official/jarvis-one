@@ -8,6 +8,7 @@
 app:
   name: JARVIS ONE
   environment: development
+  default_profile: assistant
   locale: en
   timezone: UTC
 
@@ -31,9 +32,13 @@ memory:
   consolidation_interval: 300
   semantic_store: data/storage
   db_path: data/db/assistant.db
-  embedding_model: models/jarvis/memory_embedder  # local path only
+  embedding_provider: llama_swap
+  embedding_model: embedder
+  embedding_base_url: http://127.0.0.1:8080/v1
+  local_embedding_fallback: false                 # opt-in only; models/jarvis/memory_embedder is never auto-loaded at boot
   allow_model_download: false                     # opt in to Hugging Face
-  rerank_enabled: true                            # BM25+RRF fusion then CrossEncoder (lazy, local weights)
+  rerank_enabled: true                            # BM25+RRF fusion then llama-swap /v1/rerank
+  rerank_provider: llama_swap
   rerank_overfetch: 3
 
 safety:
@@ -43,6 +48,8 @@ safety:
 
 orchestrator:
   delete_only_approval: true
+  max_steps: 20
+  max_replans: 3
   activity_timeline_enabled: true
   activity_timeline_interval_s: 20
   activity_timeline_retention_days: 14
@@ -127,19 +134,19 @@ model_backends:
       kind: gguf
       model: LFM3-1.7B-QAD-Q4_0.gguf
       path: models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf
-      n_ctx: 4096
+      n_ctx: 8192
     # Everyday smart conversation & general knowledge (shares Qwen3.5-4B Q4_K_M in non-thinking mode):
     - name: gguf-local
       kind: gguf
       model: Qwen3.5-4B-Q4_K_M.gguf
       path: models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      n_ctx: 4096
+      n_ctx: 8192
     # Master agentic planner, tool-caller & high-knowledge brain (Qwen3.5-4B Q4_K_M, ~2.61 GB):
     - name: gguf-brain
       kind: gguf
       model: Qwen3.5-4B-Q4_K_M.gguf
       path: models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      n_ctx: 4096
+      n_ctx: 8192
     # Coding & logic specialist (MiniCPM5-2B Q4_K_M, ~1.49 GB, 70.8% MMLU-Pro, 21.9% low hallucination):
     - name: gguf-coder
       kind: gguf
@@ -187,7 +194,9 @@ plugins:
 # Plugin refuses every inbound fail-closed unless JARVIS_GATEWAY_TOKEN (or
 # gateway.auth_token) is set. Empty allow_from = deny everyone. Put your own
 # phone number (digits only, E.164 without '+') here AND in the bridge env
-# JARVIS_WHATSAPP_ALLOW. See integrations/whatsapp-bridge/README.md.
+# JARVIS_WHATSAPP_ALLOW. You can also override allow_from / self_number via
+# JARVIS__WHATSAPP__ALLOW_FROM / JARVIS__WHATSAPP__SELF_NUMBER in .env.
+# See integrations/whatsapp-bridge/README.md.
 whatsapp:
   enabled: true
   allow_from: ["919064140129"]  # owner's personal number (digits only)
