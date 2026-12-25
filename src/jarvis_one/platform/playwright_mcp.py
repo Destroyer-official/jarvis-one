@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import signal
 import sys
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -22,6 +25,9 @@ from urllib.parse import urlparse
 
 from jarvis_one.platform.paths import DATA_DIR, REPO_ROOT
 
+DEFAULT_IDLE_TIMEOUT_SECONDS = 120.0
+CLOSE_TIMEOUT_SECONDS = 5.0
+
 _STATE: dict[str, Any] = {
     "pw": None,
     "browser": None,
@@ -29,8 +35,177 @@ _STATE: dict[str, Any] = {
     "page": None,
     "tabs": [],
     "active_tab": 0,
+    "last_activity": 0.0,
+    "reaper_task": None,
+    "child_pids": set(),
 }
 PLAYWRIGHT_PIN = "playwright>=1.40,<2"
+
+
+def _get_idle_timeout_seconds(override: Optional[float] = None) -> float:
+    if override is not None:
+        return max(0.01, float(override))
+    raw = os.environ.get("JARVIS_PLAYWRIGHT_IDLE_TIMEOUT_S", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_IDLE_TIMEOUT_SECONDS
+
+
+def _touch_activity() -> float:
+    now = time.monotonic()
+    _STATE["last_activity"] = now
+    return now
+
+
+def _has_active_browser() -> bool:
+    return any(
+        _STATE.get(key) is not None
+        for key in ("browser", "context", "page", "pw")
+    )
+
+
+def _snapshot_child_pids() -> set[int]:
+    """Return PIDs of all current descendant processes of this worker."""
+    try:
+        import psutil
+
+        proc = psutil.Process(os.getpid())
+        return {child.pid for child in proc.children(recursive=True) if child.pid != os.getpid()}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _extract_object_pids(*objs: Any) -> set[int]:
+    pids: set[int] = set()
+    self_pid = os.getpid()
+    for obj in objs:
+        if obj is None:
+            continue
+        for attr in ("pid", "process_id"):
+            val = getattr(obj, attr, None)
+            if isinstance(val, int) and val > 0 and val != self_pid:
+                pids.add(val)
+        proc = getattr(obj, "process", None)
+        if proc is not None:
+            val = getattr(proc, "pid", None)
+            if isinstance(val, int) and val > 0 and val != self_pid:
+                pids.add(val)
+        try:
+            transport_proc = obj._impl_obj._connection._transport._proc  # noqa: SLF001
+            val = getattr(transport_proc, "pid", None)
+            if isinstance(val, int) and val > 0 and val != self_pid:
+                pids.add(val)
+        except Exception:  # noqa: BLE001
+            pass
+    return pids
+
+
+def _sweep_orphan_pids(pids: Optional[set[int]] = None) -> list[int]:
+    """Terminate and reap any leftover child Chromium / Playwright driver PIDs."""
+    target_pids = {
+        int(pid)
+        for pid in (pids if pids is not None else (_STATE.get("child_pids") or ()))
+        if isinstance(pid, int) and pid > 0 and pid != os.getpid()
+    }
+    _STATE["child_pids"] = set()
+    if not target_pids:
+        return []
+
+    swept: list[int] = []
+    try:
+        import psutil
+
+        procs_by_pid: dict[int, Any] = {}
+        for pid in target_pids:
+            try:
+                proc = psutil.Process(pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+            procs_by_pid[proc.pid] = proc
+            try:
+                for child in proc.children(recursive=True):
+                    if child.pid != os.getpid():
+                        procs_by_pid[child.pid] = child
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+
+        if not procs_by_pid:
+            return []
+
+        targets = list(procs_by_pid.values())
+        for proc in targets:
+            try:
+                proc.terminate()
+                swept.append(proc.pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+
+        _, alive = psutil.wait_procs(targets, timeout=0.5)
+        for proc in alive:
+            try:
+                proc.kill()
+                if proc.pid not in swept:
+                    swept.append(proc.pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        return sorted(set(swept))
+    except ImportError:
+        for pid in sorted(target_pids):
+            try:
+                os.kill(pid, signal.SIGTERM)
+                swept.append(pid)
+            except OSError:
+                pass
+        return swept
+
+
+async def _idle_reaper_loop(
+    idle_timeout: Optional[float] = None,
+    check_interval: Optional[float] = None,
+) -> None:
+    timeout = _get_idle_timeout_seconds(idle_timeout)
+    interval = (
+        max(0.01, float(check_interval))
+        if check_interval is not None
+        else min(5.0, max(0.05, timeout / 4.0))
+    )
+    try:
+        while True:
+            await asyncio.sleep(interval)
+            if not _has_active_browser():
+                continue
+            last_activity = float(_STATE.get("last_activity") or 0.0)
+            if last_activity <= 0.0:
+                continue
+            if (time.monotonic() - last_activity) >= timeout:
+                await _close_browser()
+    except asyncio.CancelledError:
+        return
+
+
+def ensure_idle_reaper(
+    idle_timeout: Optional[float] = None,
+    check_interval: Optional[float] = None,
+) -> Optional[asyncio.Task[Any]]:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    existing = _STATE.get("reaper_task")
+    if (
+        isinstance(existing, asyncio.Task)
+        and not existing.done()
+        and existing.get_loop() is loop
+    ):
+        return existing
+    task = loop.create_task(_idle_reaper_loop(idle_timeout=idle_timeout, check_interval=check_interval))
+    _STATE["reaper_task"] = task
+    return task
 
 
 def _validate_browser_url(url: str) -> Optional[str]:
@@ -60,6 +235,7 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
     except Exception as exc:  # noqa: BLE001
         return None, f"playwright package unavailable: {exc}"
 
+    before_pids = _snapshot_child_pids()
     try:
         pw = await async_playwright().start()
         browser = None
@@ -75,7 +251,14 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
                 last_err = exc
                 continue
         if browser is None:
-            await pw.stop()
+            startup_failed = False
+            try:
+                await asyncio.wait_for(pw.stop(), timeout=CLOSE_TIMEOUT_SECONDS)
+            except Exception:  # noqa: BLE001
+                startup_failed = True
+            finally:
+                if startup_failed:
+                    _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw))
             return None, f"could not launch Chromium/Chrome/Edge: {last_err}"
         try:
             context = None
@@ -85,28 +268,43 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
             else:
                 page = await browser.new_page(viewport={"width": width, "height": height})
         except Exception as exc:  # noqa: BLE001
+            cleanup_failed = False
             try:
-                await browser.close()
-            except Exception:  # noqa: BLE001
-                pass
-            await pw.stop()
+                for handle, method in ((browser, "close"), (pw, "stop")):
+                    try:
+                        await asyncio.wait_for(getattr(handle, method)(), timeout=CLOSE_TIMEOUT_SECONDS)
+                    except Exception:  # noqa: BLE001
+                        cleanup_failed = True
+            finally:
+                if cleanup_failed:
+                    _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw, browser))
             return None, f"could not open browser page: {exc}"
+        after_pids = _snapshot_child_pids()
+        tracked = set(_STATE.get("child_pids") or ())
+        tracked.update(after_pids - before_pids)
+        tracked.update(_extract_object_pids(pw, browser, context, page))
         _STATE["pw"] = pw
         _STATE["browser"] = browser
         _STATE["context"] = context
         _STATE["page"] = page
         _STATE["tabs"] = [page]
         _STATE["active_tab"] = 0
+        _STATE["child_pids"] = tracked
+        _touch_activity()
+        ensure_idle_reaper()
         return page, None
     except Exception as exc:  # noqa: BLE001
         return None, f"browser startup failed: {exc}"
 
 
-async def _close_browser() -> dict[str, Any]:
+async def _close_browser(close_timeout: float = CLOSE_TIMEOUT_SECONDS) -> dict[str, Any]:
     page = _STATE.pop("page", None)
     browser = _STATE.pop("browser", None)
     context = _STATE.pop("context", None)
     pw = _STATE.pop("pw", None)
+    tracked_pids = set(_STATE.get("child_pids") or ())
+    tracked_pids.update(_extract_object_pids(pw, browser, context, page))
+    reaper_task = _STATE.get("reaper_task")
     _STATE.update({
         "pw": None,
         "browser": None,
@@ -114,19 +312,43 @@ async def _close_browser() -> dict[str, Any]:
         "page": None,
         "tabs": [],
         "active_tab": 0,
+        "reaper_task": reaper_task,
+        "child_pids": set(),
     })
-    for handle, method in ((page, "close"), (context, "close"), (browser, "close"), (pw, "stop")):
-        if handle is not None:
+
+    close_failed = False
+    timed_out = False
+    swept_pids: list[int] = []
+    try:
+        for handle, method in ((page, "close"), (context, "close"), (browser, "close"), (pw, "stop")):
+            if handle is None:
+                continue
+            fn = getattr(handle, method, None)
+            if fn is None:
+                continue
             try:
-                await getattr(handle, method)()
+                await asyncio.wait_for(fn(), timeout=close_timeout)
+            except asyncio.TimeoutError:
+                close_failed = True
+                timed_out = True
             except Exception:  # noqa: BLE001
-                pass
-    return {"ok": True, "closed": True}
+                close_failed = True
+    finally:
+        if close_failed and tracked_pids:
+            swept_pids = _sweep_orphan_pids(tracked_pids)
+    return {
+        "ok": True,
+        "closed": True,
+        "timed_out": timed_out,
+        "swept_pids": swept_pids,
+    }
 
 
 async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    _touch_activity()
     if name == "browser_close":
         return await _close_browser()
+    ensure_idle_reaper()
     if name == "browser_new_tab":
         page, err = await _ensure_page(
             width=max(320, min(int(args.get("width") or 1280), 3840)),
@@ -491,10 +713,18 @@ def build_server() -> Server:
 
 async def _run() -> None:
     server = build_server()
+    reaper = ensure_idle_reaper()
     try:
         async with stdio_server() as (read_stream, write_stream):
             await server.run(read_stream, write_stream, server.create_initialization_options())
     finally:
+        if reaper is not None and not reaper.done():
+            reaper.cancel()
+            try:
+                await reaper
+            except asyncio.CancelledError:
+                pass
+        _STATE["reaper_task"] = None
         await _close_browser()
 
 

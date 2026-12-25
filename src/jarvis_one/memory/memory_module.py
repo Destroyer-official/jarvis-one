@@ -66,9 +66,11 @@ class MemoryModule:
     - Knowledge graph for entity relationships
     """
     
-    def __init__(self, persist_directory: str, embedding_model_path: str, 
+    def __init__(self, persist_directory: str, embedding_model_path: str = "", 
                  buffer_size: int = 20, collections_config: Dict = None,
-                 reranker_model_path: Optional[str] = None):
+                 reranker_model_path: Optional[str] = None,
+                 embedding_base_url: Optional[str] = None,
+                 allow_local_fallback: bool = False):
         """
         Initialize the Memory Module.
         
@@ -112,11 +114,16 @@ class MemoryModule:
             self.collections_config["code_snippets"]
         )
         
-        # Load embedding model
+        # Load embedding model (defaults to lazy HTTP client; never eagerly imports torch)
         print(" Loading embeddings...", end="", flush=True)
+        embed_kwargs: Dict[str, Any] = {"trust_remote_code": True}
+        if embedding_base_url:
+            embed_kwargs["base_url"] = embedding_base_url
+        if allow_local_fallback:
+            embed_kwargs["allow_local_fallback"] = True
         self.embedding_model = load_sentence_transformer(
             embedding_model_path,
-            trust_remote_code=True,
+            **embed_kwargs,
         )
         
         # Short-term buffer (deque for efficient operations)

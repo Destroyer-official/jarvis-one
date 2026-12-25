@@ -11,12 +11,6 @@ import logging
 from typing import Any, Optional
 
 import numpy as np
-import torch
-
-try:
-    import torchaudio
-except Exception:  # noqa: BLE001 — only needed for resampling; voice extra
-    torchaudio = None
 
 from jarvis_one.platform.voice import AudioChunk, SAMPLE_RATE
 from jarvis_one.platform.voice_providers import VADProvider
@@ -78,6 +72,13 @@ class VADPlugin(VADProvider):
         if self.model is None:
             return True  # assume speech if VAD unavailable
         try:
+            import torch
+
+            try:
+                import torchaudio
+            except Exception:  # noqa: BLE001 — only needed for resampling; voice extra
+                torchaudio = None
+
             samples = np.asarray(chunk.samples, dtype=np.float32)
             if samples.ndim > 1:
                 samples = samples.mean(axis=1)

@@ -91,3 +91,16 @@ def test_llama_swap_readiness_accepts_a_slow_local_response(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
 
     assert compat._llama_swap_embedder_ready("http://127.0.0.1:8080/v1") is True
+
+
+def test_auto_mode_returns_lazy_http_client_with_base_url_even_when_unready(monkeypatch, tmp_path):
+    import jarvis_one.memory.embedding_compat as compat
+
+    base_url = f"http://127.0.0.1:18090/{tmp_path.name}/v1"
+    monkeypatch.setenv("JARVIS_EMBEDDER_MODE", "auto")
+    monkeypatch.setattr(compat, "_llama_swap_embedder_ready", lambda *_args, **_kwargs: False)
+
+    client = compat.load_sentence_transformer(tmp_path / "unused", base_url=base_url)
+
+    assert isinstance(client, compat.LlamaSwapEmbeddingClient)
+    assert client.base_url == base_url.rstrip("/")

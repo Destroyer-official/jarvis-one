@@ -94,10 +94,9 @@ try:
     from jarvis_one.skills.web_scraper import WebScraper
 except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
     _import_failures["jarvis_one.skills.web_scraper"] = str(exc)
-try:
-    from jarvis_one.ui.ambient_audio import AmbientAudioMonitor
-except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
-    _import_failures["jarvis_one.ui.ambient_audio"] = str(exc)
+# Lazy-loaded only when voice.enabled and voice.microphone_enabled are both true
+# so disabled ambient audio never pulls `torch` into gateway startup RSS.
+AmbientAudioMonitor = None  # type: ignore[assignment]
 try:
     from jarvis_one.core.information_capture import InformationCapture
 except Exception as exc:  # noqa: BLE001 - legacy optional module; record, never crash boot
@@ -365,6 +364,11 @@ class FinalSystemIntegration:
             archived = []
 
             for attr_name, import_path, class_name in self.MODULE_SPECS:
+                skip_reason = self._module_skip_reason(attr_name)
+                if skip_reason is not None:
+                    self.status.disabled_modules[attr_name] = skip_reason
+                    self.logger.info(f"  {attr_name} disabled: {skip_reason}")
+                    continue
                 try:
                     module = importlib.import_module(import_path)
                     cls = getattr(module, class_name)
@@ -376,11 +380,6 @@ class FinalSystemIntegration:
 
             # Initialize available modules
             for attr_name, cls in available:
-                skip_reason = self._module_skip_reason(attr_name)
-                if skip_reason is not None:
-                    self.status.disabled_modules[attr_name] = skip_reason
-                    self.logger.info(f"  {attr_name} disabled: {skip_reason}")
-                    continue
                 self.status.total_modules += 1
                 try:
                     self.logger.info(f"  Initializing {attr_name}...")

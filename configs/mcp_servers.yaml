@@ -25,7 +25,7 @@ servers:
     command: __python__
     args: ["-m", "jarvis_one.platform.playwright_mcp"]
     enabled: true
-    auto_connect: false
+    auto_connect: true
     timeout: 30
 
   - name: burp

@@ -43,6 +43,7 @@ from jarvis_one.platform.system_ops import (
     default_apps_info,
     defender_status,
     displays_info,
+    edit_text_file,
     execute_power,
     fonts_info,
     get_appearance,
@@ -550,6 +551,22 @@ class SystemOSPlugin(JarvisPlugin):
                         "all_occurrences": {"type": "boolean"},
                     },
                     "required": ["path", "target", "replacement"],
+                },
+                safety="caution",
+                category="system",
+            ),
+            ToolSpec(
+                "system.file_edit",
+                "Exact unique search-and-replace edit for a UTF-8 file with syntax validation and undo snapshot.",
+                self._tool_file_edit,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "old_str": {"type": "string"},
+                        "new_str": {"type": "string"},
+                    },
+                    "required": ["path", "old_str", "new_str"],
                 },
                 safety="caution",
                 category="system",
@@ -1385,6 +1402,30 @@ class SystemOSPlugin(JarvisPlugin):
             "file_patch",
             params,
             patch_text_file(str(path or ""), str(target or ""), str(replacement or ""), all_occurrences=bool(all_occurrences), **self._full_pc_kw()),
+        )
+
+    async def _tool_file_edit(
+        self,
+        path: str = "",
+        old_str: str = "",
+        new_str: str = "",
+        run_id: str = "manual",
+        approved: bool = False,
+    ) -> dict[str, Any]:
+        params = {"name": self._base_name(path)}
+        blocked = self._guard("file_edit", approved)
+        if blocked is not None:
+            return self._block("file_edit", blocked, params)
+        return await self._finish(
+            "file_edit",
+            params,
+            edit_text_file(
+                str(path or ""),
+                str(old_str or ""),
+                str(new_str if new_str is not None else ""),
+                run_id=str(run_id or "manual"),
+                **self._full_pc_kw(),
+            ),
         )
 
     async def _tool_lint(self, path: str = "src") -> dict[str, Any]:

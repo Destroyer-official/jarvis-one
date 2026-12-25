@@ -9,11 +9,11 @@ Scans the repository for:
   4. A per-project file/line inventory.
 
 Writes:
-  docs/BASELINE.md   — human-readable report
-  docs/baseline.json — machine-readable snapshot
+  docs/BASELINE.md         — human-readable report
+  docs/reports/baseline.json — machine-readable snapshot
 
 Usage:
-  python scripts/baseline_audit.py
+  python scripts/dev/baseline_audit.py
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT_MD = ROOT / "docs" / "BASELINE.md"
-OUT_JSON = ROOT / "docs" / "baseline.json"
+OUT_JSON = ROOT / "docs" / "reports" / "baseline.json"
 
 SKIP_PARTS = {
     ".git", ".venv", "venv", "jarvis_env", "my_jarvis_models", "models",

@@ -1,387 +1,594 @@
 {
-  "generated_at": "2026-12-12T14:51:41.140723+00:00",
+  "generated_at": "2026-12-17T11:22:40.422264+00:00",
   "interpreter": {
-    "version": "3.15.2",
-    "executable": "D:\\program_software\\sdks\\Python315\\python.exe",
+    "version": "3.12.16",
+    "executable": "D:\\code\\Side_projects\\ai\\artifacts\\venv\\Scripts\\python.exe",
     "platform": "win32"
   },
   "inventory": {
-    "personal_assistance/src": {
-      "py_files": 132,
-      "lines": 63009,
-      "parsed": 132
-    },
-    "apps": {
-      "py_files": 18,
-      "lines": 4133,
-      "parsed": 18
-    },
-    "src": {
-      "py_files": 4,
-      "lines": 198,
-      "parsed": 4
+    "src/jarvis_one": {
+      "py_files": 235,
+      "lines": 95807,
+      "parsed": 235
     },
     "scripts": {
-      "py_files": 15,
-      "lines": 2984,
-      "parsed": 15
+      "py_files": 25,
+      "lines": 5664,
+      "parsed": 25
     },
-    "AGI/AVIS": {
-      "py_files": 10,
-      "lines": 1862,
-      "parsed": 10
-    },
-    "AGI/retry_automation": {
-      "py_files": 15,
-      "lines": 1620,
-      "parsed": 15
-    },
-    "burp_ai": {
+    "integrations": {
       "py_files": 0,
       "lines": 0,
       "parsed": 0
-    },
-    "tts/Spark-TTS": {
-      "py_files": 27,
-      "lines": 5650,
-      "parsed": 27
     }
   },
   "syntax_errors": [],
   "unresolved_first_party": {
-    "personal_assistance/src": [
+    "src/jarvis_one": [
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\agents\\agent_factory.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\agents\\agent_factory.py"
       },
       {
-        "module": "core.enums",
-        "file": "personal_assistance\\src\\agents\\agent_factory.py"
+        "module": "jarvis_one.core.enums",
+        "file": "src\\jarvis_one\\agents\\agent_factory.py"
       },
       {
-        "module": "core.model_coordinator",
-        "file": "personal_assistance\\src\\agents\\agent_factory.py"
+        "module": "jarvis_one.core.model_coordinator",
+        "file": "src\\jarvis_one\\agents\\agent_factory.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\agents\\agent_factory.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\agents\\agent_factory.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\agents\\manager_agent.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\agents\\manager_agent.py"
       },
       {
-        "module": "core.enums",
-        "file": "personal_assistance\\src\\agents\\manager_agent.py"
+        "module": "jarvis_one.core.enums",
+        "file": "src\\jarvis_one\\agents\\manager_agent.py"
       },
       {
-        "module": "core.afl_system",
-        "file": "personal_assistance\\src\\agents\\prompt_editor_agent.py"
+        "module": "jarvis_one.core.afl_system",
+        "file": "src\\jarvis_one\\agents\\prompt_editor_agent.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\agents\\worker_agents.py"
       },
       {
-        "module": "core.enums",
-        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+        "module": "jarvis_one.core.enums",
+        "file": "src\\jarvis_one\\agents\\worker_agents.py"
       },
       {
-        "module": "core.model_loader",
-        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+        "module": "jarvis_one.core.model_loader",
+        "file": "src\\jarvis_one\\agents\\worker_agents.py"
       },
       {
-        "module": "core.model_loader",
-        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+        "module": "jarvis_one.core.model_loader",
+        "file": "src\\jarvis_one\\agents\\worker_agents.py"
       },
       {
-        "module": "core.model_loader",
-        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+        "module": "jarvis_one.core.model_loader",
+        "file": "src\\jarvis_one\\agents\\worker_agents.py"
       },
       {
-        "module": "core.model_loader",
-        "file": "personal_assistance\\src\\agents\\worker_agents.py"
+        "module": "jarvis_one.core.model_loader",
+        "file": "src\\jarvis_one\\agents\\worker_agents.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\core\\error_recovery.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\core\\error_recovery.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\core\\error_recovery.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\core\\error_recovery.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\core\\error_recovery.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\core\\error_recovery.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\core\\error_recovery.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\core\\error_recovery.py"
       },
       {
-        "module": "src.core.autonomous_core",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.autonomous_core",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.environmental_monitor",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.environmental_monitor",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.decision_engine",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.decision_engine",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.pattern_learner",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.pattern_learner",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.autonomous_task_queue",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.autonomous_task_queue",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.information_capture",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.information_capture",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.omniscient_access",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.omniscient_access",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.safety.security_stealth",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.safety.security_stealth",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.content_creator",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.content_creator",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.predictive_execution",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.predictive_execution",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.task_takeover",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.task_takeover",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.safety.system_domination",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.safety.system_domination",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.autonomous_communication",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.autonomous_communication",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.self_deployment",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.core.self_deployment",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.memory.persistence_manager",
-        "file": "personal_assistance\\src\\core\\final_integration.py"
+        "module": "jarvis_one.memory.persistence_manager",
+        "file": "src\\jarvis_one\\core\\final_integration.py"
       },
       {
-        "module": "src.core.agentic_loop_orchestrator",
-        "file": "personal_assistance\\src\\core\\jarvis.py"
+        "module": "jarvis_one.core.agentic_loop_orchestrator",
+        "file": "src\\jarvis_one\\core\\jarvis.py"
       },
       {
-        "module": "src.core.autonomous_core",
-        "file": "personal_assistance\\src\\core\\jarvis.py"
+        "module": "jarvis_one.core.autonomous_core",
+        "file": "src\\jarvis_one\\core\\jarvis.py"
       },
       {
-        "module": "src.core.autonomous_core",
-        "file": "personal_assistance\\src\\core\\jarvis.py"
+        "module": "jarvis_one.core.autonomous_core",
+        "file": "src\\jarvis_one\\core\\jarvis.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\core\\jarvis_wrappers.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\core\\jarvis_wrappers.py"
       },
       {
-        "module": "core.enums",
-        "file": "personal_assistance\\src\\core\\jarvis_wrappers.py"
+        "module": "jarvis_one.core.enums",
+        "file": "src\\jarvis_one\\core\\jarvis_wrappers.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\core\\jarvis_wrappers.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\core\\jarvis_wrappers.py"
       },
       {
-        "module": "core.enums",
-        "file": "personal_assistance\\src\\core\\jarvis_wrappers.py"
+        "module": "jarvis_one.core.enums",
+        "file": "src\\jarvis_one\\core\\jarvis_wrappers.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\core\\verification.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\core\\verification.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\core\\verification.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\core\\verification.py"
       },
       {
-        "module": "agents.autonomous_executor.enhanced_safety_filter",
-        "file": "personal_assistance\\src\\safety\\safety_integration.py"
+        "module": "jarvis_one.agents.autonomous_executor.enhanced_safety_filter",
+        "file": "src\\jarvis_one\\safety\\safety_integration.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\safety\\safety_integration.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\safety\\safety_integration.py"
       },
       {
-        "module": "core.models",
-        "file": "personal_assistance\\src\\safety\\safety_integration.py"
+        "module": "jarvis_one.core.models",
+        "file": "src\\jarvis_one\\safety\\safety_integration.py"
       },
       {
-        "module": "core.enums",
-        "file": "personal_assistance\\src\\safety\\safety_integration.py"
+        "module": "jarvis_one.core.enums",
+        "file": "src\\jarvis_one\\safety\\safety_integration.py"
+      }
+    ],
+    "scripts": [
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\acceptance\\test_burp_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\acceptance\\test_burp_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.security_burp.plugin",
+        "file": "scripts\\acceptance\\test_burp_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\acceptance\\test_desktop_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\acceptance\\test_desktop_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.automation_desktop.plugin",
+        "file": "scripts\\acceptance\\test_desktop_real.py"
+      },
+      {
+        "module": "jarvis_one.platform",
+        "file": "scripts\\acceptance\\test_forge_mcp_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\acceptance\\test_forge_mcp_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.model_router",
+        "file": "scripts\\acceptance\\test_forge_mcp_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\acceptance\\test_forge_mcp_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.registry",
+        "file": "scripts\\acceptance\\test_forge_mcp_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.settings",
+        "file": "scripts\\acceptance\\test_forge_mcp_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.plugin_forge.plugin",
+        "file": "scripts\\acceptance\\test_forge_mcp_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\acceptance\\test_media_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\acceptance\\test_media_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.vision_yolo.plugin",
+        "file": "scripts\\acceptance\\test_media_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.stt_whisper.plugin",
+        "file": "scripts\\acceptance\\test_media_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.chat_backends",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.chat_backends",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.memory_api",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.vision_rfdetr.plugin",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.vision_vlm.plugin",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.stt_sherpa.plugin",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.tts_qwen3.plugin",
+        "file": "scripts\\acceptance\\test_research_wave_real.py"
+      },
+      {
+        "module": "jarvis_one.platform",
+        "file": "scripts\\acceptance\\test_system_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\acceptance\\test_system_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\acceptance\\test_system_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.registry",
+        "file": "scripts\\acceptance\\test_system_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.system_monitor.plugin",
+        "file": "scripts\\acceptance\\test_system_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.system_os.plugin",
+        "file": "scripts\\acceptance\\test_system_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.system_scheduler.plugin",
+        "file": "scripts\\acceptance\\test_system_real.py"
+      },
+      {
+        "module": "jarvis_one.plugins.system_watcher.plugin",
+        "file": "scripts\\acceptance\\test_system_real.py"
+      },
+      {
+        "module": "jarvis_one.platform.chat_backends",
+        "file": "scripts\\acceptance\\test_system_real.py"
+      },
+      {
+        "module": "jarvis_one.gateway.app",
+        "file": "scripts\\dev\\check_routes.py"
+      },
+      {
+        "module": "jarvis_one.gateway",
+        "file": "scripts\\dev\\check_routes.py"
+      },
+      {
+        "module": "jarvis_one.gateway.app",
+        "file": "scripts\\dev\\dump_routes.py"
+      },
+      {
+        "module": "jarvis_one.platform.mcp_server",
+        "file": "scripts\\dev\\mcp_sse_fixture_server.py"
+      },
+      {
+        "module": "jarvis_one.gateway.app",
+        "file": "scripts\\dev\\test_gateway_endpoints.py"
+      },
+      {
+        "module": "jarvis_one.gateway.app",
+        "file": "scripts\\dev\\test_gateway_server.py"
+      },
+      {
+        "module": "jarvis_one.core.final_integration",
+        "file": "scripts\\dev\\test_kernel_boot.py"
+      },
+      {
+        "module": "jarvis_one.platform.mcp_client",
+        "file": "scripts\\dev\\test_mcp_sse_client.py"
+      },
+      {
+        "module": "jarvis_one.platform.chat_backends",
+        "file": "scripts\\eval\\run_eval.py"
+      },
+      {
+        "module": "jarvis_one.platform.memory_api",
+        "file": "scripts\\eval\\run_eval.py"
+      },
+      {
+        "module": "jarvis_one.platform.chat_backends",
+        "file": "scripts\\eval\\run_eval.py"
+      },
+      {
+        "module": "jarvis_one.platform.events",
+        "file": "scripts\\eval\\run_eval.py"
+      },
+      {
+        "module": "jarvis_one.platform.plugin",
+        "file": "scripts\\eval\\run_eval.py"
+      },
+      {
+        "module": "jarvis_one.platform.voice",
+        "file": "scripts\\eval\\run_eval.py"
+      },
+      {
+        "module": "jarvis_one.plugins.memory_rerank.plugin",
+        "file": "scripts\\eval\\run_eval.py"
+      },
+      {
+        "module": "jarvis_one.plugins.stt_sherpa.plugin",
+        "file": "scripts\\eval\\run_eval.py"
+      },
+      {
+        "module": "jarvis_one.plugins.stt_whisper.plugin",
+        "file": "scripts\\eval\\run_eval.py"
+      },
+      {
+        "module": "jarvis_one.platform.chat_backends",
+        "file": "scripts\\eval\\run_plain_prompts.py"
+      },
+      {
+        "module": "jarvis_one.platform.memory_api",
+        "file": "scripts\\dev\\migrations\\migrate_memory.py"
+      },
+      {
+        "module": "jarvis_one.platform.paths",
+        "file": "scripts\\dev\\migrations\\migrate_memory.py"
+      },
+      {
+        "module": "jarvis_one.core.errors",
+        "file": "scripts\\dev\\migrations\\migrate_memory.py"
       }
     ]
   },
   "third_party": {
     "counts": {
-      "torch": 73,
-      "transformers": 38,
-      "numpy": 20,
-      "psutil": 13,
-      "pyautogui": 9,
-      "requests": 8,
-      "PIL": 7,
-      "mcp": 7,
-      "soundfile": 7,
+      "mcp": 26,
+      "numpy": 25,
+      "yaml": 16,
+      "psutil": 14,
+      "torch": 14,
+      "PIL": 13,
+      "llama_cpp": 10,
+      "fastapi": 10,
+      "sounddevice": 8,
+      "uvicorn": 7,
+      "transformers": 7,
       "rich": 7,
-      "tensorrt_llm": 7,
-      "llama_cpp": 5,
-      "tqdm": 5,
-      "sentence_transformers": 5,
-      "pynput": 5,
-      "einops": 5,
+      "requests": 6,
+      "httpx": 6,
+      "win32gui": 6,
       "bs4": 4,
+      "watchdog": 4,
+      "win32process": 4,
+      "win32clipboard": 4,
       "cryptography": 4,
-      "sounddevice": 4,
-      "peft": 4,
-      "scapy": 4,
+      "pyautogui": 4,
+      "soundfile": 4,
+      "openwakeword": 4,
+      "pydantic": 3,
       "chromadb": 3,
-      "datasets": 3,
-      "bitsandbytes": 3,
-      "tritonclient": 3,
-      "triton_python_backend_utils": 3,
+      "win32api": 3,
+      "torchaudio": 3,
+      "cv2": 3,
       "errors_20260117_20260118_20260126": 2,
+      "pypdf": 2,
       "docx": 2,
-      "huggingface_hub": 2,
-      "watchdog": 2,
-      "pydantic": 2,
-      "win32api": 2,
+      "tqdm": 2,
+      "sentence_transformers": 2,
+      "send2trash": 2,
+      "pywinauto": 2,
       "win32con": 2,
       "mss": 2,
-      "faiss": 2,
-      "TTS": 2,
-      "cv2": 2,
-      "aiohttp": 2,
-      "app_utils": 2,
-      "scipy": 2,
-      "pypdf": 1,
+      "PyPDF2": 2,
+      "faster_whisper": 2,
+      "kokoro_onnx": 2,
+      "sherpa_onnx": 2,
+      "ultralytics": 2,
+      "huggingface_hub": 1,
       "ddgs": 1,
       "duckduckgo_search": 1,
       "textblob": 1,
+      "starlette": 1,
       "spacy": 1,
+      "faiss": 1,
+      "pycaw": 1,
+      "win32net": 1,
+      "win32print": 1,
       "win32serviceutil": 1,
       "win32service": 1,
       "win32security": 1,
       "ntsecuritycon": 1,
-      "send2trash": 1,
       "win32com": 1,
-      "PyPDF2": 1,
-      "win32gui": 1,
-      "win32process": 1,
       "arxiv": 1,
       "github": 1,
       "playwright": 1,
-      "faster_whisper": 1,
-      "kokoro_onnx": 1,
-      "openwakeword": 1,
-      "sklearn": 1,
-      "trl": 1,
-      "ctransformers": 1,
-      "ultralytics": 1,
-      "pywinauto": 1,
-      "tokenizers": 1,
-      "llm_utils": 1,
-      "gradio": 1,
-      "soxr": 1,
-      "torchaudio": 1,
-      "omegaconf": 1,
-      "einx": 1,
-      "packaging": 1
+      "paddleocr": 1,
+      "onnx": 1,
+      "onnxruntime": 1,
+      "scipy": 1
     },
     "installed": {
       "PIL": true,
       "PyPDF2": false,
-      "TTS": false,
-      "aiohttp": true,
-      "app_utils": false,
-      "arxiv": false,
-      "bitsandbytes": false,
+      "arxiv": true,
       "bs4": true,
-      "chromadb": false,
+      "chromadb": true,
       "cryptography": true,
-      "ctransformers": false,
       "cv2": true,
-      "datasets": false,
       "ddgs": true,
-      "docx": false,
-      "duckduckgo_search": true,
-      "einops": false,
-      "einx": false,
+      "docx": true,
+      "duckduckgo_search": false,
       "errors_20260117_20260118_20260126": false,
       "faiss": false,
-      "faster_whisper": false,
-      "github": false,
-      "gradio": false,
+      "fastapi": true,
+      "faster_whisper": true,
+      "github": true,
+      "httpx": true,
       "huggingface_hub": true,
-      "kokoro_onnx": false,
+      "kokoro_onnx": true,
       "llama_cpp": true,
-      "llm_utils": false,
-      "mcp": false,
-      "mss": false,
+      "mcp": true,
+      "mss": true,
       "ntsecuritycon": true,
       "numpy": true,
-      "omegaconf": false,
-      "openwakeword": false,
-      "packaging": true,
-      "peft": false,
-      "playwright": false,
+      "onnx": true,
+      "onnxruntime": true,
+      "openwakeword": true,
+      "paddleocr": false,
+      "playwright": true,
       "psutil": true,
-      "pyautogui": false,
+      "pyautogui": true,
+      "pycaw": true,
       "pydantic": true,
-      "pynput": false,
-      "pypdf": false,
-      "pywinauto": false,
+      "pypdf": true,
+      "pywinauto": true,
       "requests": true,
       "rich": true,
-      "scapy": false,
       "scipy": true,
       "send2trash": true,
-      "sentence_transformers": false,
-      "sklearn": false,
-      "sounddevice": false,
-      "soundfile": false,
-      "soxr": false,
+      "sentence_transformers": true,
+      "sherpa_onnx": true,
+      "sounddevice": true,
+      "soundfile": true,
       "spacy": false,
-      "tensorrt_llm": false,
+      "starlette": true,
       "textblob": false,
-      "tokenizers": false,
-      "torch": false,
-      "torchaudio": false,
+      "torch": true,
+      "torchaudio": true,
       "tqdm": true,
-      "transformers": false,
-      "triton_python_backend_utils": false,
-      "tritonclient": false,
-      "trl": false,
-      "ultralytics": false,
-      "watchdog": false,
+      "transformers": true,
+      "ultralytics": true,
+      "uvicorn": true,
+      "watchdog": true,
       "win32api": true,
+      "win32clipboard": true,
       "win32com": true,
       "win32con": true,
       "win32gui": true,
+      "win32net": true,
+      "win32print": true,
       "win32process": true,
       "win32security": true,
       "win32service": true,
-      "win32serviceutil": true
+      "win32serviceutil": true,
+      "yaml": true
     }
   }
 }

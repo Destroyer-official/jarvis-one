@@ -173,19 +173,30 @@ def _llama_swap_embedder_ready(
 
 
 def load_sentence_transformer(model_path: str | Any, **kwargs: Any):
-    """Load llama-swap GGUF embedder when opted in & live, else cached local SentenceTransformer."""
+    """Load llama-swap GGUF embedder lazily by default, else cached local SentenceTransformer."""
     import os
     from pathlib import Path
 
+    base_url_override = kwargs.pop("base_url", None)
+    allow_local_fallback = bool(kwargs.pop("allow_local_fallback", False))
+
     mode = str(os.environ.get("JARVIS_EMBEDDER_MODE") or "auto").strip().lower()
-    base_url = str(os.environ.get("JARVIS_LLAMA_SWAP_URL") or "http://127.0.0.1:8080/v1").strip()
-    if mode in {"llama-swap", "auto"}:
+    base_url = str(
+        base_url_override
+        or os.environ.get("JARVIS_LLAMA_SWAP_URL")
+        or "http://127.0.0.1:8080/v1"
+    ).strip()
+    if mode in {"local-fallback", "fallback"}:
+        allow_local_fallback = True
+
+    if mode in {"llama-swap", "http", "auto", "local-fallback", "fallback"}:
         key = (base_url.rstrip("/"), "embedder")
         with _cache_lock():
             client = _LLAMA_SWAP_CLIENT_CACHE.get(key)
         if client is not None:
             return client
-        if _llama_swap_embedder_ready(*key):
+        ready = _llama_swap_embedder_ready(*key)
+        if ready or not allow_local_fallback:
             with _cache_lock():
                 client = _LLAMA_SWAP_CLIENT_CACHE.setdefault(
                     key,

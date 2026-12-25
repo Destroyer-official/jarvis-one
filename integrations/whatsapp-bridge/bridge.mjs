@@ -82,7 +82,7 @@ const MAX_INBOUND_CHARS = 4096;
 const MAX_SEND_CHUNK = 4000;
 const GATEWAY_TIMEOUT_MS = (() => {
   const raw = Number.parseInt(process.env.JARVIS_WHATSAPP_GATEWAY_TIMEOUT_MS || '', 10);
-  return Number.isInteger(raw) && raw > 0 ? raw : 120000;
+  return Number.isInteger(raw) && raw > 0 ? raw : 300000;
 })();
 const DEDUP_WINDOW_MS = 10 * 60 * 1000;
 const DEDUP_MAX = 1000;
@@ -296,6 +296,11 @@ async function handleMessage(msg) {
       lastErr = err?.message || String(err);
       logError(`gateway POST attempt=${attempt + 1}/${RETRY_DELAYS_MS.length} failed ${tag} len=${text.length}: ${lastErr}`);
       res = null;
+      // Do not retry after a client-side request timeout: the gateway already received the message
+      // and is executing it, so retrying would only hit server-side deduplication and drop the reply.
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        break;
+      }
       continue;
     }
     if (res.status === 401 || res.status === 403) {

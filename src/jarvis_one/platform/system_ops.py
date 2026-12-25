@@ -3778,6 +3778,118 @@ def patch_text_file(
     return {"available": True, "ok": True, "path": str(resolved), "replacements": count if all_occurrences else 1}
 
 
+def _validate_edited_syntax(path: Path, content: str) -> Optional[str]:
+    """Validate syntax for .py, .json, and .yaml/.yml files; return error string or None."""
+    suffix = path.suffix.lower()
+    if suffix == ".py":
+        import py_compile
+
+        try:
+            py_compile.compile(str(path), doraise=True)
+        except (py_compile.PyCompileError, SyntaxError) as exc:
+            return f"syntax validation failed for .py (rolled back): {exc}"
+    elif suffix == ".json":
+        try:
+            json.loads(content)
+        except json.JSONDecodeError as exc:
+            return f"syntax validation failed for .json (rolled back): {exc}"
+    elif suffix in {".yaml", ".yml"}:
+        import yaml
+
+        try:
+            yaml.safe_load(content)
+        except yaml.YAMLError as exc:
+            return f"syntax validation failed for {suffix} (rolled back): {exc}"
+    return None
+
+
+def edit_text_file(
+    path: str,
+    old_str: str,
+    new_str: str,
+    *,
+    run_id: str = "manual",
+    undo_journal: Any = None,
+    undo_dir: Path | None = None,
+    home: Path | None = None,
+    full_pc_access: bool = False,
+) -> dict[str, Any]:
+    """Targeted unique search-and-replace edit with UndoJournal snapshot and syntax rollback."""
+    raw_path = str(path or "").strip()
+    resolved = _resolve_within(raw_path, home, full_pc_access=full_pc_access)
+    if resolved is None:
+        return {"available": False, "ok": False, "reason": "path must be inside the repo or user home"}
+    if not full_pc_access and _is_sensitive_path(resolved):
+        return {"available": False, "ok": False, "reason": f"refusing to edit sensitive path: {resolved.name}"}
+    if resolved.is_symlink():
+        return {"available": False, "ok": False, "reason": "refusing to edit through a symbolic link"}
+    if not resolved.is_file():
+        return {"available": True, "ok": False, "reason": f"file not found: {resolved}"}
+    if not old_str:
+        return {"available": True, "ok": False, "reason": "old_str must not be empty"}
+    try:
+        original_bytes = resolved.read_bytes()
+        text = original_bytes.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return {"available": True, "ok": False, "reason": f"unable to read UTF-8 file: {exc}", "path": str(resolved)}
+
+    count = text.count(old_str)
+    if count == 0:
+        return {
+            "available": True,
+            "ok": False,
+            "path": str(resolved),
+            "reason": "old_str not found in file; read the file and provide an exact matching snippet",
+        }
+    if count > 1:
+        return {
+            "available": True,
+            "ok": False,
+            "path": str(resolved),
+            "reason": f"old_str matches {count} locations; include more surrounding context so it matches a single unique location",
+        }
+
+    from .undo_journal import UndoJournal
+
+    journal = undo_journal if undo_journal is not None else UndoJournal()
+    journal.snapshot_file(run_id, resolved)
+    snapshot_for_undo(
+        str(resolved),
+        run_id=run_id,
+        undo_dir=undo_dir,
+        home=home,
+        full_pc_access=full_pc_access,
+    )
+
+    updated = text.replace(old_str, new_str, 1)
+    try:
+        resolved.write_text(updated, encoding="utf-8")
+    except OSError as exc:
+        return {"available": False, "ok": False, "reason": str(exc), "path": str(resolved)}
+
+    syntax_err = _validate_edited_syntax(resolved, updated)
+    if syntax_err is not None:
+        resolved.write_bytes(original_bytes)
+        return {
+            "available": True,
+            "ok": False,
+            "rolled_back": True,
+            "path": str(resolved),
+            "run_id": run_id,
+            "reason": syntax_err,
+        }
+
+    return {
+        "available": True,
+        "ok": True,
+        "path": str(resolved),
+        "run_id": run_id,
+        "replacements": 1,
+        "pre_sha256": hashlib.sha256(original_bytes).hexdigest(),
+        "post_sha256": hashlib.sha256(resolved.read_bytes()).hexdigest(),
+    }
+
+
 def lint_python_path(
     path: str = "src",
     *,

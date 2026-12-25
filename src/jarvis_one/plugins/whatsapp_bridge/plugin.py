@@ -49,6 +49,7 @@ recipient is the configured self number.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import inspect
@@ -91,6 +92,7 @@ DEFAULTS: dict[str, Any] = {
     "pending_ttl_seconds": 180,
     "max_wrong_attempts": 5,
     "dedup_window_seconds": 600,
+    "async_grace_seconds": 4.0,
 }
 
 HELP_TEXT = (
@@ -373,8 +375,10 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         self.pending_ttl_seconds = 180
         self.max_wrong_attempts = 5
         self.dedup_window_seconds = 600
+        self.async_grace_seconds = float(DEFAULTS["async_grace_seconds"])
         self._seen_messages: dict[str, float] = {}
         self._inflight: dict[tuple[str, str], dict[str, Any]] = {}
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         self._live_feed: deque[dict[str, Any]] = deque(maxlen=100)
         self._chat_history: dict[str, deque[tuple[str, str]]] = {}
         self.audit: Optional[SecurityAuditLog] = None
@@ -464,8 +468,19 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         except (TypeError, ValueError):
             self.dedup_window_seconds = 600
         self.dedup_window_seconds = max(0, min(self.dedup_window_seconds, 3600))
+        grace_value = _first_present(
+            cfg, "async_grace_seconds", "grace_seconds", "worklist_grace_seconds"
+        )
+        try:
+            self.async_grace_seconds = float(
+                DEFAULTS["async_grace_seconds"] if grace_value is None else grace_value
+            )
+        except (TypeError, ValueError):
+            self.async_grace_seconds = float(DEFAULTS["async_grace_seconds"])
+        self.async_grace_seconds = max(0.0, min(self.async_grace_seconds, 60.0))
         self.audit = SecurityAuditLog(_resolve(str(cfg.get("audit_log", DEFAULTS["audit_log"]))))
         self.history_log = _resolve(str(cfg.get("history_log", DEFAULTS["history_log"])))
+        self._cancel_background_tasks()
         self._inflight.clear()
         self._live_feed.clear()
         self._chat_history.clear()
@@ -483,7 +498,14 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             self.persist_chat,
         )
 
+    def _cancel_background_tasks(self) -> None:
+        for task in list(self._background_tasks):
+            if not task.done():
+                task.cancel()
+        self._background_tasks.clear()
+
     async def teardown(self) -> None:
+        self._cancel_background_tasks()
         self._pending_by_hash.clear()
         self._pending_by_sender.clear()
         self._rate_windows.clear()
@@ -1012,6 +1034,17 @@ class WhatsAppBridgePlugin(JarvisPlugin):
                 full = prefix + norm
                 return full, full
         return cleaned, norm
+
+    async def send_text(
+        self,
+        to: str,
+        text: str,
+        *,
+        approved: bool = True,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Send a WhatsApp text message via the authenticated bridge /send endpoint."""
+        return await self._tool_send(to=to, text=text, approved=approved, **kwargs)
 
     async def _tool_send(
         self, to: str = "", text: str = "", path: str = "", approved: bool = False, **kwargs: Any
@@ -2016,6 +2049,152 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             "forbid_dangerous": True,
         }
 
+    async def _execute_worklist_goal(
+        self,
+        orch: Any,
+        goal: str,
+        *,
+        sid: str,
+        history: list[dict[str, str]],
+        run_kwargs: dict[str, Any],
+        sender_norm: str,
+        chat_id: str,
+        message_id: str,
+        is_group: bool,
+        fallback_chat_on_chat_intent: bool,
+    ) -> Optional[dict[str, Any]]:
+        run = await orch.run(
+            goal,
+            session_id=sid,
+            persist_memory=self.persist_chat,
+            history=history,
+            **run_kwargs,
+        )
+        if fallback_chat_on_chat_intent and run.intent == "chat" and not run.steps:
+            if not run.available:
+                self._last_fallback_run_id = run.run_id
+                reason = str(getattr(run, "degraded_reason", "") or "").strip()
+                if reason and reason not in {"No local model backend is available", "model router unavailable"}:
+                    return {
+                        "reply": f"Could not plan/execute that task ({reason}). Please try again.",
+                        "decision": "do_failed",
+                        "outcome": "error",
+                        "detail": reason,
+                        "extra": {"run_id": run.run_id},
+                    }
+                return None
+            reply = str(run.final_answer or "").strip()
+            if reply:
+                self._record_chat_turn(sid, goal, reply)
+            return {
+                "reply": reply or "I could not generate a response.",
+                "decision": "chat",
+                "outcome": "ok" if reply else "error",
+                "detail": None,
+                "extra": {"run_id": run.run_id},
+            }
+        res = self._format_worklist_reply(
+            run,
+            sender_norm=sender_norm,
+            chat_id=chat_id,
+            message_id=message_id,
+            is_group=is_group,
+        )
+        if res.get("decision") in {"do_executed", "do_partial"}:
+            self._record_chat_turn(sid, goal, str(res.get("reply") or ""))
+        return res
+
+    async def _pushback_worklist_result(
+        self,
+        task: asyncio.Task[Optional[dict[str, Any]]],
+        *,
+        goal: str,
+        sender_norm: str,
+        chat_id: str,
+        message_id: str,
+    ) -> None:
+        recipient = chat_id or sender_norm
+        res: Optional[dict[str, Any]] = None
+        try:
+            res = await task
+            if res is None:
+                summary = await self._chat_reply(goal, sender_norm, chat_id)
+                outcome = "blocked" if summary.startswith("Chat is unavailable") else "ok"
+                res = {
+                    "reply": summary,
+                    "decision": "chat",
+                    "outcome": outcome,
+                    "detail": None,
+                    "extra": None,
+                }
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Async WhatsApp worklist task failed: %s", exc)
+            res = {
+                "reply": f"Task failed: {type(exc).__name__}: {exc}"[:1000],
+                "decision": "do_failed",
+                "outcome": "error",
+                "detail": str(exc),
+                "extra": None,
+            }
+
+        reply_text = str((res or {}).get("reply") or "").strip()
+        if not reply_text:
+            return
+
+        send_res = await self.send_text(to=recipient, text=reply_text, approved=True)
+        run_id_val = (
+            (res.get("extra") or {}).get("run_id")
+            if isinstance(res.get("extra"), Mapping)
+            else None
+        )
+        now_iso = _now().isoformat()
+        self._audit(
+            decision=str(res.get("decision") or "do_async_pushed"),
+            sender_norm=sender_norm,
+            chat_id=chat_id,
+            message_id=message_id,
+            text_length=len(reply_text),
+            is_group=False,
+            forwarded=False,
+            outcome=str(res.get("outcome") or "ok"),
+            detail=res.get("detail"),
+            extra={
+                **(res.get("extra") or {}),
+                "async_pushback": True,
+                "send_decision": send_res.get("decision"),
+            },
+        )
+        feed_entry = {
+            "timestamp": now_iso,
+            "sent_at": now_iso,
+            "replied_at": now_iso,
+            "session_id": self._session_id(sender_norm, chat_id),
+            "sender_last4": _sender_last4(sender_norm),
+            "message": redact(goal[:500]),
+            "reply": redact(reply_text[:1000]),
+            "decision": res.get("decision"),
+            "outcome": res.get("outcome"),
+            "run_id": run_id_val,
+            "async_pushback": True,
+        }
+        self._live_feed.append(feed_entry)
+        self._append_persisted_history(feed_entry)
+        await self._publish(
+            "whatsapp.async_result",
+            {
+                "sender_sha256_12": _hash12(sender_norm),
+                "sender_last4": _sender_last4(sender_norm),
+                "session_id": self._session_id(sender_norm, chat_id),
+                "reply": redact(reply_text[:500]),
+                "decision": res.get("decision"),
+                "outcome": res.get("outcome"),
+                "run_id": run_id_val,
+                "send_decision": send_res.get("decision"),
+            },
+        )
+
     async def _run_worklist_goal(
         self,
         goal: str,
@@ -2045,37 +2224,45 @@ class WhatsAppBridgePlugin(JarvisPlugin):
             run_kwargs["auto_approve_caution"] = True
             run_kwargs["approved_dangerous"] = True
             run_kwargs["delete_only_approval"] = self.require_delete_approval
-        run = await orch.run(
+
+        coro = self._execute_worklist_goal(
+            orch,
             goal,
-            session_id=sid,
-            persist_memory=self.persist_chat,
+            sid=sid,
             history=history,
-            **run_kwargs,
-        )
-        if fallback_chat_on_chat_intent and run.intent == "chat" and not run.steps:
-            if not run.available:
-                self._last_fallback_run_id = run.run_id
-                return None
-            reply = str(run.final_answer or "").strip()
-            if reply:
-                self._record_chat_turn(sid, goal, reply)
-            return {
-                "reply": reply or "I could not generate a response.",
-                "decision": "chat",
-                "outcome": "ok" if reply else "error",
-                "detail": None,
-                "extra": {"run_id": run.run_id},
-            }
-        res = self._format_worklist_reply(
-            run,
+            run_kwargs=run_kwargs,
             sender_norm=sender_norm,
             chat_id=chat_id,
             message_id=message_id,
             is_group=is_group,
+            fallback_chat_on_chat_intent=fallback_chat_on_chat_intent,
         )
-        if res.get("decision") in {"do_executed", "do_partial"}:
-            self._record_chat_turn(sid, goal, str(res.get("reply") or ""))
-        return res
+        if is_group:
+            return await coro
+
+        task = asyncio.create_task(coro)
+        done, _ = await asyncio.wait({task}, timeout=self.async_grace_seconds)
+        if task in done:
+            return await task
+
+        push_task = asyncio.create_task(
+            self._pushback_worklist_result(
+                task,
+                goal=goal,
+                sender_norm=sender_norm,
+                chat_id=chat_id,
+                message_id=message_id,
+            )
+        )
+        self._background_tasks.add(push_task)
+        push_task.add_done_callback(self._background_tasks.discard)
+        return {
+            "reply": "Working on it...",
+            "decision": "do_accepted_async",
+            "outcome": "ok",
+            "detail": "async grace timer elapsed; result will be pushed via /send",
+            "extra": {"async": True},
+        }
 
     async def _handle_do(
         self,

@@ -183,8 +183,23 @@ class MemoryAPI:
 
         # Semantic facts (SQLite) + archival vectors (Chroma)
         self.semantic = SemanticStore(db_path=str(persist_dir / "semantic.sqlite"))
+        model_backends_cfg = settings.get("model_backends", {})
+        llama_swap_cfg = (
+            model_backends_cfg.get("llama_swap", {})
+            if isinstance(model_backends_cfg, dict)
+            else {}
+        )
+        llama_swap_base_url = (
+            str(llama_swap_cfg.get("base_url") or "").strip()
+            if isinstance(llama_swap_cfg, dict) and llama_swap_cfg.get("enabled", True)
+            else ""
+        ) or None
+        allow_local_fallback = _cfg_bool(
+            memory_cfg.get("local_embedding_fallback", memory_cfg.get("allow_local_fallback", False)),
+            default=False,
+        )
         embedder = _embedding_model_path(memory_cfg)
-        if embedder is None:
+        if embedder is None and not llama_swap_base_url:
             logger.warning(
                 "Archival vector store disabled: no local embedding model at %s. "
                 "Set memory.embedding_model or memory.allow_model_download: true "
@@ -196,7 +211,9 @@ class MemoryAPI:
             try:
                 self.archival = MemoryModule(
                     persist_directory=str(persist_dir / "archival_chroma"),
-                    embedding_model_path=str(embedder),
+                    embedding_model_path=str(embedder or ""),
+                    embedding_base_url=llama_swap_base_url,
+                    allow_local_fallback=allow_local_fallback,
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Archival vector store unavailable: %s", exc)
