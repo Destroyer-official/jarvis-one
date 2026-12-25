@@ -127,7 +127,7 @@ class ModelRouter:
             loaded_category = self._loaded_category
         if not loaded:
             return list(order)
-        if order and order[0] == "gguf-fast":
+        if order and order[0] in {"gguf-fast", "gguf-lfm"}:
             return list(order)
         category = task_meta.get("category") if isinstance(task_meta, Mapping) else None
         if category and loaded_category and str(category) != loaded_category:

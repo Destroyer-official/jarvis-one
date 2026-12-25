@@ -4347,14 +4347,18 @@ class WorklistOrchestrator:
             )
             core_ctx = self._core_context_block(run.session_id) if needs_memory else ""
             tail_ctx = self._last_run_summary_block(run.session_id, exclude_run_id=run.run_id) if needs_memory else ""
-            # Casual turns ("thx bro", "nice", "yo") must NOT inherit substantive Q&A turns
-            # (e.g. FastAPI explanations) or 1.7B will parrot the previous topic.
-            history_msgs = (
-                []
-                if is_casual
-                else self._recent_history_messages(
-                    run.session_id, limit=4 if needs_memory else 2, explicit_history=run.history or None
-                )
+            # Casual turns ("thx bro", "nice", "yo") only keep brief casual exchanges (< 60 chars, single-line)
+            # and exclude refusals / substantive Q&A turns so 1.7B never parrots a prior technical topic.
+            _refuse_pat = re.compile(r"don't have the ability|cannot|can't|unable to|no tool access", re.I)
+            history_msgs = [
+                m for m in run.history[-4:]
+                if len(m["content"]) < 60
+                and "\n" not in m["content"]
+                and not _ACTION_HINT_RE.search(m["content"])
+                and not _refuse_pat.search(m["content"])
+                and "Steps:" not in m["content"]
+            ] if is_casual else self._recent_history_messages(
+                run.session_id, limit=4 if needs_memory else 2, explicit_history=run.history or None
             )
             memory_context = await asyncio.to_thread(self._recall_context, run.session_id, run.goal) if needs_memory else ""
             # Token-0 static prefix stays 100% byte-identical for -cram / --ctx-checkpoints!
@@ -4394,7 +4398,7 @@ class WorklistOrchestrator:
                         chat_messages,
                         system=system,
                         temperature=0.72 if is_casual else 0.6,
-                        max_tokens=96 if is_casual else (200 if is_short_chat else 512),
+                        max_tokens=80 if is_casual else (200 if is_short_chat else 512),
                         backend=backend,
                         smart=True if backend is None else None,
                         task_hint=chat_hint,
@@ -4419,6 +4423,11 @@ class WorklistOrchestrator:
                 run.backend_used = res.get("backend") or run.backend_used
                 run.model_used = res.get("model") or run.model_used
                 answer = sanitize_chat_reply(str(res.get("content") or ""))
+                if is_casual and (
+                    not answer
+                    or re.search(r"\b(?:next step|proceed with|ready to respond|task completed)\b", answer, re.I)
+                ):
+                    return "Here and ready whenever you are."
                 return answer
             except ModelRouterError as exc:
                 run.available = False

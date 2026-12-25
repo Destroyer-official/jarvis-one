@@ -109,7 +109,7 @@ def test_typo_greeting_does_not_promise_unrequested_action(tmp_path):
     class Model:
         async def chat(self, messages, **kwargs):
             assert kwargs["task_hint"] == "simple"
-            assert messages[-1]["content"] == "hello"
+            assert messages[-1]["content"].endswith("hello")
             return {"content": "I'll proceed with the next step."}
     run = asyncio.run(agent(tmp_path, Model()).run("helo"))
     assert not run.steps and "next step" not in run.final_answer

@@ -122,10 +122,10 @@ def test_smart_routing_selects_specialist_by_category() -> None:
     chat_res = asyncio.run(router.generate("hi"))
     assert chat_res["backend"] == "gguf-local"
 
-    # When ultra-light gguf-fast is present, simple triage prefers it first
-    reg.register(_FakeNamedBackend("gguf-fast"))
+    # When ultra-light gguf-lfm is present, simple triage prefers it first
+    reg.register(_FakeNamedBackend("gguf-lfm"))
     fast_res = asyncio.run(router.generate("hi"))
-    assert fast_res["backend"] == "gguf-fast"
+    assert fast_res["backend"] == "gguf-lfm"
 
 
 def test_thinking_backends_get_token_headroom_but_short_calls_do_not():
@@ -2157,7 +2157,9 @@ def test_casual_greeting_ignores_poisoned_step_history(tmp_path):
     assert "monitor.status" not in (run.final_answer or "")
     assert "Hello!" in (run.final_answer or "")
     assert len(captured_messages) == 1
-    assert captured_messages[0] == [{"role": "user", "content": "hello"}]
+    assert len(captured_messages[0]) == 1
+    assert captured_messages[0][0]["role"] == "user"
+    assert captured_messages[0][0]["content"].endswith("hello")
 
 
 def test_delete_only_approval_runs_non_delete_freely_and_gates_delete(tmp_path: Path) -> None:

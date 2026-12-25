@@ -21,7 +21,7 @@ def test_model_router_defaults_to_gguf_local_without_thrash():
     assert router._CATEGORY_BACKEND_PREFERENCE["tool_calling"][0] == "gguf-local"
     assert router._CATEGORY_BACKEND_PREFERENCE["research"][0] == "gguf-brain"
     assert router._CATEGORY_BACKEND_PREFERENCE["coding"][0] == "gguf-coder"
-    assert router._CATEGORY_BACKEND_PREFERENCE["simple"][0] == "gguf-fast"
+    assert router._CATEGORY_BACKEND_PREFERENCE["simple"][0] == "gguf-lfm"
 
 
 def test_core_context_includes_triples_active_overrides_and_keeps_static_prefix(tmp_path: Path):
