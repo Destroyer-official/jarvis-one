@@ -735,6 +735,14 @@ class ParallelFetcher:
     def _extract(text: str, url: str) -> tuple[str, str]:
         title = ""
         try:
+            import rtrafilatura as _rtraf  # type: ignore[import-not-found]
+
+            extracted = _rtraf.extract(text)
+            if extracted:
+                return title, str(extracted)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             import trafilatura
 
             extracted = trafilatura.extract(

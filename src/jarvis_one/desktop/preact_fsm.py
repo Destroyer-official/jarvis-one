@@ -340,6 +340,17 @@ def compile_run_to_fsm(
         if state_predicates and i < len(state_predicates) and isinstance(state_predicates[i], dict):
             pred = dict(state_predicates[i])
 
+        if i == 0 and rec.op in {"launch", "focus"}:
+            for k in (
+                "window_title_contains",
+                "process_name",
+                "control_name",
+                "control_automation_id",
+                "control_text_contains",
+                "control_value_equals",
+            ):
+                pred.pop(k, None)
+
         if state_crops and i in state_crops and state_crops[i] is not None:
             crops_dir.mkdir(parents=True, exist_ok=True)
             crop_file = crops_dir / f"{sid}.png"
@@ -415,7 +426,9 @@ def evaluate_predicate(
             snap = None
         details["fg_title"] = fg_title
         details["fg_proc"] = fg_proc
-        if want_title and want_title not in fg_title.lower():
+        norm_fg_title = fg_title.lower().lstrip("* ").strip()
+        norm_want_title = want_title.lstrip("* ").strip()
+        if want_title and norm_want_title not in norm_fg_title and want_title not in fg_title.lower():
             return False, f"window_title_mismatch: expected '{want_title}' in '{fg_title}'", details
         if want_proc and want_proc not in fg_proc.lower():
             return False, f"process_mismatch: expected '{want_proc}' got '{fg_proc}'", details
@@ -618,8 +631,19 @@ class PreActReplayer:
                 check_bus = LiveVisionBus(privacy_blinder=self.executor.privacy_blinder)
                 owns_check_bus = True
             try:
+                eval_pred = dict(state.predicate or {})
+                if state_id == fsm.start_state and isinstance(state.action, dict) and state.action.get("op") in {"launch", "focus"}:
+                    for k in (
+                        "window_title_contains",
+                        "process_name",
+                        "control_name",
+                        "control_automation_id",
+                        "control_text_contains",
+                        "control_value_equals",
+                    ):
+                        eval_pred.pop(k, None)
                 ok_pred, pred_err, pred_detail = evaluate_predicate(
-                    state.predicate,
+                    eval_pred,
                     uia=self.executor.uia,
                     vision_bus=check_bus,
                     fsm_dir=self.store.fsm_dir,

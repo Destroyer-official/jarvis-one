@@ -444,6 +444,16 @@ class OpenAICompatChatBackend(ChatBackend):
                 response = await client.post(url, json=payload, headers=self._headers())
             response.raise_for_status()
             data = response.json()
+            timings = data.get("timings") if isinstance(data, dict) else None
+            if isinstance(timings, dict) and timings:
+                logger.info(
+                    "llama-cpp %s timings: cache_n=%s prompt_n=%s prompt_ms=%s predicted_ms=%s",
+                    self.name,
+                    timings.get("cache_n"),
+                    timings.get("prompt_n"),
+                    timings.get("prompt_ms"),
+                    timings.get("predicted_ms"),
+                )
             _raise_if_truncated(data, self.name)
             raw_content = _extract_chat_text(data)
             content = _strip_think(raw_content)
@@ -507,6 +517,7 @@ class OpenAICompatChatBackend(ChatBackend):
                     "model": self.model or self.name,
                     "content": candidate_valid,
                     "parsed": parsed_valid,
+                    "timings": timings if isinstance(timings, dict) else {},
                     "local": True,
                 }
 
@@ -517,6 +528,7 @@ class OpenAICompatChatBackend(ChatBackend):
                 "kind": self.kind,
                 "model": self.model or self.name,
                 "content": content,
+                "timings": timings if isinstance(timings, dict) else {},
                 "local": True,
             }
         except ChatBackendError:

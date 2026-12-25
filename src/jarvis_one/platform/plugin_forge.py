@@ -619,8 +619,12 @@ try:
                         if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
                             continue
                         if test_args is not None:
+                            _path_aliases = ("folder", "directory", "dir", "path", "root", "target_dir")
                             if param.name in test_args:
                                 value = test_args[param.name]
+                            elif param.name.lower() in _path_aliases and any(k in test_args for k in _path_aliases):
+                                alias_key = next(k for k in _path_aliases if k in test_args)
+                                value = test_args[alias_key]
                             elif param.name.lower() in {"context", "ctx"}:
                                 value = context
                             elif param.default is not inspect.Parameter.empty:

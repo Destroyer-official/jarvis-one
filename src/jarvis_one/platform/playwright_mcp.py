@@ -196,7 +196,8 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
             return {"ok": False, "error": "url is required"}
         title = await page.title()
         text = await page.inner_text("body")
-        status_code = getattr(response, "status", lambda: None)() if "response" in locals() and response is not None else None
+        raw_status = getattr(response, "status", None) if "response" in locals() and response is not None else None
+        status_code = raw_status() if callable(raw_status) else raw_status
         try:
             challenge = await page.evaluate(
                 """() => {

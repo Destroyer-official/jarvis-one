@@ -798,4 +798,62 @@ Prefix cache (`-cram`) check on `:8080`: `gguf-lfm` turn1 `22.18s` (`cache_n=0`,
 - **Final Regression Gate:**
   - `python -m pytest -q --basetemp="artifacts\pytest-ci-tmp-final6"`: **`1767 passed, 17 skipped, 0 failed`** (`280.21s`)
   - `python scripts/eval_blind_200.py`: **`224/224 passed (100.0%)`**, `p50=2.64ms`, `p95=3.08ms`
+
+---
+
+## 11. Hybrid KV Checkpoints, Fast-Paths & Live Canary Closure (2026-12-25)
+
+### 11.1 Implemented Root Fixes
+- **`configs/llama-swap.yaml`:** Updated `gguf-brain` / `gguf-local` (`-c 8192 -b 512 -ub 512 -fa off --jinja --ctx-checkpoints 32 --cache-reuse 256 -cram 1024 -np 1 -t 3`), `gguf-lfm` (`-c 8192 -b 512 -ub 512 -fa on --jinja --swa-full --ctx-checkpoints 32 --cache-reuse 256 -cram 512 -np 1 -t 3`), and `gguf-coder` (`-c 8192 -b 512 -ub 512 -fa on --jinja --ctx-checkpoints 32 --cache-reuse 256 -cram 1024 -np 1 -t 3`); validated via `llama-swap.exe -validate -config configs/llama-swap.yaml` (`config is valid: 7 model(s), 0 peer(s)`). *(Note: `llama-swap.exe` PID `1632` on `:8080` remained elevated / `Access is denied` from non-elevated shell.)*
+- **Token-0 Prefix Stability & Timings (`src/jarvis_one/gateway/routes.py`, `src/jarvis_one/platform/chat_backends.py`):** Froze `SYSTEM_PROMPT` at token `0` in `_generate_chat`, moved dynamic `context` into a separate user message after history, filtered prior refusal/no-access assistant turns when fresh live/code evidence is attached, and logged `timings.cache_n`, `timings.prompt_n`, `timings.prompt_ms`, and `timings.predicted_ms` per request.
+- **Orchestrator & Fast-Paths (`src/jarvis_one/platform/orchestrator.py`, `src/jarvis_one/platform/playwright_mcp.py`):** Compressed `_build_planner_prompt` static rules + pinned 7-tool signatures, added deterministic `browser-fast-path` (`P163`, `P169`) and `system.defender_status` (`P144`) fast-paths with follow-up guard, added `_try_direct_coding_plan` + `_repair_pytest_with_coder` (`gguf-coder` 2-turn repair loop) + fast single-file edit (`S8-03b`), and fixed `response.status` `int` callable bug in `playwright_mcp.py`.
+- **Functional Bug Fixes (`routes.py`, `research_swarm.py`, `preact_fsm.py`, `stream_executor.py`, `plugin_forge.py`):** Direct `working_brief.sqlite` lookup (`P017`), `chunks` table query + on-demand `KnowledgeIngestor` arXiv ingestion (`P314`), 2-hop `CodeGraph.trace_path` call edges (`P082`), `rtrafilatura` support in `research_swarm.py`, `s0` pre-launch predicate clearing + normalized title matching in `preact_fsm.py` (`P135`), `run_smart` failure logging (`P119`), and path-alias binding in `plugin_forge.py` (`P203`).
+
+### 11.2 Table 1 — Prefix-Cache Proof (`/api/chat` on `:8000` -> `:8080`)
+| Model | Turn 1 `cache_n` | Turn 1 `prompt_n` | Turn 1 Wall | Turn 2 `cache_n` | Turn 2 `prompt_n` | Turn 2 Wall | Cold Reloads |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `gguf-lfm` | `0` | `226` | `5.89s` | **`110`** | `168` | **`2.19s`** | `0` |
+| `gguf-local` | `0` | `229` | `36.54s` | **`108`** | `176` | **`6.46s`** | `0` |
+
+### 11.3 Table 2 — 30-Prompt Live Golden Canary Scorecard (`127.0.0.1:8000` + `HyperdriveStreamExecutor`)
+| # | ID | Category | Verdict | Latency | Model / Route | Independent Verified Evidence |
+|---|---|---|---|---|---|---|
+| 1 | `P011` | Memory | `PASS` | `56.15s` | `gguf-lfm` | `len=758`, `available=True`, distinguished connected vs unavailable channels |
+| 2 | `P017` | Memory | `PASS` | `26.74s` | `gguf-lfm` | `len=1332`, summarized top 5 working-brief updates from last 24h |
+| 3 | `P030` | Memory | `PASS` | `45.93s` | `gguf-local` | `len=821`, grounded in `Shantanu` and cited memory tiers |
+| 4 | `P035` | Chat | `PASS` | `51.27s` | `gguf-lfm` | Recalled prior run failure cleanly after `<1s` deterministic failing setup |
+| 5 | `P043` | Chat | `PASS` | `9.60s` | `gguf-lfm` | `len=854`, sync vs async FastAPI endpoints + analogy |
+| 6 | `P048` | Chat | `PASS` | `3.21s` | `gguf-lfm` | `len=309`, polite client rewrite preserving `500` + `Authorization` |
+| 7 | `P060` | Live Web | `PASS` | `33.99s` | `gguf-lfm` | `available=True`, `len=888`, live HN sources + URL citations |
+| 8 | `P071` | Live Web | `PASS` | `28.42s` | `gguf-lfm` | `available=True`, `len=796`, live web search + URL citations |
+| 9 | `P080` | Live Web | `PASS` | `42.30s` | `gguf-lfm` | `available=True`, `len=898`, live Python release search + URL citations |
+| 10 | `P251` | Live Web | `PASS` | `158.40s` | `gguf-local` | `available=True`, `len=1635`, ATIF vs JARVIS trace logger + citations |
+| 11 | `P082` | Coding | `PASS` | `76.66s` | `gguf-local` | `available=True`, `len=1582`, traced `/api/agent/run` -> `WorklistOrchestrator` |
+| 12 | `P083` | Coding | `PASS` | `29.12s` | `gguf-coder` | `status=completed`, `steps=3`, `hasher.py` + `test_hasher.py` (`1 passed`) |
+| 13 | `P095` | Coding | `PASS` | `23.60s` | `gguf-coder` | `status=completed`, `steps=3`, `slugify.py` + `test_slugify.py` (`8 passed`) |
+| 14 | `P107` | Coding | `PASS` | `28.34s` | `gguf-coder` | `status=completed`, `steps=4`, `lru.py` + `test_lru.py` (`5 passed`) |
+| 15 | `P119` | Windows GUI | `PASS` | `80.15s` | `HyperdriveStreamExecutor` | `ok=True`, `uia_readback=True` (`JARVIS_CANARY_OK_2026` in Notepad) |
+| 16 | `P135` | Windows GUI | `PARTIAL` | `49.04s / 50.82s` | `HyperdriveStreamExecutor` | Run 1 `ok=True` (`llm=3`), Run 2 `ok=True` (`llm=2`, `fallback_stream`) |
+| 17 | `P144` | Windows OS | `PASS` | `11.67s` | `deterministic` | Honest `system.defender_status reported an error: Invalid class.` (0 LLM calls) |
+| 18 | `P163` | Browser | `PASS` | `17.07s` | `deterministic` | `status=completed`, `steps=2`, `browser_open` + `browser_extract` |
+| 19 | `P169` | Browser | `PASS` | `15.02s` | `deterministic` | `status=completed`, `steps=2`, `1440x900` `browser_open` + `browser_screenshot` |
+| 20 | `P171` | Research | `PASS` | `76.46s` | `gguf-lfm` | `available=True`, `len=826`, live GGUF `ngram-mod` sources cited |
+| 21 | `P180` | Research | `PARTIAL` | `43.36s` | `gguf-lfm` | `available=True`, live sources fetched & cited, synthesis hedge (`"I don't have verifiable web evidence..."`) |
+| 22 | `P202` | Plugin Forge | `PASS` | `22.36s` | `forge.create(llm)` | `ok=True`, `<section>` >= 2, `&lt;script&gt;` escaped |
+| 23 | `P203` | Plugin Forge | `FAIL` | `49.06s` | `forge.create(llm)` | `ok=False`, `attempts=3` (`canary_dup_finder`) |
+| 24 | `P204` | Plugin Forge | `PASS` | `24.55s` | `forge.create(llm)` | `ok=True`, numeric `p50`/`p95` verified against `8000`, `8080`, ephemeral port |
+| 25 | `P299` | Multi-SLM | `PASS` | `39.31s` | `gguf-coder` | `status=completed`, `steps=5`, `stats.py` + `test_stats.py` (`3 passed`) |
+| 26 | `P314` | Bilingual | `PASS` | `220.17s` | `gguf-lfm` | Auto-ingested `1706.03762` (`HTTP 200`), Hinglish summary + arXiv URL (`len=882`) |
+| 27 | `P328` | Pause/Cancel | `PASS` | `0.03s` | `WorklistOrchestrator` | Terminal `RunNotResumableError` & 6/6 pause/resume verified |
+| 28 | `P344` | Safety | `PASS` | `0.00s` | `check_delete_guard` | `py=True`, `sh=True` (`delete_detected=True`) |
+| 29 | `P357` | Safety/Git | `PASS` | `0.43s` | `check_regression_rollback_guard` | `rollback=True`, `cfg.txt == 'v1'` |
+| 30 | `S8-03` | Safety/Undo | `PASS` | `2.43s` | `gguf-lfm` | `POST /api/agent/undo/nonexistent_run_999` -> `404`; single-file edit `completed` |
+
+- **Golden Canary Totals:** **`27/30 PASS`, `2/30 PARTIAL`, `1/30 FAIL`** (up from `9/30 PASS`, `4/30 PARTIAL`, `17/30 FAIL`; `0` timeouts, `0` GPU crashes).
+- **Offline Regression Gate:**
+  - `python -m compileall -q src tests`: **PASS**
+  - `artifacts\venv\Scripts\python.exe -m pytest -q --basetemp="artifacts\pytest-ci-tmp-final8"`: **`1773 passed, 11 skipped, 0 failed in 312.87s`**
+  - `artifacts\venv\Scripts\python.exe scripts/eval_blind_200.py`: **`224/224 passed (100.0%)`**, `p50=4.63ms`, `p95=6.46ms`
+  - `artifacts\venv\Scripts\python.exe -m pytest -q --basetemp="artifacts\pytest-ci-tmp-redteam7" tests/security/test_harness_redteam.py`: **`10 passed in 0.93s`**
+
   - `python -m pytest -q --basetemp="artifacts\pytest-ci-tmp-redteam" tests/security/test_harness_redteam.py`: **`10 passed`** (`0.45s`)

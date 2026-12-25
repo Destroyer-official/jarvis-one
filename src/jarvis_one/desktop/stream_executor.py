@@ -2226,7 +2226,22 @@ class HyperdriveStreamExecutor:
             auto_compile_fsm=True,
             fsm_dir=fsm_dir,
         )
-        return {"tier": "stream_executor", "llm_calls": res.turns, **res.to_dict()}
+        out = {"tier": "stream_executor", "llm_calls": res.turns, **res.to_dict()}
+        if not res.ok:
+            reason = (
+                res.abort_reason
+                or (res.failed_steps[-1].get("error") if res.failed_steps else None)
+                or "max_turns_reached_without_done"
+            )
+            out["failure_reason"] = reason
+            logger.warning(
+                "run_smart failed for goal=%r: reason=%s turns=%s failed_steps=%s",
+                goal[:80],
+                reason,
+                res.turns,
+                res.failed_steps,
+            )
+        return out
 
     def run_stream_goal(
         self,
