@@ -392,8 +392,8 @@ def test_app_resolver_cache_path_uses_data_dir():
 def test_models_yaml_matches_llama_swap_context_windows():
     models = yaml.safe_load(Path("configs/models.yaml").read_text(encoding="utf-8"))
     by_id = {m["id"]: m["context"] for m in models["local_gguf"]["models"]}
-    assert by_id["minicpm5-2b"] == 6144
-    assert by_id["qwen3.5-4b"] == 6144
+    assert by_id["minicpm5-2b"] == 8192
+    assert by_id["qwen3.5-4b"] == 8192
 
 
 def test_code_graph_excludes_legacy_integrations_and_apps_web(tmp_path: Path):

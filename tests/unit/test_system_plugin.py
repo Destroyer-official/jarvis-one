@@ -514,6 +514,9 @@ def test_full_pc_access_allows_external_dirs_and_preserves_delete_only_gate(tmp_
     plugin_read = asyncio.run(plugin._tool_file_read(path=str(ext_dir / "via_plugin.txt")))
     assert plugin_read["ok"] is True and plugin_read["content"] == "live"
 
+    from jarvis_one.platform import temp_cleanup_policy
+
+    monkeypatch.setattr(temp_cleanup_policy, "is_smart_delete_auto_approved_path", lambda *a, **kw: False)
     trash_denied = asyncio.run(plugin._tool_file_trash(path=str(ext_dir / "via_plugin.txt"), approved=False))
     assert trash_denied["allowed"] is False and trash_denied["decision"] == "approval_required"
 
