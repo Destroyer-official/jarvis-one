@@ -5565,15 +5565,26 @@ class WorklistOrchestrator:
                     code_low = code_txt.replace("\\\\", "/").replace("\\", "/").casefold()
                     if expected_name not in code_low:
                         continue
-                    try:
-                        cand_path = Path(expected)
-                        if cand_path.is_file() and cand_path.stat().st_size > 0:
-                            if cand_path.suffix.lower() == ".json":
-                                json.loads(cand_path.read_text(encoding="utf-8"))
-                            verified = True
-                            break
-                    except (OSError, UnicodeError, ValueError):
-                        pass
+                    candidates = [Path(expected)]
+                    if not Path(expected).is_absolute() and os.name != "nt":
+                        candidates.append(Path("/" + expected.lstrip("/")))
+                    for exp_p in cls._explicit_paths(run.goal):
+                        if str(exp_p).replace("\\", "/").casefold().rstrip("/") in {
+                            expected_norm,
+                            "/" + expected_norm.lstrip("/"),
+                        }:
+                            candidates.append(exp_p)
+                    for cand_path in candidates:
+                        try:
+                            if cand_path.is_file() and cand_path.stat().st_size > 0:
+                                if cand_path.suffix.lower() == ".json":
+                                    json.loads(cand_path.read_text(encoding="utf-8"))
+                                verified = True
+                                break
+                        except (OSError, UnicodeError, ValueError):
+                            pass
+                    if verified:
+                        break
                     continue
                 else:
                     continue
