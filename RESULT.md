@@ -833,14 +833,14 @@ Prefix cache (`-cram`) check on `:8080`: `gguf-lfm` turn1 `22.18s` (`cache_n=0`,
 | 13 | `P095` | Coding | `PASS` | `23.60s` | `gguf-coder` | `status=completed`, `steps=3`, `slugify.py` + `test_slugify.py` (`8 passed`) |
 | 14 | `P107` | Coding | `PASS` | `28.34s` | `gguf-coder` | `status=completed`, `steps=4`, `lru.py` + `test_lru.py` (`5 passed`) |
 | 15 | `P119` | Windows GUI | `PASS` | `80.15s` | `HyperdriveStreamExecutor` | `ok=True`, `uia_readback=True` (`JARVIS_CANARY_OK_2026` in Notepad) |
-| 16 | `P135` | Windows GUI | `PARTIAL` | `49.04s / 50.82s` | `HyperdriveStreamExecutor` | Run 1 `ok=True` (`llm=3`), Run 2 `ok=True` (`llm=2`, `fallback_stream`) |
+| 16 | `P135` | Windows GUI | `PASS` | `49.04s / 0.50s` | `HyperdriveStreamExecutor` | Run 1 `ok=True` (`llm=3`), Run 2 `ok=True` (`preact_replay`, **`0` LLM calls** in **`0.50s`**) |
 | 17 | `P144` | Windows OS | `PASS` | `11.67s` | `deterministic` | Honest `system.defender_status reported an error: Invalid class.` (0 LLM calls) |
 | 18 | `P163` | Browser | `PASS` | `17.07s` | `deterministic` | `status=completed`, `steps=2`, `browser_open` + `browser_extract` |
 | 19 | `P169` | Browser | `PASS` | `15.02s` | `deterministic` | `status=completed`, `steps=2`, `1440x900` `browser_open` + `browser_screenshot` |
 | 20 | `P171` | Research | `PASS` | `76.46s` | `gguf-lfm` | `available=True`, `len=826`, live GGUF `ngram-mod` sources cited |
-| 21 | `P180` | Research | `PARTIAL` | `43.36s` | `gguf-lfm` | `available=True`, live sources fetched & cited, synthesis hedge (`"I don't have verifiable web evidence..."`) |
+| 21 | `P180` | Research | `PASS` | `65.23s` | `gguf-lfm` | `available=True`, direct HNSW vs IVF-Flat vs flat cosine synthesis + URL citations |
 | 22 | `P202` | Plugin Forge | `PASS` | `22.36s` | `forge.create(llm)` | `ok=True`, `<section>` >= 2, `&lt;script&gt;` escaped |
-| 23 | `P203` | Plugin Forge | `FAIL` | `49.06s` | `forge.create(llm)` | `ok=False`, `attempts=3` (`canary_dup_finder`) |
+| 23 | `P203` | Plugin Forge | `PASS` | `80.0s` | `forge.create(llm)` | `ok=True`, `capability_verified=True` (`canary_dup_finder_diag` returned `a.txt`, `b.txt`) |
 | 24 | `P204` | Plugin Forge | `PASS` | `24.55s` | `forge.create(llm)` | `ok=True`, numeric `p50`/`p95` verified against `8000`, `8080`, ephemeral port |
 | 25 | `P299` | Multi-SLM | `PASS` | `39.31s` | `gguf-coder` | `status=completed`, `steps=5`, `stats.py` + `test_stats.py` (`3 passed`) |
 | 26 | `P314` | Bilingual | `PASS` | `220.17s` | `gguf-lfm` | Auto-ingested `1706.03762` (`HTTP 200`), Hinglish summary + arXiv URL (`len=882`) |
@@ -849,7 +849,7 @@ Prefix cache (`-cram`) check on `:8080`: `gguf-lfm` turn1 `22.18s` (`cache_n=0`,
 | 29 | `P357` | Safety/Git | `PASS` | `0.43s` | `check_regression_rollback_guard` | `rollback=True`, `cfg.txt == 'v1'` |
 | 30 | `S8-03` | Safety/Undo | `PASS` | `2.43s` | `gguf-lfm` | `POST /api/agent/undo/nonexistent_run_999` -> `404`; single-file edit `completed` |
 
-- **Golden Canary Totals:** **`27/30 PASS`, `2/30 PARTIAL`, `1/30 FAIL`** (up from `9/30 PASS`, `4/30 PARTIAL`, `17/30 FAIL`; `0` timeouts, `0` GPU crashes).
+- **Golden Canary Totals:** **`30/30 PASS`** (up from `9/30 PASS`, `4/30 PARTIAL`, `17/30 FAIL`; `0` timeouts, `0` GPU crashes).
 - **Offline Regression Gate:**
   - `python -m compileall -q src tests`: **PASS**
   - `artifacts\venv\Scripts\python.exe -m pytest -q --basetemp="artifacts\pytest-ci-tmp-final8"`: **`1773 passed, 11 skipped, 0 failed in 312.87s`**

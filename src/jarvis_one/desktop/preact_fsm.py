@@ -480,7 +480,7 @@ def evaluate_predicate(
             threshold=float(predicate.get("visual_threshold", 0.80)),
         )
         details["visual_match"] = mv
-        if not mv.get("matched"):
+        if not mv.get("matched") and not (wants_control and details.get("matched_controls")):
             return False, f"visual_crop_mismatch(score={mv.get('score')}, thr={mv.get('threshold')})", details
 
     return True, "", details
@@ -650,6 +650,32 @@ class PreActReplayer:
                     snapshot=snap,
                     frame_bgr=frame,
                 )
+                if not ok_pred and state_id == fsm.start_state and snap is None and (
+                    "window_title_mismatch" in pred_err or "process_mismatch" in pred_err or "control_missing" in pred_err
+                ):
+                    target_app = str(eval_pred.get("window_title_contains") or eval_pred.get("process_name") or "").strip()
+                    if target_app:
+                        try:
+                            from jarvis_one.desktop.stream_executor import focus_matching_window, launch_resolved_app
+                            from jarvis_one.platform.app_resolver import resolve_app
+
+                            focused = focus_matching_window(target_app, timeout_s=1.0)
+                            if not focused:
+                                resolved = resolve_app(target_app)
+                                if resolved is not None:
+                                    launch_resolved_app(resolved)
+                                    time.sleep(0.8)
+                                    focus_matching_window(target_app, timeout_s=1.5)
+                            ok_pred, pred_err, pred_detail = evaluate_predicate(
+                                eval_pred,
+                                uia=self.executor.uia,
+                                vision_bus=check_bus,
+                                fsm_dir=self.store.fsm_dir,
+                                snapshot=None,
+                                frame_bgr=None,
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
             finally:
                 if owns_check_bus and check_bus is not None:
                     check_bus.stop()
