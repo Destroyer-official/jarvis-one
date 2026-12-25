@@ -28,9 +28,13 @@ class HeartbeatDaemon:
         interval_seconds: float = 300.0,
         ram_alert_pct: float = 88.0,
         disk_alert_pct: float = 92.0,
+        ram_critical_pct: float = 95.0,
+        disk_critical_pct: float = 97.0,
+        cooldown_seconds: float = 1800.0,
         downloads_dir: Optional[Path] = None,
         repo_root: Optional[Path] = None,
         notify_fn: Optional[Callable[[dict[str, Any]], Any]] = None,
+        escalate_fn: Optional[Callable[[dict[str, Any]], Any]] = None,
     ) -> None:
         self.db_path = Path(db_path) if db_path else (DATA_DIR / "memory" / "heartbeat.sqlite")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -38,9 +42,14 @@ class HeartbeatDaemon:
         self.interval_seconds = max(10.0, float(interval_seconds))
         self.ram_alert_pct = float(ram_alert_pct)
         self.disk_alert_pct = float(disk_alert_pct)
+        self.ram_critical_pct = float(ram_critical_pct)
+        self.disk_critical_pct = float(disk_critical_pct)
+        self.cooldown_seconds = max(0.0, float(cooldown_seconds))
         self.downloads_dir = Path(downloads_dir) if downloads_dir else (Path.home() / "Downloads")
         self.repo_root = Path(repo_root) if repo_root else REPO_ROOT
         self.notify_fn = notify_fn
+        self.escalate_fn = escalate_fn
+        self._last_alert_ts: dict[str, float] = {}
         self._task: Optional[asyncio.Task[None]] = None
         self._running = False
         self._last_tick: Optional[dict[str, Any]] = None
@@ -69,7 +78,13 @@ class HeartbeatDaemon:
                 """
             )
 
-    def _record_alert(self, kind: str, severity: str, message: str, details: dict[str, Any]) -> dict[str, Any]:
+    def _record_alert(self, kind: str, severity: str, message: str, details: dict[str, Any]) -> Optional[dict[str, Any]]:
+        now_mono = datetime.now(timezone.utc).timestamp()
+        dedup_key = f"{kind}:{details.get('mountpoint', '')}"
+        last_ts = self._last_alert_ts.get(dedup_key)
+        if last_ts is not None and (now_mono - last_ts) < self.cooldown_seconds:
+            return None
+        self._last_alert_ts[dedup_key] = now_mono
         ts = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             cur = conn.execute(
@@ -152,24 +167,26 @@ class HeartbeatDaemon:
         alerts: list[dict[str, Any]] = []
 
         if snap["ram_percent"] >= self.ram_alert_pct:
-            alerts.append(
-                self._record_alert(
-                    "ram_high",
-                    "warning",
-                    f"RAM usage is high: {snap['ram_percent']:.1f}% (>= {self.ram_alert_pct:.0f}%)",
-                    {"ram_percent": snap["ram_percent"]},
-                )
+            sev = "critical" if snap["ram_percent"] >= self.ram_critical_pct else "warning"
+            rec = self._record_alert(
+                "ram_high",
+                sev,
+                f"RAM usage is high: {snap['ram_percent']:.1f}% (>= {self.ram_alert_pct:.0f}%)",
+                {"ram_percent": snap["ram_percent"]},
             )
+            if rec is not None:
+                alerts.append(rec)
         for d in snap["disks"]:
             if d["percent"] >= self.disk_alert_pct:
-                alerts.append(
-                    self._record_alert(
-                        "disk_high",
-                        "warning",
-                        f"Disk {d['mountpoint']} is {d['percent']:.1f}% full ({d['free_gb']} GB free)",
-                        d,
-                    )
+                sev = "critical" if d["percent"] >= self.disk_critical_pct else "warning"
+                rec = self._record_alert(
+                    "disk_high",
+                    sev,
+                    f"Disk {d['mountpoint']} is {d['percent']:.1f}% full ({d['free_gb']} GB free)",
+                    d,
                 )
+                if rec is not None:
+                    alerts.append(rec)
 
         if self.events is not None and hasattr(self.events, "publish"):
             for alert in alerts:
@@ -190,6 +207,15 @@ class HeartbeatDaemon:
                         await out
                 except Exception:
                     pass
+        if alerts and callable(self.escalate_fn):
+            for alert in alerts:
+                if alert.get("severity") == "critical":
+                    try:
+                        out = self.escalate_fn(alert)
+                        if asyncio.iscoroutine(out):
+                            await out
+                    except Exception:
+                        pass
 
         summary = {"snapshot": snap, "alerts_triggered": alerts}
         self._last_tick = summary

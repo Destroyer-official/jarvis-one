@@ -836,8 +836,16 @@ def arex_verify_and_distill(
 ) -> dict[str, Any]:
     """AREX cross-source verification & distillation over fetched live pages."""
     q_terms = {t for t in re.findall(r"[a-z0-9]{3,}", str(query or "").casefold())}
-    valid = [f for f in fetched if f.text and not f.quarantined]
-    sources = [{"url": f.url, "title": f.title, "fetched_at": f.fetched_at, "sha256": f.sha256} for f in valid]
+    valid = [f for f in fetched if getattr(f, "text", "") and not getattr(f, "quarantined", False)]
+    sources = [
+        {
+            "url": getattr(f, "url", ""),
+            "title": getattr(f, "title", ""),
+            "fetched_at": getattr(f, "fetched_at", ""),
+            "sha256": getattr(f, "sha256", ""),
+        }
+        for f in valid
+    ]
     if not valid:
         return {"verified": False, "confidence": 0.0, "source_count": 0, "claims": [], "sources": []}
 

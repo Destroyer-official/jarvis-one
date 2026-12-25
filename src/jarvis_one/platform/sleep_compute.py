@@ -390,6 +390,15 @@ class SleepTimeCompute:
         except Exception:  # noqa: BLE001
             gui_harvest_report = {}
 
+        # 6. Auto-mine failed critic_events into 80/20 GEPA eval pool (zero GPU cost)
+        critic_mined: dict[str, Any] = {}
+        try:
+            from .self_evolution import mine_critic_evals  # noqa: PLC0415
+
+            critic_mined = mine_critic_evals(limit=30, holdout_ratio=0.2)
+        except Exception:  # noqa: BLE001
+            critic_mined = {}
+
         return {
             "ok": True,
             "brief_id": saved["id"],
@@ -401,4 +410,5 @@ class SleepTimeCompute:
             "audit_rotated": audit_rotated,
             "decay": decay_res,
             "gui_harvest": gui_harvest_report,
+            "critic_evals_mined": int(critic_mined.get("total_mined") or 0),
         }

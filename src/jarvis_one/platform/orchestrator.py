@@ -4056,6 +4056,15 @@ class WorklistOrchestrator:
                     + "Tip: If launching failed with an .exe or alias name, retry system.open with the plain app display name "
                     "or query `Get-StartApps` via system.shell to discover its real AppID.\n"
                 )
+        try:
+            from .self_evolution import WikiSkillLedger  # noqa: PLC0415
+
+            lessons = WikiSkillLedger().lookup_lessons(f"{step.tool} {error_text}", limit=2)
+            if lessons:
+                lesson_txt = "; ".join(f"{l['root_cause']} -> {l['fix']}" for l in lessons)
+                critic_hint += f"Prior WikiSkill lessons: {lesson_txt[:400]}\n"
+        except Exception:  # noqa: BLE001
+            pass
         prompt = (
             f"Goal: {run.goal}\n"
             f"Failed step: {step.tool} with arguments {json.dumps(step.arguments, default=str)}\n"
@@ -5734,6 +5743,17 @@ class WorklistOrchestrator:
                 run.errors.append(f"Step {step.id} ({step.tool}): {failure}")
             elif step.diagnosis_id and getattr(self, "critic", None) is not None:
                 self.critic.mark_recovered(step.diagnosis_id)
+                try:
+                    from .self_evolution import WikiSkillLedger  # noqa: PLC0415
+
+                    WikiSkillLedger().record_lesson(
+                        step.tool,
+                        f"Recovered diagnosis #{step.diagnosis_id}",
+                        f"Succeeded with {step.tool} {json.dumps(step.arguments, default=str)[:200]}",
+                        source_run_id=run.run_id,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
                 step.diagnosis_id = 0
             self._record_blackboard(run, step)
             step.duration_ms = (time.perf_counter() - t0) * 1000.0

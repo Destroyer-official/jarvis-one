@@ -594,12 +594,21 @@ async def lifespan(app: FastAPI):
             except Exception:
                 pass
 
-        heartbeat_inst = HeartbeatDaemon(events=plugin_events, notify_fn=_notify_hud)
+        async def _escalate_critical(alert: dict[str, Any]) -> None:
+            await _notify_hud(alert)
+            try:
+                wa_send = plugin_registry.tools.get("whatsapp.send") if hasattr(plugin_registry, "tools") else None
+                if wa_send is not None and callable(wa_send.handler):
+                    await wa_send.handler(message=f"[JARVIS ALERT] {alert.get('message', '')}")
+            except Exception:
+                pass
+
+        heartbeat_inst = HeartbeatDaemon(events=events, notify_fn=_notify_hud, escalate_fn=_escalate_critical)
         goal_queue = DurableGoalQueue()
         goal_worker = GoalQueueWorker(
             goal_queue,
             orchestrator=orchestrator,
-            events=plugin_events,
+            events=events,
             notify_fn=_notify_hud,
         )
         _state["heartbeat"] = heartbeat_inst

@@ -534,6 +534,35 @@
                   <li class="muted">Loading audit trail…</li>
                 </ul>
               </div>
+
+              <div class="hud-card">
+                <div class="card-head">
+                  <h2>PROACTIVE HEARTBEAT &amp; ALERTS</h2>
+                  <button id="hb-tick-btn" class="hud-btn ghost xs" type="button">Tick</button>
+                </div>
+                <div id="hb-status-box" class="disk-card muted">Loading heartbeat…</div>
+                <ul id="hb-alerts-list" class="event-stream" style="max-height:110px;overflow:auto;"></ul>
+              </div>
+
+              <div class="hud-card">
+                <div class="card-head">
+                  <h2>BACKGROUND GOAL QUEUE</h2>
+                  <button id="gq-refresh-btn" class="hud-btn ghost xs" type="button">Sync</button>
+                </div>
+                <form id="gq-enqueue-form" class="inline-form" style="margin-bottom:6px;">
+                  <input id="gq-goal-input" type="text" placeholder="Delegate background goal…">
+                  <button type="submit" class="hud-btn ghost xs">Queue</button>
+                </form>
+                <ul id="gq-list" class="event-stream" style="max-height:130px;overflow:auto;"></ul>
+              </div>
+
+              <div class="hud-card">
+                <div class="card-head">
+                  <h2>EVOLUTION SCORECARD</h2>
+                  <button id="evo-mine-btn" class="hud-btn ghost xs" type="button">Mine</button>
+                </div>
+                <div id="evo-scorecard-box" class="disk-card muted">Loading scorecard…</div>
+              </div>
             </div>
           </div>
         </section>

@@ -151,6 +151,15 @@ class SkillLoop:
             encoding="utf-8",
         )
 
+        # AutoHarness: also synthesize deterministic file/output post-condition check
+        try:
+            from .self_evolution import synthesize_postcondition_check  # noqa: PLC0415
+
+            harness = synthesize_postcondition_check(summary, expected_paths=[skill_file, verifier_file])
+            (sdir / "postconditions.py").write_text(harness["check_code"], encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+
         with self._connect() as conn:
             conn.execute(
                 """

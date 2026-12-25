@@ -94,9 +94,13 @@ def mine_critic_evals(
         try:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "critic_events" in tables:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(critic_events)").fetchall()}
+                err_col = "error" if "error" in cols else "error_text"
+                cls_col = "failure_class" if "failure_class" in cols else "error_type"
+                rec_col = "recommendation" if "recommendation" in cols else "diagnosis"
                 rows = conn.execute(
-                    "SELECT id, run_id, tool, error_type, error_text, diagnosis, recovered, created_at "
-                    "FROM critic_events WHERE recovered = 0 ORDER BY id DESC LIMIT ?",
+                    f"SELECT id, run_id, tool, {cls_col} AS err_type, {err_col} AS err_text, {rec_col} AS diag, recovered, created_at "
+                    "FROM critic_events WHERE (recovered IS NULL OR recovered = 0) ORDER BY id DESC LIMIT ?",
                     (max(1, int(limit or 30)),),
                 ).fetchall()
                 for r in rows:
@@ -104,9 +108,9 @@ def mine_critic_evals(
                         "case_id": f"critic_{r['id']}",
                         "run_id": r["run_id"],
                         "tool": r["tool"],
-                        "error_type": r["error_type"],
-                        "error_text": str(r["error_text"] or "")[:300],
-                        "diagnosis": str(r["diagnosis"] or "")[:300],
+                        "error_type": r["err_type"],
+                        "error_text": str(r["err_text"] or "")[:300],
+                        "diagnosis": str(r["diag"] or "")[:300],
                         "created_at": r["created_at"],
                     })
         except Exception:

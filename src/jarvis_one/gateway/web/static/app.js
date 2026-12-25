@@ -2460,6 +2460,50 @@ function bindUI() {
   });
 }
 
+async function loadAutonomyPanels() {
+  const hbBox = $("#hb-status-box");
+  const hbList = $("#hb-alerts-list");
+  const gqList = $("#gq-list");
+  const evoBox = $("#evo-scorecard-box");
+  const [hbSt, hbAl, gqData, evoData] = await Promise.all([
+    api("/api/heartbeat/status").catch(() => null),
+    api("/api/heartbeat/alerts?limit=5").catch(() => null),
+    api("/api/goals?limit=8").catch(() => null),
+    api("/api/evolution/scorecard").catch(() => null),
+  ]);
+  if (hbBox && hbSt) {
+    const snap = hbSt.last_tick?.snapshot;
+    hbBox.textContent = snap
+      ? `Running=${hbSt.running} | RAM=${Number(snap.ram_percent).toFixed(1)}% | Downloads=${snap.downloads_files} | GitDirty=${snap.git_dirty_files}`
+      : `Running=${hbSt.running} | Interval=${hbSt.interval_seconds}s (awaiting tick)`;
+  }
+  if (hbList && hbAl) {
+    const alerts = hbAl.alerts || [];
+    hbList.innerHTML = alerts.length
+      ? alerts.map((a) => `<li><strong>[${a.severity}]</strong> ${a.kind}: ${a.message}</li>`).join("")
+      : `<li class="muted">No recent alerts.</li>`;
+  }
+  if (gqList && gqData) {
+    const goals = gqData.goals || [];
+    gqList.innerHTML = goals.length
+      ? goals.map((g) => {
+          const canCancel = g.status === "queued" || g.status === "running";
+          const btn = canCancel ? ` <button class="hud-btn ghost xs gq-cancel-btn" data-gid="${g.goal_id}" type="button">Cancel</button>` : "";
+          return `<li><strong>[${g.status}]</strong> ${String(g.goal || "").slice(0, 60)}${btn}</li>`;
+        }).join("")
+      : `<li class="muted">No background goals queued.</li>`;
+    gqList.querySelectorAll(".gq-cancel-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await api(`/api/goals/${b.dataset.gid}/cancel`, { method: "POST" }).catch(() => null);
+        loadAutonomyPanels();
+      });
+    });
+  }
+  if (evoBox && evoData) {
+    evoBox.textContent = `WikiSkill Lessons: ${evoData.wikiskill_lessons} | Critic Recovery: ${(Number(evoData.critic_recovery_rate || 0) * 100).toFixed(0)}% (${evoData.critic_recovered}/${evoData.critic_events_total}) | Skills: ${evoData.skills_active} active`;
+  }
+}
+
 async function bootData() {
   await Promise.allSettled([
     loadModels(),
@@ -2472,6 +2516,7 @@ async function bootData() {
     loadBriefAndSkills(),
     loadGepaStatus(),
     loadBiomimeticStatus(),
+    loadAutonomyPanels(),
   ]);
 }
 
@@ -2493,6 +2538,26 @@ function startClock() {
 
 document.addEventListener("DOMContentLoaded", () => {
   bindUI();
+  $("#hb-tick-btn")?.addEventListener("click", async () => {
+    await api("/api/heartbeat/tick", { method: "POST" }).catch(() => null);
+    loadAutonomyPanels();
+  });
+  $("#gq-refresh-btn")?.addEventListener("click", () => loadAutonomyPanels());
+  $("#gq-enqueue-form")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const inp = $("#gq-goal-input");
+    const val = (inp?.value || "").trim();
+    if (!val) return;
+    await api("/api/goals/enqueue", { method: "POST", body: JSON.stringify({ goal: val }) }).catch(() => null);
+    if (inp) inp.value = "";
+    loadAutonomyPanels();
+  });
+  $("#evo-mine-btn")?.addEventListener("click", async () => {
+    const m = await api("/api/evolution/mine", { method: "POST" }).catch(() => null);
+    await loadAutonomyPanels();
+    const evoBox = $("#evo-scorecard-box");
+    if (evoBox && m) evoBox.textContent += ` | Mined: ${m.total_mined} (train=${(m.train || []).length}, holdout=${(m.holdout || []).length})`;
+  });
   startClock();
   async function startSession() {
     try {
@@ -2511,7 +2576,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!document.hidden && !state.authRequired) {
       const requests = [loadSystemTelemetry()];
       if (state.activeView === "whatsapp") requests.push(loadWhatsAppTrace(), loadWhatsAppStatus());
-      if (state.activeView === "system") requests.push(loadProcesses());
+      if (state.activeView === "system") requests.push(loadProcesses(), loadAutonomyPanels());
       await Promise.allSettled(requests);
     }
     setTimeout(poll, 5000);
