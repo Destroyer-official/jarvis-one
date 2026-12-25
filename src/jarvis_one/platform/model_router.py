@@ -78,7 +78,7 @@ class ModelRouter:
         "bilingual": ("gguf-lfm", "gguf-local", "gguf-brain"),
         "web_synthesis": ("gguf-lfm", "gguf-local", "gguf-brain"),
         "compress": ("gguf-lfm", "gguf-fast", "gguf-local"),
-        "simple": ("gguf-fast", "gguf-lfm", "gguf-local", "gguf-brain"),
+        "simple": ("gguf-lfm", "gguf-local", "gguf-fast", "gguf-brain"),
     }
     _THINKING_BACKENDS = frozenset({"gguf-brain", "gguf-thinker"})
     _HEAVY_BACKENDS = frozenset(

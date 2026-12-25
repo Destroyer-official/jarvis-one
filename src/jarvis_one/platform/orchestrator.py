@@ -4311,9 +4311,15 @@ class WorklistOrchestrator:
             is_casual = bool(_CASUAL_SHORT_RE.match(run.goal))
             core_ctx = "" if is_casual else self._core_context_block(run.session_id)
             tail_ctx = "" if is_casual else self._last_run_summary_block(run.session_id, exclude_run_id=run.run_id)
-            # Keep short social context but exclude old tool transcripts and action requests.
-            history_msgs = [m for m in run.history[-4:] if len(m["content"]) < 120
-                            and not _ACTION_HINT_RE.search(m["content"]) and "Steps:" not in m["content"]] if is_casual else self._recent_history_messages(
+            # Keep short social context but exclude old tool transcripts, refusals, and action requests.
+            _refuse_pat = re.compile(r"don't have the ability|cannot|can't|unable to|no tool access", re.I)
+            history_msgs = [
+                m for m in run.history[-4:]
+                if len(m["content"]) < 120
+                and not _ACTION_HINT_RE.search(m["content"])
+                and not _refuse_pat.search(m["content"])
+                and "Steps:" not in m["content"]
+            ] if is_casual else self._recent_history_messages(
                 run.session_id, limit=6, explicit_history=run.history or None
             )
             memory_context = "" if is_casual else await asyncio.to_thread(self._recall_context, run.session_id, run.goal)
