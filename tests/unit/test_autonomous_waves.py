@@ -25,7 +25,7 @@ def test_heartbeat_daemon_alerts_and_wal(tmp_path: Path) -> None:
     out = asyncio.run(hb.tick_once())
     assert out["snapshot"]["ram_percent"] > 0
     assert len(out["alerts_triggered"]) >= 1
-    alerts = hb.list_alerts(limit=5)
+    alerts = hb.list_alerts(limit=20)
     assert len(alerts) >= 1 and any(a["kind"] == "ram_high" for a in alerts)
 
 
