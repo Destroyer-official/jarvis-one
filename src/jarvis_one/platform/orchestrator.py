@@ -4331,7 +4331,7 @@ class WorklistOrchestrator:
                 else (
                     "You are JARVIS ONE, a smart, concise local AI assistant with full Windows PC control "
                     "(apps, shell, Python, files, web research, screen vision, WhatsApp). "
-                    "Reply naturally in plain sentences. Never quote instructions. "
+                    "Reply naturally in plain sentences. Never quote instructions or internal tags like [memory_tier=...]. "
                     "If Core User Facts, Working Brief, or Last Run Summary already answers the user, state the exact answer directly."
                 )
             )
@@ -4342,6 +4342,7 @@ class WorklistOrchestrator:
                     user_content = "\n\n".join(extra_blocks) + f"\n\nUser: {run.goal}"
             chat_messages = [*history_msgs, {"role": "user", "content": user_content}]
             chat_hint: Optional[str] = None
+            is_short_chat = False
             if backend is None:
                 lower_g = run.goal.lower()
                 is_coding_chat = any(
@@ -4352,9 +4353,11 @@ class WorklistOrchestrator:
                     len(run.goal.split()) > 18
                     or any(w in lower_g for w in ("prove", "analyze", "architecture", "design", "compare"))
                 )
-                # Default natural chat & ambiguity resolution -> gguf-local (Qwen3.5-4B, thinking OFF)
+                is_short_chat = not is_casual and not is_coding_chat and not is_deep_chat and len(run.goal.split()) <= 12
+                # Route casual & short direct chat to gguf-lfm ("simple") for fast replies;
+                # use gguf-local ("tool_calling") for longer/multi-part chat.
                 chat_hint = (
-                    "simple" if is_casual
+                    "simple" if (is_casual or is_short_chat)
                     else ("coding" if is_coding_chat else ("reasoning" if is_deep_chat else "tool_calling"))
                 )
             try:
@@ -4365,7 +4368,7 @@ class WorklistOrchestrator:
                         chat_messages,
                         system=system,
                         temperature=0.5,
-                        max_tokens=80 if is_casual else 512,
+                        max_tokens=80 if is_casual else (200 if is_short_chat else 512),
                         backend=backend,
                         smart=True if backend is None else None,
                         task_hint=chat_hint,
@@ -4375,7 +4378,7 @@ class WorklistOrchestrator:
                         run.goal,
                         system=system,
                         temperature=0.5,
-                        max_tokens=512,
+                        max_tokens=200 if is_short_chat else 512,
                         backend=backend,
                         smart=True if backend is None else None,
                         task_hint=chat_hint,
@@ -4390,6 +4393,7 @@ class WorklistOrchestrator:
                 run.backend_used = res.get("backend") or run.backend_used
                 run.model_used = res.get("model") or run.model_used
                 answer = str(res.get("content") or "").strip()
+                answer = re.sub(r"`?\[memory_tier=[^\]]+\]`?\s*", "", answer).strip()
                 if is_casual and re.match(r"^(?:hi+|hel{1,2}o+|hey+)\b", run.goal.strip(), re.I):
                     if not answer or re.search(r"\b(?:next step|proceed|ready to respond|task completed|information about)\b", answer, re.I):
                         return "Hi! What would you like help with?"
