@@ -313,3 +313,43 @@ def test_t8_research_fast_path_single_step_and_skips_followup() -> None:
     followups = asyncio.run(orch._maybe_plan_followup(run, backend=None))
     assert followups == []
 
+
+def test_fast_plan_freedom_single_step_and_pwsh_and_smart_delete(tmp_path) -> None:
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator
+    from jarvis_one.platform.temp_cleanup_policy import extract_delete_targets, is_smart_delete_auto_approved_path
+    from jarvis_one.plugins.system_os.plugin import _preferred_powershell_exe
+    import os
+    from pathlib import Path
+
+    by_name = {
+        "system.info": {"name": "system.info", "safety": "safe"},
+        "system.open": {"name": "system.open", "safety": "caution"},
+        "system.shell": {"name": "system.shell", "safety": "dangerous"},
+        "system.file_write": {"name": "system.file_write", "safety": "caution"},
+        "automation.ui_tree": {"name": "automation.ui_tree", "safety": "safe"},
+    }
+    # F1 Oxford comma
+    p1 = WorklistOrchestrator._try_fast_plan("check my OS info, CPU, RAM, and disks", by_name)
+    assert p1 is not None and p1[1][0].tool == "system.info"
+    # F6 single app launch
+    p6 = WorklistOrchestrator._try_fast_plan("open notepad", by_name)
+    assert p6 is not None and p6[1][0].tool == "system.open" and p6[1][0].arguments["target"] == "notepad"
+    # F7 UIA tree
+    p7 = WorklistOrchestrator._try_fast_plan("inspect the active foreground window UI controls using automation.ui_tree", by_name)
+    assert p7 is not None and p7[1][0].tool == "automation.ui_tree"
+    # F3 shell version command
+    p3 = WorklistOrchestrator._try_fast_plan("Use system.shell to run $PSVersionTable.PSVersion.ToString() and reply with the version.", by_name)
+    assert p3 is not None and p3[1][0].tool == "system.shell"
+    # Smart-delete wrapper unwrapping (powershell -Command / cmd /c)
+    tmp_file = tmp_path / "jarvis_scratch.tmp"
+    tmp_file.write_text("x", encoding="utf-8")
+    wrapped_ps = {"tool": "system.shell", "arguments": {"argv": ["powershell", "-NoProfile", "-Command", f"Remove-Item -LiteralPath '{tmp_file}' -Force"]}}
+    assert extract_delete_targets(wrapped_ps) == [str(tmp_file)]
+    assert is_smart_delete_auto_approved_path(tmp_file) is True
+    wrapped_cmd = {"tool": "system.shell", "arguments": {"argv": ["cmd", "/c", "del", "/f", "/q", str(tmp_file)]}}
+    assert extract_delete_targets(wrapped_cmd) == [str(tmp_file)]
+    # Portable pwsh 7 preferred when present on Windows
+    if os.name == "nt":
+        assert Path(_preferred_powershell_exe()).stem.lower() == "pwsh"
+
+

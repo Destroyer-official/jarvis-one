@@ -2680,7 +2680,7 @@ class WorklistOrchestrator:
         """0 ms deterministic fast-path for clean single-intent OS & read-only commands."""
         raw_clean = re.sub(r"\s+", " ", (goal or "").strip()).rstrip("?.!")
         text = raw_clean.lower()
-        if not text or len(text) > 95:
+        if not text or len(text) > 180:
             return None
 
         def _make(tool: str, title: str, arguments: Optional[dict[str, Any]] = None) -> Optional[tuple[str, list[WorklistStep]]]:
@@ -2710,10 +2710,77 @@ class WorklistOrchestrator:
         ):
             return _make("system.time", "Check today's exact date")
 
+        # Combined OS/CPU/RAM/disk telemetry (system.info already includes all four)
+        if re.fullmatch(
+            r"(?:please\s+)?(?:check|show|get|tell\s+me)\s+(?:my\s+|the\s+)?(?:os(?:\s+info)?|system(?:\s+info)?|cpu|ram|memory|disks?)"
+            r"(?:\s*(?:,\s*and|,|and)\s*(?:os(?:\s+info)?|system(?:\s+info)?|cpu|ram|memory|disks?|storage)){1,4}",
+            text,
+        ):
+            return _make("system.info", "Check OS, CPU, RAM, and disk info")
+
+        # Active window UIA tree inspection
+        if re.search(r"\b(?:automation\.ui_tree|ui\s+tree|ui\s+controls|accessibility\s+tree)\b", text) and not re.search(
+            r"\b(?:click|type|press|set_text|toggle|select|invoke|and\s+then|then)\b", text
+        ):
+            return _make("automation.ui_tree", "Inspect foreground window UI controls")
+
+        # Explicit single-path delete (still enforced by _needs_approval / Smart-Delete-Only!)
+        del_m = re.fullmatch(
+            r"(?:please\s+)?(?:delete|remove)\s+(?:the\s+)?(?:empty\s+(?:directory|dir|folder)|0-byte\s+file|zero-byte\s+file|temp\s+file|cache\s+(?:directory|dir|folder)|folder|directory|dir|file)\s+"
+            r"([A-Za-z]:[\\/][^\s\"']+)(?:\s+using\s+(?:system\.shell|powershell|pwsh))?",
+            raw_clean,
+            re.IGNORECASE,
+        )
+        if del_m and "system.shell" in by_name:
+            target_path = del_m.group(1).strip().rstrip(".,;")
+            escaped = target_path.replace("'", "''")
+            return _make(
+                "system.shell",
+                f"Delete {Path(target_path).name or target_path}",
+                {"command": f"Remove-Item -LiteralPath '{escaped}' -Recurse -Force"},
+            )
+
+        # Explicit single-file write with literal text
+        write_m = re.fullmatch(
+            r"(?:please\s+)?write\s+(?:the\s+)?(?:exact\s+)?text\s+(['\"])(.+?)\1\s+to\s+([A-Za-z]:[\\/][^\s\"']+)(?:\s+and\s+confirm)?",
+            raw_clean,
+            re.IGNORECASE,
+        )
+        if write_m and "system.file_write" in by_name:
+            w_content = write_m.group(2)
+            w_path = write_m.group(3).strip().rstrip(".,;")
+            return _make(
+                "system.file_write",
+                f"Write text to {Path(w_path).name}",
+                {"path": w_path, "content": w_content},
+            )
+
+        # Explicit single-command system.shell invocation (e.g. version query)
+        shell_m = re.fullmatch(
+            r"(?:please\s+)?use\s+system\.shell\s+to\s+run\s+(.+?)(?:\s+and\s+(?:reply|return|print|show)(?:\s+with)?\s+.*)?",
+            raw_clean,
+            re.IGNORECASE,
+        )
+        if shell_m and "system.shell" in by_name:
+            sh_cmd = shell_m.group(1).strip().strip("`")
+            if sh_cmd and not re.search(r"\b(?:remove-item|del|erase|rm|rmdir)\b", sh_cmd, re.I):
+                return _make("system.shell", f"Run shell command: {sh_cmd[:48]}", {"command": sh_cmd})
+
         # Compound goals go to the full planner
         if re.search(r"\b(and|then|after|edit|delete|remove|trash|send|whatsapp|research)\b", text):
             if "files and folders" not in text:
                 return None
+
+        # Single desktop app launch (e.g. "open notepad", "launch calculator")
+        open_app = re.fullmatch(
+            r"(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?([a-zA-Z][a-zA-Z0-9 .+-]{1,30}?)(?:\s+app)?",
+            raw_clean,
+            re.IGNORECASE,
+        )
+        if open_app and not re.search(r"https?://|\.[a-zA-Z0-9]{1,5}\b", open_app.group(1)):
+            app_target = open_app.group(1).strip()
+            if app_target.lower() not in {"it", "this", "that", "url", "link", "site", "page", "file", "folder", "terminal", "browser"}:
+                return _make("system.open", f"Open {app_target}", {"target": app_target})
 
         # Power actions (0 ms instead of ~60s planner swap)
         if re.fullmatch(r"(?:please\s+)?(?:put\s+(?:my\s+|the\s+)?pc\s+to\s+sleep|sleep\s+(?:my\s+|the\s+)?(?:pc|computer|laptop|system)|sleep)", text):
@@ -2824,7 +2891,7 @@ class WorklistOrchestrator:
             for k in (".py", ".js", ".ts", ".ps1", ".rs", ".sql", "python script", "write a script", "create a python", "debug", "refactor", "regex", "patch")
         ) or re.search(r"\bcode\b", coding_probe):
             return "coding"
-        if len(low.split()) >= 18 or any(
+        if len(low.split()) >= 28 or any(
             k in low
             for k in ("research", "collaborate", "team", "analyze", "compare", "forge", "upgrade", "multi-step", "workflow")
         ):
@@ -2988,13 +3055,14 @@ class WorklistOrchestrator:
         text_no_paths = re.sub(r"(?:[A-Za-z]:[\\/]|/)[^\s\"',;:]+", " ", text)
         if re.search(r"\bpytest\b|\.py\b", text_no_paths, re.I):
             return False
-        if not _AGGREGATION_VERB_RE.search(text_no_paths):
+        explicit_codeact = bool(re.search(r"\buse\s+(?:exec_python|python)\s+to\b", text_no_paths, re.I))
+        if not explicit_codeact and not _AGGREGATION_VERB_RE.search(text_no_paths):
             return False
         has_input = any(_DATA_FILE_EXT_RE.search(p.name) for p in paths)
         has_json_output = any(p.suffix.lower() == ".json" for p in paths) and bool(
             re.search(r"\b(?:save|write|output|export|create|dump)\b", text_no_paths, re.I)
         )
-        return bool(has_input and has_json_output)
+        return bool(has_json_output and (has_input or explicit_codeact))
 
     async def _try_direct_log_aggregation_plan(
         self,
@@ -3064,7 +3132,7 @@ class WorklistOrchestrator:
 
         exec_meta = by_name["exec_python"]
         out_name = next((p.name for p in explicit_paths if p.suffix.lower() == ".json"), "output.json")
-        in_name = input_paths[0].name if input_paths else "input"
+        in_name = input_paths[0].name if input_paths else "python"
         step = WorklistStep(
             id=1,
             title=f"Aggregate {in_name} -> {out_name} via Python",
@@ -4625,6 +4693,25 @@ class WorklistOrchestrator:
             if spath:
                 return f"Screenshot captured{f' ({dims})' if dims else ''} and saved to `{spath}`."
             return f"Screenshot captured{f' ({dims})' if dims else ''}."
+        if tool == "automation.ui_tree":
+            win_title = str(res.get("window_title") or "active window")
+            nodes = res.get("nodes") or []
+            count = int(res.get("count") or len(nodes))
+            lines = [f'Active window: "{win_title}" ({count} UIA controls' + (", truncated" if res.get("truncated") else "") + "):"]
+            for n in nodes[:12]:
+                if isinstance(n, Mapping):
+                    label = str(n.get("name") or n.get("id") or n.get("type") or "control")
+                    ctype = str(n.get("type") or "")
+                    cid = str(n.get("id") or "")
+                    suffix = f" ({ctype}" + (f", id={cid}" if cid else "") + ")" if ctype or cid else ""
+                    lines.append(f"- {label}{suffix}")
+            return "\n".join(lines)
+        if tool in {"system.shell", "exec_python"} and int(res.get("returncode", 0) or 0) == 0:
+            stdout = str(res.get("stdout") or "").strip()
+            if stdout and not res.get("stderr"):
+                return stdout[:1800]
+            if not stdout and not res.get("stderr") and tool == "system.shell" and step.title.startswith("Delete "):
+                return f"Completed: {step.title}."
         return None
 
     def _previous_result(self, run: WorklistRun) -> Optional[str]:
@@ -5631,6 +5718,44 @@ class WorklistOrchestrator:
         """Adaptive ReAct + Strategy-Pivot follow-up step: continues rolling batches until done."""
         if _software_request(run.goal):
             return []
+        if (
+            len(run.steps) == 1
+            and run.steps[0].status == "done"
+            and isinstance(run.steps[0].result, Mapping)
+            and run.steps[0].result.get("ok") is not False
+            and run.steps[0].result.get("available") is not False
+            and not self._missing_requested_output_files(run)
+            and not re.search(
+                r"\b(?:and\s+then|then\s+|after\s+that|followed\s+by|"
+                r"and\s+(?:describe|explain|read|ocr|analyze|summarize|click|type|send|save|copy|move|run|verify))\b",
+                run.goal,
+                re.I,
+            )
+        ):
+            s0 = run.steps[0]
+            if s0.tool in {
+                "system.info",
+                "system.disks",
+                "system.time",
+                "system.processes",
+                "system.files",
+                "system.open",
+                "system.launch",
+                "system.file_write",
+                "system.mkdir",
+                "system.power",
+                "system.volume_set",
+                "automation.screenshot",
+                "automation.ui_tree",
+            }:
+                return []
+            if (
+                s0.tool in {"system.shell", "exec_python"}
+                and int(s0.result.get("returncode", 0) or 0) == 0
+                and (str(s0.result.get("stdout") or "").strip() or s0.title.startswith("Delete "))
+                and not re.search(r"\bpytest\b", run.goal, re.I)
+            ):
+                return []
         if run.backend_used == "deterministic" and (
             (len(run.steps) == 1 and run.steps[0].tool in {"system.download_speed", "system.close_app", "system.defender_status", "research.deep_run"})
             or (run.model_used in {"browser-fast-path", "research-fast-path"} and all(s.status == "done" for s in run.steps))

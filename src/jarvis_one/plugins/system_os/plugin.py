@@ -197,6 +197,24 @@ def _normalize_python_c_source(src: str) -> str:
         return src
 
 
+def _preferred_powershell_exe() -> str:
+    """Prefer PowerShell 7 (pwsh.exe) over legacy Windows PowerShell 5.1."""
+    import shutil
+
+    found = shutil.which("pwsh") or shutil.which("pwsh.exe")
+    if found:
+        return found
+    try:
+        from jarvis_one.platform.paths import REPO_ROOT
+
+        local_pwsh = REPO_ROOT / "artifacts" / "tools" / "pwsh" / "pwsh.exe"
+        if local_pwsh.is_file():
+            return str(local_pwsh)
+    except Exception:  # noqa: BLE001
+        pass
+    return "powershell"
+
+
 def _rewrite_powershell_and_chain(cmd: str) -> str:
     """Convert POSIX-style ``&&`` outside quotes into PowerShell 5.1 conditional chaining."""
     if not isinstance(cmd, str) or "&&" not in cmd:
@@ -905,6 +923,10 @@ class SystemOSPlugin(JarvisPlugin):
     async def _tool_launch(self, argv: Any = None, cwd: Optional[str] = None, approved: bool = False) -> dict[str, Any]:
         action = "launch"
         values, error = self._validate_argv(argv)
+        if values and sys.platform == "win32" and Path(values[0]).stem.lower() == "powershell":
+            preferred = _preferred_powershell_exe()
+            if Path(preferred).stem.lower() == "pwsh":
+                values[0] = preferred
         # LLMs often wrap PowerShell's -Command argument in outer double quotes
         # even under shell=False, causing PowerShell to echo the string literal
         # with exit code 0 instead of executing it. Strip outer matching `"..."`.
@@ -1016,11 +1038,15 @@ class SystemOSPlugin(JarvisPlugin):
         action = "shell"
         if argv is None and isinstance(command, str) and command.strip():
             argv = (
-                ["powershell", "-NoProfile", "-Command", command]
+                [_preferred_powershell_exe(), "-NoProfile", "-Command", command]
                 if sys.platform == "win32"
                 else ["sh", "-c", command]
             )
         values, error = self._validate_argv(argv)
+        if values and sys.platform == "win32" and Path(values[0]).stem.lower() == "powershell":
+            preferred = _preferred_powershell_exe()
+            if Path(preferred).stem.lower() == "pwsh":
+                values[0] = preferred
         # LLMs often wrap PowerShell's -Command argument in outer double quotes
         # even under shell=False, causing PowerShell to echo the string literal
         # with exit code 0 instead of executing it. Strip outer matching `"..."`.
@@ -1030,7 +1056,10 @@ class SystemOSPlugin(JarvisPlugin):
                 cmd_str = values[idx].strip()
                 if len(cmd_str) >= 2 and cmd_str[0] == '"' and cmd_str[-1] == '"':
                     cmd_str = cmd_str[1:-1]
-                values[idx] = _rewrite_powershell_and_chain(cmd_str)
+                if Path(values[0]).stem.lower() == "powershell":
+                    values[idx] = _rewrite_powershell_and_chain(cmd_str)
+                else:
+                    values[idx] = cmd_str
         elif (
             values
             and len(values) >= 3

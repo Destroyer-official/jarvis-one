@@ -151,6 +151,19 @@ def _extract_shell_delete_targets(cmd: Any) -> list[str]:
     verb = Path(tokens[0]).name.lower()
     if verb.endswith(".exe"):
         verb = verb[:-4]
+    # Unwrap shell wrappers (`powershell -Command "..."`, `pwsh -c "..."`, `cmd /c ...`)
+    # without loosening the shell metacharacter ban above.
+    if verb in {"powershell", "pwsh"}:
+        for i in range(1, len(tokens) - 1):
+            if tokens[i].lower() in {"-command", "-c"}:
+                inner = " ".join(tokens[i + 1 :]).strip()
+                return _extract_shell_delete_targets(inner) if inner else []
+        return []
+    if verb == "cmd":
+        for i in range(1, len(tokens) - 1):
+            if tokens[i].lower() in {"/c", "/k"}:
+                return _extract_shell_delete_targets(tokens[i + 1 :])
+        return []
     if verb not in _ALLOWED_DELETE_VERBS:
         return []
 

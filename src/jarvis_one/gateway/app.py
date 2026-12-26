@@ -230,6 +230,11 @@ _PROACTIVE_EVENT_TOPICS = (
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = load_settings()
+    if not os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("JARVIS_PROFILE"):
+        default_profile = str((settings.get("app") or {}).get("default_profile") or "assistant").strip()
+        if default_profile:
+            os.environ["JARVIS_PROFILE"] = default_profile
+            settings = load_settings()
     ensure_runtime_dirs()
     # Enforce PER_MONITOR_AWARE_V2 DPI scaling on Windows at gateway startup.
     if os.name == "nt":
