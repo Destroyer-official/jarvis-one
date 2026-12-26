@@ -1446,19 +1446,58 @@ function drawBioGraph() {
   }
   ctx.globalAlpha = 1;
 
-  // Crisp short labels for highest-importance or focused nodes.
-  const labels = bioGraphState.nodes.slice(0, 10);
+  // Crisp short labels with edge-aware alignment and node/label collision avoidance.
+  const labels = bioGraphState.nodes.slice(0, 8);
   ctx.font = "10px monospace";
-  ctx.textAlign = "left";
-  for (const n of labels) {
-    if (n.id === focusId) continue;
-    ctx.fillStyle = "rgba(220, 240, 255, 0.75)";
-    ctx.fillText(String(n.label || "").slice(0, 18), n.x + n.r + 4, n.y + 3);
-  }
+  const placed = bioGraphState.nodes.map((node) => ({
+    x1: node.x - node.r - 2,
+    y1: node.y - node.r - 2,
+    x2: node.x + node.r + 2,
+    y2: node.y + node.r + 2,
+    isNode: true,
+    id: node.id,
+  }));
+  const drawNodeLabel = (n, text, color, isFocused) => {
+    const str = String(text || "");
+    if (!str) return;
+    const tw = ctx.measureText(str).width;
+    const pad = isFocused ? 6 : 5;
+    let x = n.x + n.r + pad;
+    let align = "left";
+    if (x + tw > w - 6 && n.x - n.r - pad - tw >= 6) {
+      x = n.x - n.r - pad;
+      align = "right";
+    } else if (x + tw > w - 6) {
+      x = Math.max(6, w - 6 - tw);
+    }
+    const y = Math.min(h - 8, Math.max(12, n.y + 3));
+    const bx = align === "right" ? x - tw : x;
+    const box = { x1: bx - 2, y1: y - 10, x2: bx + tw + 2, y2: y + 3 };
+    if (
+      !isFocused &&
+      placed.some(
+        (p) =>
+          p.id !== n.id &&
+          box.x1 < p.x2 &&
+          box.x2 > p.x1 &&
+          box.y1 < p.y2 &&
+          box.y2 > p.y1
+      )
+    ) {
+      return;
+    }
+    placed.push(box);
+    ctx.textAlign = align;
+    ctx.fillStyle = color;
+    ctx.fillText(str, x, y);
+  };
   const focused = bioGraphState.nodes.find((n) => n.id === focusId);
   if (focused) {
-    ctx.fillStyle = "#f8fafc";
-    ctx.fillText(String(focused.label || "").slice(0, 28), focused.x + focused.r + 6, focused.y + 3);
+    drawNodeLabel(focused, String(focused.label || "").slice(0, 28), "#f8fafc", true);
+  }
+  for (const n of labels) {
+    if (n.id === focusId) continue;
+    drawNodeLabel(n, String(n.label || "").slice(0, 18), "rgba(220, 240, 255, 0.78)", false);
   }
 }
 

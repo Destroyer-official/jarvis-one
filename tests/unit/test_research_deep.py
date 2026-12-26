@@ -371,3 +371,43 @@ def test_transient_empty_search_recovers_with_attributed_source(monkeypatch):
     report = pipeline.run_deep_research("documentation", depth=1)
     assert report.count(source["url"]) == 1
     assert pipeline.sources == [{"url": source["url"], "title": "Reference"}]
+
+
+def test_classify_search_intent_routes_releases_to_docs_and_news_to_news():
+    from jarvis_one.skills.web_research_pipeline import classify_search_intent
+
+    assert classify_search_intent("the latest stable Python 3.13 release version") == "docs"
+    assert classify_search_intent("latest SQLite WAL documentation") == "docs"
+    assert classify_search_intent("breaking news today tech headlines") == "news"
+
+
+def test_filter_relevant_results_drops_off_topic_hits():
+    from jarvis_one.skills.web_research_pipeline import filter_relevant_results
+
+    results = [
+        {"title": "Blockchain deployment patterns", "url": "https://news.ycombinator.com/item?id=1", "snippet": "AI startup funding"},
+        {"title": "Python Release Python 3.13.12", "url": "https://www.python.org/downloads/release/python-31312/", "snippet": "Python 3.13.12 maintenance release"},
+        {"title": "What's New In Python 3.13", "url": "https://docs.python.org/3.13/whatsnew/3.13.html", "snippet": "Python 3.13 release highlights"},
+    ]
+    kept = filter_relevant_results("the latest stable Python 3.13 release version", results)
+    assert len(kept) == 2
+    assert all("python.org" in item["url"] for item in kept)
+    assert all("blockchain" not in item["title"].lower() for item in kept)
+
+
+def test_generate_final_report_appends_missing_retrieved_source_urls():
+    from types import SimpleNamespace
+    from jarvis_one.skills.web_research_pipeline import WebResearchPipeline
+
+    fake_llm = SimpleNamespace(
+        chat_silent=lambda history, use_smart_routing=True: "Python 3.13.12 is a maintenance release (https://www.python.org/downloads/release/python-31312/)."
+    )
+    pipeline = WebResearchPipeline(fake_llm)
+    pipeline.max_depth = 1
+    pipeline.sources = [
+        {"title": "Python 3.13.12", "url": "https://www.python.org/downloads/release/python-31312/"},
+        {"title": "What's New in 3.13", "url": "https://docs.python.org/3.13/whatsnew/3.13.html"},
+    ]
+    report = pipeline._generate_final_report("Python 3.13 release", ["snippet 1", "snippet 2"])
+    assert "https://www.python.org/downloads/release/python-31312/" in report
+    assert "https://docs.python.org/3.13/whatsnew/3.13.html" in report

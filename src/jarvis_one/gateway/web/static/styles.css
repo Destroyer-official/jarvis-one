@@ -505,7 +505,7 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
   font-size: 10px;
 }
 .lt-meta { display: flex; justify-content: space-between; gap: 6px; color: var(--accent); margin-bottom: 4px; font-size: 9px; }
-.lt-text { color: #c7dcf2; line-height: 1.4; max-height: 62px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+.lt-text { color: #c7dcf2; line-height: 1.4; max-height: 96px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
 
 /* MODEL LIST */
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
@@ -785,8 +785,20 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .fs-row .fs-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .runs-split { grid-template-columns: 360px minmax(0, 1fr); flex: 1; }
 .mem-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
+.mem-grid > .hud-card:first-child { overflow-y: auto; padding-right: 10px; }
+.mem-grid > .hud-card:first-child > * { flex-shrink: 0; }
+.mem-grid #memory-results { flex: none; min-height: 84px; max-height: 180px; }
+.mem-grid #skills-list { flex: none; max-height: 130px; }
+.mem-grid #gepa-status-box,
+.mem-grid #bio-status-box,
+.mem-grid #working-brief-box { flex-shrink: 0; min-height: 54px; max-height: 150px; overflow-y: auto; }
 .plugins-grid { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
 .sys-grid { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 12px; height: 100%; min-height: 0; }
+.sys-grid > .hud-card:first-child { overflow-y: auto; }
+.sys-grid > .col-stack { overflow-y: auto; padding-right: 2px; }
+.sys-grid > .col-stack > .hud-card { flex: 0 0 auto; }
+.sys-grid > .col-stack > .hud-card .table-wrap { max-height: 250px; min-height: 180px; overflow-y: auto; }
+.sys-grid > .col-stack > .hud-card #audit-list { max-height: 240px; min-height: 160px; overflow-y: auto; }
 
 .wa-meta-bar {
   display: flex;
