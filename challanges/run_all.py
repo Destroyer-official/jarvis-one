@@ -68,7 +68,7 @@ def main() -> int:
         run_py = d / "run.py"
         if run_py.is_file():
             t0 = time.perf_counter()
-            rp = subprocess.run([sys.executable, str(run_py)], capture_output=True, text=True, timeout=360)
+            rp = subprocess.run([sys.executable, str(run_py)], capture_output=True, text=True, timeout=480)
             dt = round(time.perf_counter() - t0, 2)
             raw_out = (rp.stdout or "").strip().splitlines()
             try:

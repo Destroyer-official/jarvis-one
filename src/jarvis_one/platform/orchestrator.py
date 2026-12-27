@@ -288,10 +288,10 @@ _CODING_CHAT_RE = re.compile(
 )
 
 _RESEARCH_FAST_TRIGGER_RE = re.compile(
-    r"\b(?:search\s+the\s+web|web\s+search|web\s+research|deep\s+research|"
+    r"(?:^\s*(?:please\s+)?research\b|\b(?:search\s+the\s+web|web\s+search|web\s+research|deep\s+research|"
     r"latest\s+stable|latest\s+release|current\s+latest\s+version|"
     r"look\s+up\s+online|search\s+online|find\s+online|"
-    r"primary\s+sources?|url\s+citations?|cite\s+sources?)\b",
+    r"primary\s+sources?|url\s+citations?|cite\s+sources?)\b)",
     re.IGNORECASE,
 )
 
@@ -2998,6 +2998,34 @@ class WorklistOrchestrator:
             return "research"
         return "tool_calling"
 
+    @classmethod
+    def _pytest_command(cls, test_path_str: str, cwd_str: str = "") -> str:
+        """Build a pytest CLI invocation with a writable --basetemp fallback on Windows ACL failures."""
+        import tempfile
+
+        py_exe = (
+            sys.executable
+            if not any(ch.isspace() for ch in sys.executable)
+            else f"& {cls._shell_literal(sys.executable)}"
+        )
+        cmd = f"{py_exe} -m pytest -q {cls._shell_literal(test_path_str)}"
+        if os.name == "nt":
+            user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+            probe_dir = Path(tempfile.gettempdir()) / (f"pytest-of-{user}" if user else "pytest-tmp")
+            needs_basetemp = False
+            try:
+                if probe_dir.exists():
+                    list(probe_dir.iterdir())
+                    test_f = probe_dir / f".jarvis_wtest_{os.getpid()}"
+                    test_f.write_text("", encoding="utf-8")
+                    test_f.unlink(missing_ok=True)
+            except OSError:
+                needs_basetemp = True
+            if needs_basetemp:
+                base_root = Path(cwd_str) if cwd_str else Path(test_path_str).parent
+                cmd += f" --basetemp {cls._shell_literal(str(base_root / '.pytest_tmp'))}"
+        return cmd
+
     @staticmethod
     def _shell_literal(value: str) -> str:
         """Quote a single PowerShell argument without interpreting its contents."""
@@ -3073,10 +3101,7 @@ class WorklistOrchestrator:
             return None
         source_meta = by_name["system.file_read"]
         shell_meta = by_name["system.shell"]
-        command = (
-            "python -m pytest -q "
-            + self._shell_literal(str(test_path))
-        )
+        command = self._pytest_command(str(test_path), str(test_path.parent))
         steps = [
             WorklistStep(
                 id=1,
@@ -3126,7 +3151,7 @@ class WorklistOrchestrator:
         ).strip(" .,:;")
         topic = re.sub(
             r"^(?:please\s+)?(?:search\s+the\s+web\s+(?:for|about)\s+|web\s+(?:search|research)\s+(?:for|about|on)\s+|"
-            r"deep\s+research\s+(?:on|about)\s+|look\s+up\s+online\s+(?:for\s+)?|search\s+online\s+(?:for\s+)?|find\s+online\s+)",
+            r"deep\s+research\s+(?:on|about)\s+|research\s+(?:on|about)?\s+|look\s+up\s+online\s+(?:for\s+)?|search\s+online\s+(?:for\s+)?|find\s+online\s+)",
             "",
             topic,
             flags=re.IGNORECASE,
@@ -3352,6 +3377,7 @@ class WorklistOrchestrator:
                 "Never hardcode guessed SHA-256 hex digests in tests; compute expected values with hashlib or test format/determinism.\n"
                 "In pytest tests, compute expected totals/sums/winners programmatically from the input rows (never guess arithmetic by hand), and never assert a CLI output file exists unless the test invokes the CLI first (prefer tmp_path).\n"
                 "Use exact column names/headers from any previewed input file (e.g. revenue = qty * price when both columns exist).\n"
+                "Use the EXACT absolute file paths from the Request and Input preview — never guess relative Path(__file__).parent.parent paths.\n"
                 "Format your response ONLY using these exact file blocks (no extra prose):\n"
                 "### FILE: <exact_path_1>\n```python\n<code_1>\n```\n"
                 "### FILE: <exact_path_2>\n```python\n<code_2>\n```"
@@ -3443,17 +3469,12 @@ class WorklistOrchestrator:
             elif not test_path_str:
                 test_path_str = str(Path(steps[-1].arguments["path"]))
             cwd_str = str(Path(test_path_str).parent) if Path(test_path_str).parent != Path(".") else "."
-            py_exe = (
-                sys.executable
-                if not any(ch.isspace() for ch in sys.executable)
-                else f"& {self._shell_literal(sys.executable)}"
-            )
             steps.append(
                 WorklistStep(
                     id=len(steps) + 1,
                     title=f"Run pytest on {Path(test_path_str).name}",
                     tool="system.shell",
-                    arguments={"command": f"{py_exe} -m pytest -q {self._shell_literal(test_path_str)}", "cwd": cwd_str},
+                    arguments={"command": self._pytest_command(test_path_str, cwd_str), "cwd": cwd_str},
                     safety=str(shell_meta.get("safety") or "dangerous"),
                 )
             )
@@ -4593,11 +4614,61 @@ class WorklistOrchestrator:
                 }
             },
         }
+        # Micro-scope current source/test file contents so small 2B/4B coders never debug blind.
+        candidate_paths: list[Path] = []
+        seen_paths: set[str] = set()
+        for step_prev in run.steps:
+            if step_prev.tool == "system.file_write":
+                raw_p = str(step_prev.arguments.get("path") or "").strip()
+                if raw_p and raw_p.lower().endswith(".py"):
+                    pp = Path(raw_p)
+                    key = str(pp).lower()
+                    if key not in seen_paths and pp.is_file():
+                        seen_paths.add(key)
+                        candidate_paths.append(pp)
+        for pp in self._explicit_paths(run.goal):
+            if pp.suffix.lower() == ".py" and pp.is_file():
+                key = str(pp).lower()
+                if key not in seen_paths:
+                    seen_paths.add(key)
+                    candidate_paths.append(pp)
+        file_blocks: list[str] = []
+        for pp in candidate_paths[:3]:
+            try:
+                content = pp.read_text(encoding="utf-8", errors="ignore")
+                if len(content) > 4500:
+                    content = content[:4500] + "\n# ... truncated ..."
+                file_blocks.append(f"Current file ({pp}):\n```python\n{content}\n```")
+            except OSError:
+                continue
+        current_files_section = ("\n\n".join(file_blocks) + "\n\n") if file_blocks else ""
+        # Protect any files the user explicitly told us NOT to modify/edit.
+        protected_names: set[str] = set()
+        for m_prot in re.finditer(
+            r"(?:do\s+not|don't|never|without)\s+(?:modify|modifying|edit|editing|change|changing|touch|touching)\s+([^\r\n,;]+)",
+            str(run.goal or ""),
+            flags=re.IGNORECASE,
+        ):
+            seg = m_prot.group(1)
+            for mp in re.findall(r"([A-Za-z0-9_.\-\\/:]+\.(?:py|json|csv|txt|md))", seg):
+                protected_names.add(Path(mp).name.lower())
+        # Stay on warm gguf-coder (avoid 30s Vega-8 swap to 4B mid-loop) with tight token/time budgets.
+        repairs_done = int(run.blackboard.get("coder_pytest_repairs") or 0)
+        repair_backend = "gguf-coder"
+        repair_hint = "coding"
+        protect_note = (
+            f"Do NOT output or modify these protected files: {', '.join(sorted(protected_names))}.\n"
+            if protected_names else ""
+        )
         prompt = (
             f"Goal: {run.goal}\n\n"
-            f"Pytest failed with:\n{pytest_output[:2000]}\n\n"
+            f"Pytest failed with:\n{pytest_output[:2500]}\n\n"
+            f"{current_files_section}"
+            f"{protect_note}"
             "Fix the source or test file(s) so all pytest tests pass.\n"
-            "Output ONLY ### FILE: <exact_path> fenced python blocks."
+            "Carefully check off-by-one indices, string splitting tokens, and boundary cases shown in the traceback.\n"
+            "If a test fails on `os.path.exists(...)` for a CLI output file, invoke the script via subprocess.run first (or test with tmp_path) instead of rewriting working calculation logic.\n"
+            "Output ONLY ### FILE: <exact_path> fenced python blocks for ONLY the file(s) that need changes."
         )
         try:
             res = await asyncio.wait_for(
@@ -4605,12 +4676,12 @@ class WorklistOrchestrator:
                     prompt,
                     system="You are a Python debugging specialist. Output ONLY ### FILE: <path> fenced python blocks.",
                     temperature=0.0,
-                    max_tokens=2048,
-                    backend="gguf-coder",
+                    max_tokens=1536,
+                    backend=repair_backend,
                     fallback=True,
-                    task_hint="coding",
+                    task_hint=repair_hint,
                 ),
-                timeout=120.0,
+                timeout=75.0,
             )
             raw_text = str(res.get("content") or "")
             file_pairs = re.findall(
@@ -4623,6 +4694,17 @@ class WorklistOrchestrator:
                 for fp, fc in file_pairs
                 if fp.strip() and fc.strip()
             ]
+            if not files:
+                try:
+                    parsed = json.loads(raw_text)
+                    if isinstance(parsed, Mapping) and isinstance(parsed.get("files"), list):
+                        files = [
+                            {"path": str(f.get("path") or "").strip(), "content": str(f.get("content") or "")}
+                            for f in parsed["files"]
+                            if isinstance(f, Mapping)
+                        ]
+                except Exception:  # noqa: BLE001
+                    files = []
         except Exception:  # noqa: BLE001
             return False
         if not isinstance(files, list) or not files:
@@ -4636,6 +4718,8 @@ class WorklistOrchestrator:
             if fpath and not Path(fpath).is_absolute() and Path(fpath).name in explicit_map:
                 fpath = explicit_map[Path(fpath).name]
             fcontent = str(f.get("content") or "")
+            if fpath and Path(fpath).name.lower() in protected_names:
+                continue
             if fpath and fcontent:
                 await self._invoke_step_with_timeout(
                     "system.file_write",
@@ -6172,10 +6256,7 @@ class WorklistOrchestrator:
                                 )
                                 if shell_meta is None:
                                     return []
-                                rerun_command = (
-                                    "python -m pytest -q "
-                                    + self._shell_literal(str(test_path.resolve()))
-                                )
+                                rerun_command = self._pytest_command(str(test_path.resolve()), str(test_path.parent))
                                 run._replans_used += 1
                                 return [
                                     WorklistStep(

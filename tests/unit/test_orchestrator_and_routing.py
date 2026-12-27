@@ -674,7 +674,7 @@ def test_coding_fast_plan_reads_source_test_and_runs_pytest(tmp_path: Path) -> N
     summary, steps = plan
     assert "invoice.py" in summary
     assert [step.tool for step in steps] == ["system.file_read", "system.file_read", "system.shell"]
-    assert "python -m pytest" in steps[-1].arguments["command"]
+    assert " -m pytest" in steps[-1].arguments["command"] and "python" in steps[-1].arguments["command"].lower()
 
 
 def test_coding_fast_plan_parses_paths_followed_by_prose(tmp_path: Path) -> None:

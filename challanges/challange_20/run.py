@@ -33,7 +33,7 @@ pr3 = (
     f"and CLI writing JSON to {rep_json} when given {sales}. "
     f"Also write test_csv_report.py covering summarize_sales on {sales} with pytest, and run pytest on it."
 )
-_, d2 = post("/api/agent/run", {"session_id": "ch20-code", "prompt": pr3, "max_steps": 8})
+_, d2 = post("/api/agent/run", {"session_id": "ch20-code", "prompt": pr3, "max_steps": 8, "timeout_s": 240.0}, timeout=260)
 r2 = d2.get("run") or d2
 
 mod_p = out / "csv_report.py"

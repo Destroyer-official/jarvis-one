@@ -90,6 +90,7 @@ class AgentRunRequest(BaseModel):
     auto_approve_caution: bool = True
     approved_dangerous: bool = True
     max_steps: int = Field(40, ge=1, le=250)
+    timeout_s: Optional[float] = Field(None, ge=10.0, le=360.0)
 
 
 class AgentResumeRequest(BaseModel):
@@ -1696,7 +1697,7 @@ async def agent_run(req: AgentRunRequest, request: Request):
             max_steps=req.max_steps,
         ),
         request,
-        timeout_s=150.0,
+        timeout_s=float(req.timeout_s or 150.0),
         label="/api/agent/run",
     )
     payload = run.to_dict()

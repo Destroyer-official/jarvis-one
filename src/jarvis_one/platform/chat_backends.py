@@ -423,6 +423,8 @@ class OpenAICompatChatBackend(ChatBackend):
             "stream": False,
             "cache_prompt": True,
         }
+        if json_schema is None:
+            payload["repeat_penalty"] = 1.1
         normalized_name = self.name.lower().replace("_", "-")
         if json_schema is not None or normalized_name in _NON_THINKING_BACKENDS:
             payload["chat_template_kwargs"] = {"enable_thinking": False}

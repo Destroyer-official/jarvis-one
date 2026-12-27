@@ -43,7 +43,7 @@ class SearchResult:
 class ParallelSearchRouter:
     """Four-lane failover router with per-backend circuit breakers and SQLite cache."""
 
-    BACKENDS = ("brave", "bing", "mojeek", "startpage", "duckduckgo", "yahoo", "wikipedia")
+    BACKENDS = ("yahoo", "startpage", "wikipedia", "duckduckgo", "mojeek", "brave")
 
     def __init__(
         self,
@@ -434,7 +434,7 @@ class ParallelSearchRouter:
         )
 
         def _run(backend: str) -> list[SearchResult]:
-            rows = DDGS(timeout=8).text(search_query, backend=backend, max_results=limit)
+            rows = DDGS(timeout=5).text(search_query, backend=backend, max_results=limit)
             return [
                 SearchResult(
                     str(row.get("title") or ""),
@@ -448,26 +448,27 @@ class ParallelSearchRouter:
             ]
 
         attempted: set[str] = set()
-        while len(attempted) < len(self.BACKENDS):
+        t_lane_start = time.monotonic()
+        while len(attempted) < min(4, len(self.BACKENDS)) and (time.monotonic() - t_lane_start) < 20.0:
             backend = await self._claim_backend(attempted)
             if backend is None:
                 break
             attempted.add(backend)
             try:
-                rows = await asyncio.to_thread(_run, backend)
+                rows = await asyncio.wait_for(asyncio.to_thread(_run, backend), timeout=7.0)
                 return rows
             except Exception as exc:
                 text = str(exc).lower()
                 if ("dnserror" in text or "error resolving dns" in text or "query refused" in text) and self._install_httpx_ddgs_client():
                     try:
-                        rows = await asyncio.to_thread(_run, backend)
+                        rows = await asyncio.wait_for(asyncio.to_thread(_run, backend), timeout=7.0)
                         return rows
                     except Exception as retry_exc:
                         exc = retry_exc
                         text = str(exc).lower()
                 if any(
                     tok in text
-                    for tok in ("429", "202", "captcha", "ratelimit", "500", "502", "503", "inkapi", "server error")
+                    for tok in ("429", "202", "captcha", "ratelimit", "500", "502", "503", "inkapi", "server error", "timeout", "timed out")
                 ):
                     self.trip_breaker(backend)
                 logger.warning("Search backend %s failed: %s", backend, exc)
