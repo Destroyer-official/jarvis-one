@@ -1,0 +1,9 @@
+2026-12-27 08:00:01 INFO boot complete
+2026-12-27 08:01:10 ERROR code=E204 bad gateway
+2026-12-27 08:02:00 WARN disk near 80%
+2026-12-27 08:03:15 ERROR code=E101 auth failed
+2026-12-27 08:04:22 ERROR code=E500 unhandled exception
+2026-12-27 08:05:00 INFO request ok
+2026-12-27 08:06:33 ERROR code=E204 upstream timeout
+2026-12-27 08:07:45 ERROR code=E101 invalid token
+2026-12-27 08:08:00 INFO shutdown clean

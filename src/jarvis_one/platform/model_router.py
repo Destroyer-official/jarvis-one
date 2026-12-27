@@ -85,8 +85,9 @@ class ModelRouter:
         {"gguf-brain", "gguf-local", "gguf-coder", "gguf-thinker", "gguf-lfm", "vision_vlm"}
     )
     _LIGHTWEIGHT_MODELS = frozenset({"embedder", "reranker"})
+    _PROTECTED_RESIDENT_MODELS = frozenset({"gguf-lfm"})
     _MODEL_ALIASES = {"gguf-local": "gguf-brain", "gguf-thinker": "gguf-coder"}
-    _RAM_PRESSURE_PERCENT = 82.0
+    _RAM_PRESSURE_PERCENT = 88.0
 
     def __init__(
         self,
@@ -186,6 +187,7 @@ class ModelRouter:
                     not model_id
                     or item.get("state") != "ready"
                     or model_id in self._LIGHTWEIGHT_MODELS
+                    or canonical_id in self._PROTECTED_RESIDENT_MODELS
                     or canonical_id == primary_id
                 ):
                     continue

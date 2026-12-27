@@ -669,16 +669,29 @@ def _build_chat_memory_context(
 
 
 def _needs_live_research(message: str) -> bool:
-    lowered = str(message or "").casefold()
-    if "deep research" in lowered:
+    raw = str(message or "").strip()
+    lowered = " ".join(raw.casefold().split())
+    if not lowered or "deep research" in lowered:
+        return False
+    if _is_casual_greeting(raw) or re.search(
+        r"\b(?:u|you)\s+there\b|\bhow(?:'s|s|\s+is)\s+it\s+going\b|\bhow\s+are\s+(?:u|you)\b",
+        lowered,
+    ):
         return False
     cues = (
-        "latest", "current", "right now", "today", "this week", "breaking",
+        "latest", "current", "right now", "this week", "breaking",
         "news", "release", "released", "current version", "who is the ceo",
         "look up", "verify strictly with a live web search", "cite primary sources",
         "primary source", "hnsw", "ivf-flat", "ngram-mod", "2026-07-28", "atif",
     )
-    return any(cue in lowered for cue in cues)
+    if any(cue in lowered for cue in cues):
+        return True
+    if re.search(r"\btoday(?:'s)?\b", lowered) and re.search(
+        r"\b(?:news|weather|release|version|price|score|stock|latest|update|happened|rate)\b",
+        lowered,
+    ):
+        return True
+    return False
 
 
 def _needs_repository_evidence(message: str) -> bool:

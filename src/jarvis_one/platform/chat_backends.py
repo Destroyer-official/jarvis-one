@@ -430,15 +430,25 @@ class OpenAICompatChatBackend(ChatBackend):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         url = self.base_url.rstrip("/") + "/chat/completions"
+        req_timeout_s = min(max(15.0, float(self.timeout)), 95.0)
         client, should_close = _get_keepalive_async_client(
-            self.base_url, float(self.timeout), transport=self._transport
+            self.base_url, req_timeout_s, transport=self._transport
         )
         try:
             # Fast path for large-vocab models (e.g. Qwen3.5-4B 248K vocab):
             # prompt-guided JSON avoids ~10x CPU GBNF grammar overhead per token.
             # We strictly validate below and fall back to response_format=json_schema
             # ONLY if the unconstrained output is invalid JSON or misses the schema.
-            response = await client.post(url, json=payload, headers=self._headers())
+            # Explicit stall timeout prevents hanging silently past gateway deadlines.
+            try:
+                response = await asyncio.wait_for(
+                    client.post(url, json=payload, headers=self._headers()),
+                    timeout=req_timeout_s + 5.0,
+                )
+            except asyncio.TimeoutError as exc:
+                raise ChatBackendError(
+                    f"{self.name} stalled beyond {int(req_timeout_s)}s read timeout"
+                ) from exc
             for delay_s in (0.8, 2.0):
                 if response.status_code not in {500, 502, 503, 504}:
                     break
@@ -1403,6 +1413,10 @@ class GGUFChatBackend(ChatBackend):
                     return res
                 except _RemoteTransportError as exc:
                     err_txt = str(exc)
+                    if any(tok in err_txt for tok in ("ReadTimeout", "stalled beyond", "timed out")):
+                        raise ChatBackendError(
+                            f"llama-swap {self.name} timed out ({err_txt}); skipped duplicate in-process GGUF fallback"
+                        ) from exc
                     if "502" in err_txt or "503" in err_txt:
                         free_gib = _free_ram_gib()
                         file_bytes = self._resolved_path().stat().st_size if self._resolved_path().is_file() else 0

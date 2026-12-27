@@ -168,7 +168,7 @@ def test_ram_pressure_guard_unloads_before_heavy_inference(monkeypatch):
     router = ModelRouter({"model_backends": {"default": "gguf-brain"}}, registry=registry)
     unloaded = []
 
-    monkeypatch.setattr(router, "_memory_percent", lambda: 85.0)
+    monkeypatch.setattr(router, "_memory_percent", lambda: 90.0)
 
     async def unload(primary):
         unloaded.append(primary)
@@ -260,7 +260,7 @@ def test_ram_pressure_guard_serializes_heavy_inference(monkeypatch):
     registry = ChatBackendRegistry()
     registry.register(_FakeNamedBackend("gguf-brain"))
     router = ModelRouter({"model_backends": {"default": "gguf-brain"}}, registry=registry)
-    monkeypatch.setattr(router, "_memory_percent", lambda: 85.0)
+    monkeypatch.setattr(router, "_memory_percent", lambda: 90.0)
 
     active = 0
     peak_active = 0

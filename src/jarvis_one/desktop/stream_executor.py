@@ -1069,6 +1069,7 @@ class HyperdriveStreamExecutor:
         uia: Optional[UIADeltaTracker] = None,
         vision_bus: Optional[LiveVisionBus] = None,
         overlay: Optional[ScreenOverlay] = None,
+        unattended: bool = False,
         privacy_blinder: Optional[PrivacyBlinder] = None,
         confirm_fn: Optional[Callable[[str], bool]] = None,
         max_queue_age_ms: float = 2500.0,
@@ -1088,10 +1089,15 @@ class HyperdriveStreamExecutor:
         self.endpoint = endpoint
         self.model = model
         self.privacy_blinder = privacy_blinder or PrivacyBlinder(only_app=only_app)
+        self.unattended = bool(unattended)
         self.interrupt_hook = (
-            interrupt_hook
-            or getattr(actuator, "interrupt_hook", None)
-            or HumanInterruptHook()
+            None
+            if self.unattended and interrupt_hook is None
+            else (
+                interrupt_hook
+                or getattr(actuator, "interrupt_hook", None)
+                or HumanInterruptHook()
+            )
         )
         self.actuator = actuator or Win32Actuator(interrupt_hook=self.interrupt_hook)
         if getattr(self.actuator, "interrupt_hook", None) is None:

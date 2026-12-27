@@ -3354,6 +3354,99 @@ class WorklistOrchestrator:
             return f"Extract code blocks from {url}", steps
         return None
 
+    @staticmethod
+    def _ast_lint_generated_python(
+        files: Sequence[Mapping[str, str]],
+        goal: str,
+    ) -> list[str]:
+        """Fast <5ms AST sanity lint catching common SLM bugs before running pytest."""
+        import ast
+
+        warnings: list[str] = []
+        mentioned_py = {
+            m.lower() for m in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*\.py)\b", str(goal or ""))
+        }
+        for item in files:
+            fpath = str(item.get("path") or "").strip()
+            code = str(item.get("content") or "")
+            if not fpath.lower().endswith(".py") or not code:
+                continue
+            fname = Path(fpath).name
+            fname_low = fname.lower()
+            is_test = fname_low.startswith("test")
+            if mentioned_py and fname_low not in mentioned_py:
+                warnings.append(
+                    f"Misnamed file `{fname}`: prompt explicitly requested {', '.join(sorted(mentioned_py))}."
+                )
+            try:
+                tree = ast.parse(code)
+            except SyntaxError as exc:
+                warnings.append(f"SyntaxError in `{fname}`: {exc}.")
+                continue
+
+            # 1. Module-level `tmp_path` reference outside a test/fixture function (ch48).
+            if is_test:
+                for node in tree.body:
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        # Check decorators on test functions/classes for tmp_path (e.g. parametrize).
+                        for dec in getattr(node, "decorator_list", ()):
+                            if any(isinstance(sub, ast.Name) and sub.id == "tmp_path" for sub in ast.walk(dec)):
+                                warnings.append(
+                                    f"`{fname}` references `tmp_path` inside decorator on `{node.name}` (only valid inside test function bodies)."
+                                )
+                        continue
+                    if any(isinstance(sub, ast.Name) and sub.id == "tmp_path" for sub in ast.walk(node)):
+                        warnings.append(
+                            f"`{fname}` references `tmp_path` at module scope (line {getattr(node, 'lineno', '?')}); move it inside a `def test_*` function."
+                        )
+
+                # 2. `assert *.exists()` in a test that never invokes subprocess or tmp_path (ch20).
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+                        has_exists_assert = False
+                        has_runner = False
+                        for sub in ast.walk(node):
+                            if isinstance(sub, ast.Assert):
+                                src_seg = ast.dump(sub.test)
+                                if "exists" in src_seg:
+                                    has_exists_assert = True
+                            if isinstance(sub, ast.Name) and sub.id in {"subprocess", "tmp_path", "run", "main", "summarize_sales", "parse_and_total"}:
+                                has_runner = True
+                        if has_exists_assert and not has_runner:
+                            warnings.append(
+                                f"`{fname}::{node.name}` asserts `.exists()` without invoking the CLI via `subprocess.run` or writing into `tmp_path` first."
+                            )
+
+            # 3. `__main__` block opening `__file__` or its own `.py` filename in write mode (ch26).
+            if not is_test:
+                for node in tree.body:
+                    if (
+                        isinstance(node, ast.If)
+                        and "__name__" in ast.dump(node.test)
+                        and "__main__" in ast.dump(node.test)
+                    ):
+                        dump_body = ast.dump(node)
+                        writes_self = (
+                            ("__file__" in dump_body or fname_low in dump_body.lower())
+                            and any(
+                                isinstance(sub, ast.Call)
+                                and isinstance(sub.func, ast.Name)
+                                and sub.func.id == "open"
+                                and any(
+                                    isinstance(arg, ast.Constant)
+                                    and isinstance(arg.value, str)
+                                    and "w" in arg.value
+                                    for arg in (list(sub.args[1:2]) + [kw.value for kw in sub.keywords if kw.arg == "mode"])
+                                )
+                                for sub in ast.walk(node)
+                            )
+                        )
+                        if writes_self:
+                            warnings.append(
+                                f"`{fname}` __main__ block appears to open its own `.py` source file in write mode; write outputs to the requested JSON/data path instead."
+                            )
+        return warnings
+
     async def _try_direct_coding_plan(
         self,
         goal: str,
@@ -3593,6 +3686,45 @@ class WorklistOrchestrator:
                         files = []
             if not files:
                 return None
+            # Pre-write AST sanity lint (<5ms): fix tmp_path scope, uninvoked .exists(), self-overwriting __main__, misnamed files.
+            lint_warnings = self._ast_lint_generated_python(files, goal)
+            if lint_warnings:
+                lint_block = "\n".join(f"- {w}" for w in lint_warnings[:6])
+                cur_blocks = "\n\n".join(
+                    f"Current file ({f.get('path')}):\n```python\n{str(f.get('content') or '')[:3500]}\n```"
+                    for f in files
+                )
+                try:
+                    lfix_res = await asyncio.wait_for(
+                        generate_fn(
+                            f"Fix these static lint issues before running pytest:\n{lint_block}\n\n"
+                            f"{cur_blocks}\n\nRequest:\n{goal}\n\n"
+                            "Output ONLY ### FILE: <exact_path> fenced python blocks.",
+                            system="You are a concise Python fixer. Resolve every listed lint issue and output ONLY ### FILE: <path> blocks.",
+                            temperature=0.0,
+                            max_tokens=1536,
+                            backend="gguf-coder",
+                            fallback=True,
+                            task_hint="coding",
+                        ),
+                        timeout=65.0,
+                    )
+                    lraw = str((lfix_res or {}).get("content") or "")
+                    lpairs = re.findall(
+                        r"###\s*FILE:\s*([^\r\n`]+)\s*\r?\n```(?:python|py)?\s*\r?\n(.*?)```",
+                        lraw,
+                        flags=re.DOTALL | re.IGNORECASE,
+                    )
+                    if lpairs:
+                        fixed_files = [
+                            {"path": fp.strip().strip("`'\""), "content": fc.strip() + "\n"}
+                            for fp, fc in lpairs
+                            if fp.strip() and fc.strip()
+                        ]
+                        if fixed_files:
+                            files = fixed_files
+                except Exception:  # noqa: BLE001
+                    pass
             write_meta = by_name["system.file_write"]
             shell_meta = by_name["system.shell"]
             steps: list[WorklistStep] = []
@@ -4870,10 +5002,29 @@ class WorklistOrchestrator:
             seg = m_prot.group(1)
             for mp in re.findall(r"([A-Za-z0-9_.\-\\/:]+\.(?:py|json|csv|txt|md))", seg):
                 protected_names.add(Path(mp).name.lower())
-        # Stay on warm gguf-coder (avoid 30s Vega-8 swap to 4B mid-loop) with tight token/time budgets.
+        # 100% local-first escalation: use resident Qwen3.5-4B (gguf-local, ttl: 0) on retry >= 2
+        # or complex multi-rule specs so we stop looping MiniCPM5-2B on the same logic mistake.
+        goal_text = str(run.goal or "")
+        bullet_count = len(re.findall(r"(?m)^\s*(?:[-*]|\d+\.)\s+", goal_text))
+        is_complex_spec = bullet_count >= 3 or bool(re.search(
+            r"\b(?:rfc|strict|nan|infinity|normalize|urlunparse|interval|gaps?|tokenbucket|capacity|reconcile|migrate|idempotent|wal|max_retries|semver|precedence)\b",
+            goal_text,
+            re.I,
+        ))
         repairs_done = int(run.blackboard.get("coder_pytest_repairs") or 0)
-        repair_backend = "gguf-coder"
-        repair_hint = "coding"
+        escalate_4b = (repairs_done >= 2) or (is_complex_spec and repairs_done >= 1)
+        repair_backend = "gguf-local" if escalate_4b else "gguf-coder"
+        repair_hint = "chat" if escalate_4b else "coding"
+        repair_timeout = 105.0 if escalate_4b else 75.0
+        contract_block = (
+            "Edge-case contract (verify every bullet before outputting code):\n"
+            "- Initial state / default values match the spec exactly.\n"
+            "- Boundary & empty inputs return exact documented shapes/types.\n"
+            "- Invalid/rejected inputs (e.g. NaN, Infinity, bad schemes, missing keys) fail cleanly.\n"
+            "- Mutated counters/accumulators/balances update properly (never overwrite with 0 or forget decrement).\n"
+            "- Tests never use module-level tmp_path or assert CLI output files exist without running the CLI first.\n\n"
+            if escalate_4b else ""
+        )
         protect_note = (
             f"Do NOT output or modify these protected files: {', '.join(sorted(protected_names))}.\n"
             if protected_names else ""
@@ -4882,6 +5033,7 @@ class WorklistOrchestrator:
             f"Goal: {run.goal}\n\n"
             f"Pytest failed with:\n{pytest_output[:2500]}\n\n"
             f"{current_files_section}"
+            f"{contract_block}"
             f"{protect_note}"
             "Fix the source or test file(s) so all pytest tests pass.\n"
             "Carefully check off-by-one indices, string splitting tokens, and boundary cases shown in the traceback.\n"
@@ -4899,7 +5051,7 @@ class WorklistOrchestrator:
                     fallback=True,
                     task_hint=repair_hint,
                 ),
-                timeout=75.0,
+                timeout=repair_timeout,
             )
             raw_text = str(res.get("content") or "")
             file_pairs = re.findall(
@@ -4936,7 +5088,15 @@ class WorklistOrchestrator:
             if fpath and not Path(fpath).is_absolute() and Path(fpath).name in explicit_map:
                 fpath = explicit_map[Path(fpath).name]
             fcontent = str(f.get("content") or "")
-            if fpath and Path(fpath).name.lower() in protected_names:
+            if not fpath or not fcontent:
+                continue
+            p_check = Path(fpath)
+            # Safety invariant: pytest repair may ONLY rewrite .py files outside fixtures/.
+            if (
+                p_check.suffix.lower() != ".py"
+                or "fixtures" in {part.lower() for part in p_check.parts}
+                or p_check.name.lower() in protected_names
+            ):
                 continue
             if fpath and fcontent:
                 await self._invoke_step_with_timeout(
@@ -6124,7 +6284,7 @@ class WorklistOrchestrator:
             and isinstance(step.result, Mapping)
             and step.result.get("ok") is True
             for step in run.steps
-        )
+        ) or (int(run.blackboard.get("coder_pytest_repairs") or 0) > 0)
         test_steps = []
         for step in run.steps:
             args = step.arguments or {}
@@ -6200,7 +6360,17 @@ class WorklistOrchestrator:
             r"(?<![\w])(?:[A-Za-z]:[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.[A-Za-z0-9]{1,10}(?![\w])",
             output_text,
         )
-        return list(dict.fromkeys(paths))
+        # Real file extensions only (ignore dotted Python symbols like http.server, urllib.parse, server.shutdown, 127.0.0.1)
+        _DELIVERABLE_EXTS = {
+            ".py", ".js", ".ts", ".jsx", ".tsx", ".json", ".yaml", ".yml", ".csv",
+            ".txt", ".md", ".html", ".xml", ".sql", ".sqlite", ".sqlite3", ".db",
+            ".zip", ".png", ".jpg", ".jpeg", ".pdf", ".log", ".exe", ".bat", ".ps1",
+            ".sh", ".toml", ".ini", ".cfg", ".env",
+        }
+        return [
+            p for p in dict.fromkeys(paths)
+            if Path(p).suffix.lower() in _DELIVERABLE_EXTS
+        ]
 
     @classmethod
     def _missing_requested_output_files(cls, run: WorklistRun) -> list[str]:

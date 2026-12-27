@@ -7,7 +7,14 @@ out.mkdir(parents=True, exist_ok=True)
 needle = "jarvis_ch35_unique_probe_20261227.txt"
 (out / needle).write_text("ok\n", encoding="utf-8")
 
-es_path = shutil.which("es") or str(pathlib.Path(__file__).resolve().parents[2] / "artifacts" / "tools" / "everything" / "es.exe")
+es_candidates = [
+    pathlib.Path(__file__).resolve().parents[2] / "artifacts" / "tools" / "es" / "es.exe",
+    pathlib.Path(__file__).resolve().parents[2] / "artifacts" / "tools" / "everything" / "es.exe",
+]
+which_es = shutil.which("es")
+if which_es:
+    es_candidates.insert(0, pathlib.Path(which_es))
+es_path = next((str(p) for p in es_candidates if p.is_file()), str(es_candidates[0]))
 es_ok = False
 es_ms = -1.0
 if pathlib.Path(es_path).is_file():

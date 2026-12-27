@@ -95,6 +95,9 @@ backups/
 *.db-wal
 *.db-shm
 
+# Track challenge fixture files even when they use ignored extensions (*.log, *.bin)
+!challanges/**/fixtures/**
+
 # ── Nested upstream repositories (integrated in Phase 1) ────────────────────
 # personal_assistance has its own git history at
 # https://github.com/Destroyer-official/personal_assistance.git
