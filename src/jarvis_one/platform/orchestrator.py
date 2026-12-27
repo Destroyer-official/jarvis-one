@@ -2975,7 +2975,9 @@ class WorklistOrchestrator:
     @staticmethod
     def _choose_plan_task_hint(goal: str) -> str:
         low = str(goal or "").lower()
-        # Strip filesystem paths so directories like D:\code\... never hijack non-coding tasks onto gguf-coder.
+        # Preserve file extensions (.py, .js, etc.) while ignoring directory names like D:\code\...
+        # so repo paths never hijack non-coding tasks onto gguf-coder.
+        exts = re.findall(r"\.(?:py|js|ts|ps1|rs|sql)\b", low)
         low_no_paths = re.sub(r"(?:[a-z]:[\\/]|/)[^\s\"',;:]+", " ", low)
         # Avoid routing app names / non-programming phrases ("visual studio code", "qr code", "zip code", "push code" in notes) to gguf-coder.
         coding_probe = re.sub(
@@ -2983,7 +2985,7 @@ class WorklistOrchestrator:
             "",
             low_no_paths,
         )
-        if any(
+        if exts or any(
             k in coding_probe
             for k in (".py", ".js", ".ts", ".ps1", ".rs", ".sql", "python script", "write a script", "create a python", "debug", "refactor", "regex", "patch")
         ) or re.search(r"\bcode\b", coding_probe):
@@ -5771,7 +5773,7 @@ class WorklistOrchestrator:
             return False
         goal_no_paths = re.sub(r"(?:[A-Za-z]:[\\/]|/)[^\s\"',;:]+", " ", run.goal or "")
         if not re.search(
-            r"\b(?:pytest|repair|fix\s+(?:the\s+)?(?:bug|error|fail\w*|test\w*)|failing\s+test\w*|unit\s+test\w*)\b",
+            r"\b(?:pytest|repair|fix\s+(?:the\s+|all\s+)?(?:bug|error|fail\w*|test\w*)|failing\s+test\w*|unit\s+test\w*)\b",
             goal_no_paths,
             re.I,
         ):
