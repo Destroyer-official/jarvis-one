@@ -1,0 +1,1 @@
+write a python script at D:\code\Side_projects\ai\challanges\challange_9\output\top_files.py that prints the 3 largest files in D:\code\Side_projects\ai\challanges\challange_9\fixtures\bucket with their sizes in bytes, and run it

@@ -1,0 +1,1 @@
+download the official Windows jq executable (https://github.com/jqlang/jq/releases/latest/download/jq-windows-amd64.exe) into D:\code\Side_projects\ai\challanges\challange_7\output\jq\jq.exe, and run it with --version to verify it works

@@ -1,0 +1,1 @@
+Read D:\code\Side_projects\ai\challanges\challange_6\fixtures\server.log, count how many ERROR lines exist, list the unique error codes sorted ascending, and save JSON {"error_count": <int>, "codes": [<str>, ...]} to D:\code\Side_projects\ai\challanges\challange_6\output\summary.json.

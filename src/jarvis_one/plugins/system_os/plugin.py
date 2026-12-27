@@ -1054,6 +1054,15 @@ class SystemOSPlugin(JarvisPlugin):
                     and Path(a0).stem not in {"powershell", "pwsh", "cmd", "sh", "bash"}
                 ):
                     use_command = True
+        if not use_command and not cmd_str_in and isinstance(argv, (list, tuple)) and len(argv) == 1:
+            sole = str(argv[0] or "").strip()
+            if (
+                sole
+                and any(tok in sole for tok in ("&&", "||", "|", ";", ">", "<", "cd "))
+                and not Path(sole).exists()
+            ):
+                use_command = True
+                cmd_str_in = sole
         if use_command:
             argv = (
                 [_preferred_powershell_exe(), "-NoProfile", "-Command", cmd_str_in]

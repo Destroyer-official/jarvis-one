@@ -1,0 +1,1 @@
+inside D:\code\Side_projects\ai\challanges\challange_4\workspace, create a file notes.txt with 3 lines: buy milk, push code, check ram. then read it back and tell me how many lines it has.

@@ -2660,7 +2660,7 @@ class WorklistOrchestrator:
             "2. Use intent='action' (reply='') for live PC/OS/app/file/web/research/coding tasks; never invent live data.\n"
             "3. Desktop apps -> system.open(target='app name'); shell -> system.shell(command); Python -> exec_python(code); GUI -> automation.ui_tree/ui_action; web -> research.deep_run.\n"
             "4. Never emit Unix-only commands (cat/grep/rm), fake builtin .exe paths (rd.exe/del.exe), or XML <function> tags; delete files/folders via PowerShell Remove-Item -LiteralPath '...' -Recurse -Force. Use ONLY exact tool names and argument keys below.\n"
-            "5. Explicit-Path Rule & File-Processing Rule: preserve exact user filesystem paths; inspect EXISTING named input files with system.file_read before editing, never a brand-new output path you are about to create; never write empty content or substitute '.'/home.\n"
+            "5. Explicit-Path Rule & File-Processing Rule: preserve exact user filesystem paths; inspect EXISTING named input files with system.file_read before editing, never a brand-new output path you are about to create (use system.file_write, never system.file_edit, for new files); never write empty content or substitute '.'/home.\n"
             "6. Confidence-Calibrated Reflection: if confidence <= 0.5 or target is ambiguous, inspect read-only or ask clarification in reply.\n"
             "7. Test-Execution Rule: run pytest in a fresh process via system.shell (`python -m pytest ...`); never call pytest.main() in exec_python; verify passing tests after edits.\n"
             "8. Database Rule & Unknown-CLI Rule: inspect DB schema/transactions/backups before edits; check `--help` before unknown CLIs."
@@ -2975,11 +2975,13 @@ class WorklistOrchestrator:
     @staticmethod
     def _choose_plan_task_hint(goal: str) -> str:
         low = str(goal or "").lower()
+        # Strip filesystem paths so directories like D:\code\... never hijack non-coding tasks onto gguf-coder.
+        low_no_paths = re.sub(r"(?:[a-z]:[\\/]|/)[^\s\"',;:]+", " ", low)
         # Avoid routing app names / non-programming phrases ("visual studio code", "qr code", "zip code", "push code" in notes) to gguf-coder.
         coding_probe = re.sub(
             r"\b(?:visual\s+studio\s+code|vs\s+code|qr\s+code|zip\s+code|pin\s+code|postal\s+code|push\s+code)\b",
             "",
-            low,
+            low_no_paths,
         )
         if any(
             k in coding_probe
@@ -5445,7 +5447,7 @@ class WorklistOrchestrator:
                         path.suffix
                         and not any(char.isspace() for char in path.suffix)
                         and not any(ch in path.name for ch in ",;:")
-                        and path.parent.is_dir()
+                        and (path.parent.is_dir() or path.parent.parent.is_dir())
                     ):
                         resolved = path
                     else:
