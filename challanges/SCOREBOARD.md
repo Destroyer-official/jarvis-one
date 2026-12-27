@@ -1,4 +1,4 @@
-# JARVIS ONE — Challanges Scoreboard (1 → 10)
+# JARVIS ONE — Challanges Scoreboard (1 → 20)
 
 | Challange | Verdict | Latency | Route | Tools | Verification |
 | :--- | :---: | :---: | :--- | :--- | :--- |
@@ -12,5 +12,15 @@
 | `challange_8` | **PASS** | `50.11s` | `deterministic/research-fast-path` | `research.deep_run` | `{"ok": true, "checks": {"http_200": true, "completed": true, "mentions_hnsw": true, "mentions_ivf": true, "at_` |
 | `challange_9` | **PASS** | `32.17s` | `gguf-coder/gguf-coder` | `system.file_write, system.shell` | `{"ok": true, "checks": {"http_200": true, "completed": true, "script_exists": true, "valid_ast": true, "has_al` |
 | `challange_10` | **PASS** | `50.54s` | `gguf-coder/gguf-coder` | `system.file_write, system.file_write, system.file_write, system.shell` | `{"ok": true, "checks": {"http_200": true, "completed": true, "module_exists": true, "tests_exist": true, "pyte` |
+| `challange_11` | **PASS** | `2.45s` | `llama-swap/embedder+reranker+MemoryAPI` | `embedder.embeddings, reranker.rerank, memory.lifecycle` | `{"ok": true, "checks": {"embed_768": true, "cos_margin": true, "rerank_top1": true, "memory_remember": true, "` |
+| `challange_12` | **PASS** | `90.58s` | `llama-swap/vision_vlm` | `vlm.ocr, vlm.describe` | `{"ok": true, "checks": {"ocr_available": true, "desc_available": true, "ocr_exact_token": true, "desc_nonempty` |
+| `challange_13` | **PASS** | `18.51s` | `onnx+pt/yolo26n+rfdetr+omniparser` | `yolo.detect, rfdetr.detect, omniparser.ground` | `{"ok": true, "checks": {"shot_captured": true, "yolo_available": true, "rfdetr_available": true, "omni_availab` |
+| `challange_14` | **FAIL** | `106.55s` | `Hyperdrive+PreAct/gguf-local` | `hyperdrive.notepad, hyperdrive.calc_compile, preact.replay` | `{"ok": false, "checks": {"notepad_typed": false, "calc1_5535": false, "calc2_5535": false, "replay_zero_llm": ` |
+| `challange_15` | **PASS** | `106.66s` | `gguf-local/gguf-local` | `code_graph.trace` | `{"ok": true, "checks": {"has_routes_py": true, "has_orchestrator_py": true, "has_agent_run": true, "has_workli` |
+| `challange_16` | **PASS** | `135.87s` | `llama-swap/5-gguf-relay` | `model.gguf-fast, model.gguf-lfm, model.gguf-thinker, model.gguf-coder, model.gguf-brain` | `{"ok": true, "checks": {"fast_nonempty": true, "lfm_chose_python": true, "thinker_got_71": true, "coder_rc_0":` |
+| `challange_17` | **PASS** | `5.75s` | `playwright/chromium` | `playwright.navigate, playwright.extract, playwright.screenshot` | `{"ok": true, "checks": {"headings_ge_5": true, "import_json_ge_3": true, "desktop_1440x900": true, "mobile_390` |
+| `challange_18` | **PASS** | `69.81s` | `deterministic/research-fast-path` | `research.deep_run, security.ssrf, security.quarantine` | `{"ok": true, "checks": {"completed": true, "mentions_wal": true, "mentions_journal": true, "urls_ge_1": true, ` |
+| `challange_19` | **PASS** | `42.88s` | `plugin_forge/gguf-coder` | `forge.ast_scan, forge.create` | `{"ok": true, "checks": {"ast_blocks_eval": true, "ast_blocks_rm": true, "forge_ok": true, "validation_ok": tru` |
+| `challange_20` | **FAIL** | `153.28s` | `None/None` | `(none)` | `{"ok": false, "checks": {"edited_to_prod": false, "sha256_undo_exact": false, "pytest_rc_0": false, "region_to` |
 
-**Score: 10 / 10 PASS**
+**Score: 18 / 20 PASS**

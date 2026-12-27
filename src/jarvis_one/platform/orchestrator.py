@@ -3334,12 +3334,28 @@ class WorklistOrchestrator:
 
         # Case A: Explicit Python module + pytest creation/execution
         if "pytest" in lowered and ".py" in lowered and "system.shell" in by_name:
+            data_previews: list[str] = []
+            for p_in in explicit_paths:
+                if p_in.is_file() and _DATA_FILE_EXT_RE.search(p_in.name):
+                    try:
+                        head = p_in.read_text(encoding="utf-8", errors="ignore").splitlines()[:8]
+                        if head:
+                            data_previews.append(
+                                f"Input preview ({p_in}, first {len(head)} lines):\n"
+                                + "\n".join(line[:200] for line in head)
+                            )
+                    except OSError:
+                        pass
+            preview_block = ("\n\n" + "\n\n".join(data_previews) + "\n") if data_previews else ""
             prompt = (
                 "Generate the requested Python module and pytest test file so all pytest tests pass.\n"
                 "Never hardcode guessed SHA-256 hex digests in tests; compute expected values with hashlib or test format/determinism.\n"
+                "In pytest tests, compute expected totals/sums/winners programmatically from the input rows (never guess arithmetic by hand), and never assert a CLI output file exists unless the test invokes the CLI first (prefer tmp_path).\n"
+                "Use exact column names/headers from any previewed input file (e.g. revenue = qty * price when both columns exist).\n"
                 "Format your response ONLY using these exact file blocks (no extra prose):\n"
                 "### FILE: <exact_path_1>\n```python\n<code_1>\n```\n"
-                "### FILE: <exact_path_2>\n```python\n<code_2>\n```\n\n"
+                "### FILE: <exact_path_2>\n```python\n<code_2>\n```"
+                f"{preview_block}\n\n"
                 f"Request:\n{goal}"
             )
             try:
@@ -3385,12 +3401,26 @@ class WorklistOrchestrator:
             write_meta = by_name["system.file_write"]
             shell_meta = by_name["system.shell"]
             explicit_map = {p.name: str(p) for p in explicit_paths}
+            # Anchor sibling files generated without the final subdir segment (e.g. parent/test_x.py vs parent/output/x.py)
+            # back into the requested output directory so module & test stay co-located.
+            explicit_out_dirs = [
+                p for p in explicit_paths
+                if (p.is_dir() or not p.suffix) and "fixture" not in str(p).lower()
+            ]
+            primary_out_dir = explicit_out_dirs[0] if explicit_out_dirs else None
             steps: list[WorklistStep] = []
             test_path_str = ""
             for f in files:
                 fpath = str(f.get("path") or "").strip()
                 if fpath and not Path(fpath).is_absolute() and Path(fpath).name in explicit_map:
                     fpath = explicit_map[Path(fpath).name]
+                elif (
+                    primary_out_dir is not None
+                    and fpath
+                    and Path(fpath).suffix.lower() == ".py"
+                    and Path(fpath).parent.resolve() == primary_out_dir.parent.resolve()
+                ):
+                    fpath = str(primary_out_dir / Path(fpath).name)
                 fcontent = str(f.get("content") or "")
                 if not fpath or not fcontent:
                     continue

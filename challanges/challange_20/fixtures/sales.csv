@@ -1,0 +1,7 @@
+region,product,qty,price
+north,silver,10,2.5
+north,gold,5,10.0
+south,silver,8,2.5
+south,gold,3,10.0
+east,silver,6,2.5
+east,gold,4,10.0

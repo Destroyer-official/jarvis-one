@@ -46,7 +46,6 @@ def main() -> int:
     if selected:
         dirs = [d for d in dirs if int(d.name.split("_", 1)[1]) in selected]
 
-    # Wait briefly for gateway readiness
     for _ in range(30):
         try:
             req = urllib.request.Request(f"{BASE}/api/status", headers={"Authorization": f"Bearer {TOK}"} if TOK else {})
@@ -62,13 +61,25 @@ def main() -> int:
     rows = []
     for d in dirs:
         idx = int(d.name.split("_", 1)[1])
-        # Clean previous generated outputs before running cleanly
         for sub in ("output", "workspace"):
             sp = d / sub
             if sp.exists():
                 shutil.rmtree(sp, ignore_errors=True)
-        prompt = (d / "prompt.txt").read_text(encoding="utf-8").strip()
-        code, run, dt = call_agent(prompt, f"challange-{idx}-{int(time.time())}")
+        run_py = d / "run.py"
+        if run_py.is_file():
+            t0 = time.perf_counter()
+            rp = subprocess.run([sys.executable, str(run_py)], capture_output=True, text=True, timeout=360)
+            dt = round(time.perf_counter() - t0, 2)
+            raw_out = (rp.stdout or "").strip().splitlines()
+            try:
+                run = json.loads(raw_out[-1]) if raw_out else {"error": rp.stderr[:400]}
+                code = int(run.get("_http") or (200 if rp.returncode == 0 else 500))
+            except Exception:
+                run = {"error": (rp.stdout + "\n" + rp.stderr).strip()[:600], "status": "failed"}
+                code = 500
+        else:
+            prompt = (d / "prompt.txt").read_text(encoding="utf-8").strip()
+            code, run, dt = call_agent(prompt, f"challange-{idx}-{int(time.time())}")
         run["_http"] = code
         run["_elapsed_s"] = dt
         res_file = d / "result.json"
@@ -79,22 +90,7 @@ def main() -> int:
         tools = [s.get("tool") for s in (run.get("steps") or [])]
         route = f"{run.get('backend')}/{run.get('model')}"
         rows.append((d.name, verdict, dt, route, tools, v_out))
-        print(json.dumps({"id": d.name, "verdict": verdict, "s": dt, "status": run.get("status"), "route": route, "tools": tools, "verify": v_out[:260]}), flush=True)
-
-    # Only rewrite SCOREBOARD.md when running the full suite
-    if not selected:
-        lines = [
-            "# JARVIS ONE — Challanges Scoreboard (1 → 10)",
-            "",
-            "| Challange | Verdict | Latency | Route | Tools | Verification |",
-            "| :--- | :---: | :---: | :--- | :--- | :--- |",
-        ]
-        for name, v, dt, route, tools, vo in rows:
-            t_str = ", ".join(str(t) for t in tools) or "(none)"
-            lines.append(f"| `{name}` | **{v}** | `{dt}s` | `{route}` | `{t_str}` | `{vo[:120].replace('|', '/')}` |")
-        passed = sum(1 for r in rows if r[1] == "PASS")
-        lines += ["", f"**Score: {passed} / {len(rows)} PASS**", ""]
-        (ROOT / "SCOREBOARD.md").write_text("\n".join(lines), encoding="utf-8")
+        print(json.dumps({"id": d.name, "verdict": verdict, "s": dt, "status": run.get("status"), "route": route, "tools": tools, "verify": v_out[:280]}), flush=True)
 
     passed = sum(1 for r in rows if r[1] == "PASS")
     print(f"=== CHALLANGES: {passed}/{len(rows)} PASS ===", flush=True)
