@@ -1036,11 +1036,29 @@ class SystemOSPlugin(JarvisPlugin):
         command: Optional[str] = None,
     ) -> dict[str, Any]:
         action = "shell"
-        if argv is None and isinstance(command, str) and command.strip():
+        cmd_str_in = command.strip() if isinstance(command, str) else ""
+        # LLMs often supply BOTH `command` (full shell string) and a truncated/broken `argv`
+        # (e.g. `argv=[".../jq.exe"]` with `command="... | & jq.exe .a+.b"`, or `argv=[".../foo.py"]`).
+        # Prefer `command` when `argv` is missing or clearly loses shell syntax / interpreter args.
+        use_command = False
+        if cmd_str_in:
+            if argv is None or not isinstance(argv, (list, tuple)) or not argv:
+                use_command = True
+            else:
+                a0 = str(argv[0] or "").strip().lower()
+                if a0.endswith(".py") or (
+                    len(argv) == 1
+                    and any(ch in cmd_str_in for ch in (" ", "|", ";", ">", "<", "$"))
+                ) or (
+                    any(tok in cmd_str_in for tok in ("|", "&&", "||", ";", ">", "<", "& '", '& "'))
+                    and Path(a0).stem not in {"powershell", "pwsh", "cmd", "sh", "bash"}
+                ):
+                    use_command = True
+        if use_command:
             argv = (
-                [_preferred_powershell_exe(), "-NoProfile", "-Command", command]
+                [_preferred_powershell_exe(), "-NoProfile", "-Command", cmd_str_in]
                 if sys.platform == "win32"
-                else ["sh", "-c", command]
+                else ["sh", "-c", cmd_str_in]
             )
         values, error = self._validate_argv(argv)
         if values and sys.platform == "win32" and Path(values[0]).stem.lower() == "powershell":

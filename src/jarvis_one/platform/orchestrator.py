@@ -215,7 +215,8 @@ _CLOSE_FOLLOWUP = re.compile(
     r"(?:i want you (?:to )?|please )?(?:stop|close|quit) it(?: do end task)?[.!?]*", re.I
 )
 _SOFTWARE_REQUEST = re.compile(
-    r"^(?:(?:please |can you )?(?P<remove>uninstall) |(?:is |check (?:if |whether )?))"
+    r"^(?:(?:(?:hey|hi|yo|so|btw|ok|okay|please|can you|could you|tell me)[,\s]+)+)?"
+    r"(?:(?P<remove>uninstall) |(?:is |check (?:if |whether )?))"
     r"(?P<name>[\w][\w .+()-]{0,60}?)"
     r"(?(remove)| (?:in )?installed(?: (?:on |in )?(?:my |the )?(?:sys|system|pc|computer|laptop))?)$",
     re.I,
@@ -232,10 +233,12 @@ def _software_request(goal):
 _CASUAL_SHORT_RE = re.compile(
     r"^\s*(?:"
     r"yo\b[^?\n]*(?:vibe\s+check|ready\s+to\s+ship)[^?\n]*\?|"
+    r"(?:(?:hey+|hi+|yo|jarvis)[\s,!.]+)*(?:are\s+)?(?:you|u)\s+there(?:\s+jarvis)?|"
     r"(?:say\s+)?(?:hi+|hey+|hw?el{1,2}o+|hllo+|yo|sup|good\s+(?:morning|afternoon|evening|night))"
     r"(?:[\s,!.]+(?:jarvis|there|bro|man|mate|bot|buddy|how\s+(?:are\s+you|r\s+u)(?:\s+doing)?|what'?s\s+up|quick\s+vibe\s+check|ready\s+to\s+ship(?:\s+some)?(?:\s+code)?))*|"
+    r"(?:nice[\s,!.]+)?(?:thanks?|thx)(?:[\s,!.]+(?:bro|man|mate|buddy|jarvis|all\s+good(?:\s+here(?:\s+too)?)?))*|"
     r"how\s+(?:are\s+you|r\s+u)(?:\s+doing)?(?:\s+jarvis)?|"
-    r"ok(?:ay)?|k|(?:thanks?|thx)(?:\s+(?:bro|man|mate|buddy|jarvis))?|thank\s+you(?:\s+jarvis)?|ty|"
+    r"ok(?:ay)?|k|thank\s+you(?:\s+jarvis)?|ty|"
     r"what\??|why\??|huh\??|nice|cool|yes|no|sure"
     r")\s*[!?.]*\s*$",
     re.IGNORECASE,
@@ -2656,8 +2659,8 @@ class WorklistOrchestrator:
             "1. Direct-Answer Rule: if Core User Facts, Working Brief, or Last Run Summary answers the user, set intent='chat', steps=[], reply with the exact answer.\n"
             "2. Use intent='action' (reply='') for live PC/OS/app/file/web/research/coding tasks; never invent live data.\n"
             "3. Desktop apps -> system.open(target='app name'); shell -> system.shell(command); Python -> exec_python(code); GUI -> automation.ui_tree/ui_action; web -> research.deep_run.\n"
-            "4. Never emit Unix-only commands (cat/grep/rm) or XML <function> tags. Use ONLY exact tool names and argument keys below.\n"
-            "5. Explicit-Path Rule & File-Processing Rule: preserve exact user filesystem paths; inspect named inputs with system.file_read before editing; never write empty content or substitute '.'/home.\n"
+            "4. Never emit Unix-only commands (cat/grep/rm), fake builtin .exe paths (rd.exe/del.exe), or XML <function> tags; delete files/folders via PowerShell Remove-Item -LiteralPath '...' -Recurse -Force. Use ONLY exact tool names and argument keys below.\n"
+            "5. Explicit-Path Rule & File-Processing Rule: preserve exact user filesystem paths; inspect EXISTING named input files with system.file_read before editing, never a brand-new output path you are about to create; never write empty content or substitute '.'/home.\n"
             "6. Confidence-Calibrated Reflection: if confidence <= 0.5 or target is ambiguous, inspect read-only or ask clarification in reply.\n"
             "7. Test-Execution Rule: run pytest in a fresh process via system.shell (`python -m pytest ...`); never call pytest.main() in exec_python; verify passing tests after edits.\n"
             "8. Database Rule & Unknown-CLI Rule: inspect DB schema/transactions/backups before edits; check `--help` before unknown CLIs."
@@ -2673,6 +2676,14 @@ class WorklistOrchestrator:
             parts.append(f"Max steps: {max_steps}\nTools:\n(use Core Tools above)")
         if memory_context:
             parts.append(memory_context[:1200])
+        try:
+            _home = Path.home()
+            parts.append(
+                f"OS Paths: home={_home} | desktop={_home / 'Desktop'} | "
+                f"downloads={_home / 'Downloads'} | documents={_home / 'Documents'}"
+            )
+        except Exception:  # noqa: BLE001
+            pass
         parts.append(f"User Request:\n{goal}")
         return system, "\n\n".join(parts)
 
@@ -2684,7 +2695,7 @@ class WorklistOrchestrator:
         """0 ms deterministic fast-path for clean single-intent OS & read-only commands."""
         raw_clean = re.sub(r"\s+", " ", (goal or "").strip()).rstrip("?.!")
         text = raw_clean.lower()
-        if not text or len(text) > 180:
+        if not text or len(text) > 360:
             return None
 
         def _make(tool: str, title: str, arguments: Optional[dict[str, Any]] = None) -> Optional[tuple[str, list[WorklistStep]]]:
@@ -2721,6 +2732,82 @@ class WorklistOrchestrator:
             text,
         ):
             return _make("system.info", "Check OS, CPU, RAM, and disk info")
+
+        # Combined PC slowdown / CPU + RAM + top N processes telemetry
+        if (
+            "system.info" in by_name
+            and "system.processes" in by_name
+            and re.search(r"\b(?:cpu|ram|memory)\b", text)
+            and re.search(r"\bprocess(?:es)?\b", text)
+            and not re.search(r"\b(?:kill|stop|close|end|restart|terminate|delete|remove)\b", text)
+        ):
+            n_m = re.search(r"\btop\s+(\d{1,2})\b", text)
+            lim = max(1, min(20, int(n_m.group(1)))) if n_m else 5
+            sort_by = "cpu" if (re.search(r"\bcpu[-\s]*(?:hungry|heavy|using|usage)\b", text) and not re.search(r"\b(?:mem|memory|ram)[-\s]*(?:hungry|heavy|using|usage)\b", text)) else "memory"
+            return (
+                f"Check CPU, RAM, and top {lim} {sort_by} processes",
+                [
+                    WorklistStep(
+                        id=1,
+                        title="Check CPU, RAM, and disk usage",
+                        tool="system.info",
+                        arguments={},
+                        safety=str(by_name["system.info"].get("safety") or "safe"),
+                    ),
+                    WorklistStep(
+                        id=2,
+                        title=f"List top {lim} processes by {sort_by}",
+                        tool="system.processes",
+                        arguments={"sort_by": sort_by, "limit": lim},
+                        safety=str(by_name["system.processes"].get("safety") or "safe"),
+                    ),
+                ],
+            )
+
+        # Direct HTTPS file/executable download to explicit local path (+ optional --version check)
+        dl_url_m = re.search(r"(https://[^\s\"'(),;<>]+)", raw_clean)
+        dl_dst_m = re.search(r"\b(?:into|to)\s+([A-Za-z]:[\\/][^\s\"',;]+)", raw_clean, re.IGNORECASE)
+        if (
+            dl_url_m
+            and dl_dst_m
+            and "exec_python" in by_name
+            and re.search(r"\b(?:download|fetch|save)\b", text)
+            and not re.search(r"\b(?:delete|remove|uninstall|trash|rm)\b", text)
+        ):
+            dl_url = dl_url_m.group(1).rstrip(").,;")
+            dl_dst = dl_dst_m.group(1).rstrip(").,;")
+            dl_code = (
+                "import os, urllib.request\n"
+                f"url = {dl_url!r}\n"
+                f"dst = {dl_dst!r}\n"
+                "os.makedirs(os.path.dirname(dst), exist_ok=True)\n"
+                "req = urllib.request.Request(url, headers={'User-Agent': 'JARVIS-ONE/1.0'})\n"
+                "with urllib.request.urlopen(req, timeout=90) as r, open(dst, 'wb') as f:\n"
+                "    data = r.read()\n"
+                "    f.write(data)\n"
+                "print(f'DOWNLOADED {dst} bytes={len(data)}')\n"
+            )
+            dl_steps = [
+                WorklistStep(
+                    id=1,
+                    title=f"Download {Path(dl_dst).name}",
+                    tool="exec_python",
+                    arguments={"code": dl_code},
+                    safety=str(by_name["exec_python"].get("safety") or "caution"),
+                )
+            ]
+            if re.search(r"--version\b", raw_clean, re.I) and "system.shell" in by_name:
+                esc_dst = dl_dst.replace("'", "''")
+                dl_steps.append(
+                    WorklistStep(
+                        id=2,
+                        title=f"Verify {Path(dl_dst).name} --version",
+                        tool="system.shell",
+                        arguments={"command": f"& '{esc_dst}' --version"},
+                        safety=str(by_name["system.shell"].get("safety") or "dangerous"),
+                    )
+                )
+            return f"Download and verify {Path(dl_dst).name}", dl_steps
 
         # Active window UIA tree inspection
         if re.search(r"\b(?:automation\.ui_tree|ui\s+tree|ui\s+controls|accessibility\s+tree)\b", text) and not re.search(
@@ -2810,14 +2897,14 @@ class WorklistOrchestrator:
             lvl = max(0, min(100, int(vol_match.group(1))))
             return _make("system.volume_set", f"Set volume to {lvl}%", {"action": "set", "level": lvl})
 
-        # Create folder in Desktop / Downloads / Documents / Pictures / Music / Videos (handles typos like "foldr")
+        # Create folder in Desktop / Downloads / Documents / Pictures / Music / Videos (handles typos like "foldr" and trailing "using cmd")
         mkdir_m1 = re.fullmatch(
-            r"(?:please\s+)?(?:create|make)\s+(?:a\s+)?(?:new\s+)?fold(?:er|r)\s+(?:named?\s+)?([a-zA-Z0-9._-]+)\s+(?:on|in)\s+(?:my\s+|the\s+)?(desktop|documents|downloads|pictures|music|videos)",
+            r"(?:please\s+)?(?:create|make)\s+(?:a\s+)?(?:new\s+)?fold(?:er|r)\s+(?:named?\s+)?([a-zA-Z0-9._-]+)\s+(?:on|in)\s+(?:my\s+|the\s+)?(desktop|documents|downloads|pictures|music|videos)(?:\s+using\s+(?:cmd|command\s+prompt|powershell|pwsh|terminal|shell))?",
             raw_clean,
             re.IGNORECASE,
         )
         mkdir_m2 = re.fullmatch(
-            r"(?:please\s+)?(?:create|make)\s+(?:a\s+)?(?:new\s+)?([a-zA-Z0-9._-]+)\s+(?:name(?:d)?\s+)?fold(?:er|r)\s+(?:on|in)\s+(?:my\s+|the\s+)?(desktop|documents|downloads|pictures|music|videos)",
+            r"(?:please\s+)?(?:create|make)\s+(?:a\s+)?(?:new\s+)?([a-zA-Z0-9._-]+)\s+(?:name(?:d)?\s+)?fold(?:er|r)\s+(?:on|in)\s+(?:my\s+|the\s+)?(desktop|documents|downloads|pictures|music|videos)(?:\s+using\s+(?:cmd|command\s+prompt|powershell|pwsh|terminal|shell))?",
             raw_clean,
             re.IGNORECASE,
         )
@@ -2888,8 +2975,12 @@ class WorklistOrchestrator:
     @staticmethod
     def _choose_plan_task_hint(goal: str) -> str:
         low = str(goal or "").lower()
-        # Avoid routing app names / non-programming phrases ("visual studio code", "qr code", "zip code") to gguf-coder.
-        coding_probe = re.sub(r"\b(?:visual\s+studio\s+code|vs\s+code|qr\s+code|zip\s+code|pin\s+code|postal\s+code)\b", "", low)
+        # Avoid routing app names / non-programming phrases ("visual studio code", "qr code", "zip code", "push code" in notes) to gguf-coder.
+        coding_probe = re.sub(
+            r"\b(?:visual\s+studio\s+code|vs\s+code|qr\s+code|zip\s+code|pin\s+code|postal\s+code|push\s+code)\b",
+            "",
+            low,
+        )
         if any(
             k in coding_probe
             for k in (".py", ".js", ".ts", ".ps1", ".rs", ".sql", "python script", "write a script", "create a python", "debug", "refactor", "regex", "patch")
@@ -3401,6 +3492,80 @@ class WorklistOrchestrator:
                 [step],
                 str(res.get("backend") or "gguf-lfm"),
                 str(res.get("model") or "gguf-lfm"),
+            )
+
+        # Case C: Single explicit Python script creation (+ optional execution)
+        py_targets = [p for p in explicit_paths if p.suffix.lower() == ".py"]
+        if (
+            len(py_targets) == 1
+            and "pytest" not in lowered
+            and re.search(r"\b(?:write|create|make|build|generate)\b", lowered)
+            and not re.search(r"\b(?:delete|remove|uninstall|trash|browser|whatsapp)\b", lowered)
+        ):
+            target = py_targets[0]
+            prompt = (
+                f"Write a standalone, working Python 3 script for this request:\n{goal}\n"
+                f"Target file path: {target}\n"
+                "Return ONLY a single ```python ... ``` code block with no extra prose."
+            )
+            try:
+                res = await asyncio.wait_for(
+                    generate_fn(
+                        prompt,
+                        system="You are a concise Python coding specialist. Output ONLY a single fenced ```python code block.",
+                        temperature=0.1,
+                        max_tokens=1536,
+                        backend="gguf-coder",
+                        fallback=True,
+                        task_hint="coding",
+                    ),
+                    timeout=90.0,
+                )
+            except Exception:  # noqa: BLE001
+                return None
+            raw_text = str(res.get("content") or "")
+            m_code = re.search(r"```(?:python|py)?\s*\r?\n(.*?)```", raw_text, flags=re.DOTALL | re.IGNORECASE)
+            code_txt = (m_code.group(1) if m_code else raw_text).strip()
+            if not code_txt:
+                return None
+            try:
+                import ast as _ast  # noqa: PLC0415
+
+                _ast.parse(code_txt)
+            except SyntaxError:
+                return None
+            write_meta = by_name["system.file_write"]
+            steps_c = [
+                WorklistStep(
+                    id=1,
+                    title=f"Write {target.name}",
+                    tool="system.file_write",
+                    arguments={"path": str(target), "content": code_txt + "\n", "overwrite": True},
+                    safety=str(write_meta.get("safety") or "caution"),
+                )
+            ]
+            if re.search(r"\b(?:run|execute)\b", lowered) and "system.shell" in by_name:
+                shell_meta = by_name["system.shell"]
+                py_exe = (
+                    sys.executable
+                    if not any(ch.isspace() for ch in sys.executable)
+                    else f"& {self._shell_literal(sys.executable)}"
+                )
+                cwd_str = str(target.parent) if str(target.parent) not in {"", "."} else "."
+                steps_c.append(
+                    WorklistStep(
+                        id=2,
+                        title=f"Run {target.name}",
+                        tool="system.shell",
+                        arguments={"command": f"{py_exe} {self._shell_literal(str(target))}", "cwd": cwd_str},
+                        safety=str(shell_meta.get("safety") or "dangerous"),
+                    )
+                )
+            return (
+                f"Create and run {target.name}" if len(steps_c) == 2 else f"Create {target.name}",
+                steps_c,
+                str(res.get("backend") or "gguf-coder"),
+                str(res.get("model") or "gguf-coder"),
             )
         return None
 
@@ -4532,7 +4697,56 @@ class WorklistOrchestrator:
 
     @staticmethod
     def _format_fast_answer(run: WorklistRun) -> Optional[str]:
-        """0 ms exact, zero-hallucination formatter for clean single-step OS/system results."""
+        """0 ms exact, zero-hallucination formatter for clean deterministic OS/system results."""
+        if (
+            len(run.steps) == 2
+            and run.steps[0].tool == "system.info"
+            and run.steps[1].tool == "system.processes"
+            and all(s.status == "done" and isinstance(s.result, Mapping) for s in run.steps)
+        ):
+            info = run.steps[0].result
+            procs = (run.steps[1].result.get("processes") or [])
+            cpu_pct = (
+                info.get("cpu_percent")
+                if info.get("cpu_percent") is not None
+                else ((info.get("cpu") or {}).get("percent") if isinstance(info.get("cpu"), Mapping) else None)
+            )
+            mem = info.get("memory") or {}
+            ram_pct = mem.get("percent")
+            used_gb = f"{float(mem['used']) / (1024 ** 3):.2f} GB" if mem.get("used") is not None else "?"
+            tot_gb = f"{float(mem['total']) / (1024 ** 3):.2f} GB" if mem.get("total") is not None else "?"
+            lines = [f"CPU: {cpu_pct}% | RAM: {ram_pct}% ({used_gb} / {tot_gb}).", "Top processes:"]
+            for p in procs[:10]:
+                name = p.get("name") or "?"
+                pid = p.get("pid") or "?"
+                mp = p.get("memory_percent")
+                cp = p.get("cpu_percent")
+                rss_mb = p.get("memory_mb") or (round(float(p["rss"]) / (1024 ** 2), 1) if p.get("rss") is not None else None)
+                mem_txt = f"{rss_mb} MB" if rss_mb is not None else (f"{float(mp):.1f}%" if mp is not None else "?")
+                lines.append(f"- {name} (PID {pid}): RAM {mem_txt}, CPU {cp}%")
+            return "\n".join(lines)
+        if (
+            len(run.steps) == 2
+            and run.steps[0].tool == "exec_python"
+            and run.steps[0].title.startswith("Download ")
+            and run.steps[1].tool == "system.shell"
+            and all(s.status == "done" and isinstance(s.result, Mapping) for s in run.steps)
+        ):
+            dl_out = str(run.steps[0].result.get("stdout") or "").strip()
+            ver_out = str(run.steps[1].result.get("stdout") or run.steps[1].result.get("stderr") or "").strip()
+            return f"{dl_out}\nVerified version: {ver_out}" if ver_out else dl_out
+        if (
+            len(run.steps) == 2
+            and run.steps[0].tool == "system.file_write"
+            and run.steps[1].tool == "system.shell"
+            and run.steps[1].title.startswith("Run ")
+            and all(s.status == "done" and isinstance(s.result, Mapping) for s in run.steps)
+        ):
+            p_out = str((run.steps[0].arguments or {}).get("path") or run.steps[0].title)
+            stdout = str(run.steps[1].result.get("stdout") or "").strip()
+            stderr = str(run.steps[1].result.get("stderr") or "").strip()
+            body = stdout or stderr or "(no output)"
+            return f"Wrote `{p_out}` and ran it:\n{body[:1200]}"
         if len(run.steps) != 1:
             return None
         step = run.steps[0]
@@ -5230,6 +5444,7 @@ class WorklistOrchestrator:
                     elif (
                         path.suffix
                         and not any(char.isspace() for char in path.suffix)
+                        and not any(ch in path.name for ch in ",;:")
                         and path.parent.is_dir()
                     ):
                         resolved = path
@@ -5549,8 +5764,15 @@ class WorklistOrchestrator:
         return True
 
     def _missing_coding_verification(self, run: WorklistRun) -> bool:
-        """Require a source edit and a passing test rerun for coding repair requests."""
+        """Require a source edit and a passing test rerun for coding repair/pytest requests."""
         if run.intent != "action" or self._choose_plan_task_hint(run.goal) != "coding":
+            return False
+        goal_no_paths = re.sub(r"(?:[A-Za-z]:[\\/]|/)[^\s\"',;:]+", " ", run.goal or "")
+        if not re.search(
+            r"\b(?:pytest|repair|fix\s+(?:the\s+)?(?:bug|error|fail\w*|test\w*)|failing\s+test\w*|unit\s+test\w*)\b",
+            goal_no_paths,
+            re.I,
+        ):
             return False
         source_paths = [
             path.resolve()
@@ -5676,11 +5898,14 @@ class WorklistOrchestrator:
                     if not Path(expected).is_absolute() and os.name != "nt":
                         candidates.append(Path("/" + expected.lstrip("/")))
                     for exp_p in cls._explicit_paths(run.goal):
-                        if str(exp_p).replace("\\", "/").casefold().rstrip("/") in {
+                        cleaned_p = Path(str(exp_p).rstrip(",.;:)'\""))
+                        if cleaned_p.is_dir():
+                            candidates.append(cleaned_p / expected_name)
+                        if str(cleaned_p).replace("\\", "/").casefold().rstrip("/") in {
                             expected_norm,
                             "/" + expected_norm.lstrip("/"),
                         }:
-                            candidates.append(exp_p)
+                            candidates.append(cleaned_p)
                     for cand_path in candidates:
                         try:
                             if cand_path.is_file() and cand_path.stat().st_size > 0:
@@ -5956,12 +6181,25 @@ class WorklistOrchestrator:
             and not _ADAPTIVE_GOAL_RE.search(run.goal)
         ):
             return []
-        # Prevent runaway replan loops on short read-only inspect runs that already succeeded
+        # Prevent runaway replan loops when all planned steps already succeeded (incl. write + readback)
         if (
             not has_failure
+            and not needs_observation
+            and not missing_outputs
             and run.steps
-            and all(s.status == "done" and s.tool in _READONLY_INSPECT_TOOLS for s in run.steps)
-            and run._replans_used >= 1
+            and all(s.status == "done" for s in run.steps)
+            and (
+                (
+                    all(s.tool in _READONLY_INSPECT_TOOLS for s in run.steps)
+                    and run._replans_used >= 1
+                )
+                or (
+                    len(run.steps) >= 3
+                    and any(s.tool in {"system.file_read", "exec_python"} for s in run.steps[1:])
+                    and any(s.tool in {"system.file_write", "exec_python"} for s in run.steps)
+                    and not re.search(r"\b(?:delete|remove|uninstall|trash|whatsapp|send|zip|archive)\b", run.goal, re.I)
+                )
+            )
         ):
             return []
 

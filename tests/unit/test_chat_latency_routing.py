@@ -440,4 +440,132 @@ def test_e02_multidrive_telemetry_fast_path_and_instant_grammar_guard() -> None:
     assert m3.matched is True and m3.action["op"] == "launch"
 
 
+def test_real_jobs_intent_fast_paths_and_verifiers(tmp_path):
+    """Covers J01/J03/J04/J05/J06/J07/J10b fixes from real natural-language job gauntlet."""
+    import jarvis_one.platform.orchestrator as orch_mod
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, WorklistRun, WorklistStep
+
+    assert orch_mod.is_casual_checkin("yo jarvis, u there?") is True
+    assert orch_mod.is_casual_checkin("nice, thanks! all good here too") is True
+
+    m = orch_mod._software_request("hey is brave installed on my pc?")
+    assert m is not None and m.group("remove") is None and m.group("name").lower() == "brave"
+
+    cat = {
+        k: {"safety": "safe"}
+        for k in ("system.info", "system.processes", "system.mkdir", "system.shell", "exec_python")
+    }
+    mk = WorklistOrchestrator._try_fast_plan(
+        "create a folder named jarvis_job_probe_20261227 on my desktop using cmd", cat
+    )
+    assert mk is not None and mk[1][0].tool == "system.mkdir"
+    assert "jarvis_job_probe_20261227" in mk[1][0].arguments["path"]
+
+    j06 = WorklistOrchestrator._try_fast_plan(
+        "my pc feels a bit slow right now, check CPU, RAM, and top 3 memory-hungry processes", cat
+    )
+    assert j06 is not None and [s.tool for s in j06[1]] == ["system.info", "system.processes"]
+    assert j06[1][1].arguments == {"sort_by": "memory", "limit": 3}
+    r06 = WorklistRun(
+        run_id="j06",
+        session_id="s",
+        goal="check",
+        goal_summary="check",
+        steps=[
+            WorklistStep(
+                id=1, title="info", tool="system.info", status="done",
+                result={"cpu": {"percent": 12.5}, "memory": {"percent": 55.0, "used": 8 * 1024**3, "total": 16 * 1024**3}},
+            ),
+            WorklistStep(
+                id=2, title="procs", tool="system.processes", status="done",
+                result={"processes": [{"name": "python.exe", "pid": 1, "memory_percent": 5.0, "cpu_percent": 1.0}]},
+            ),
+        ],
+    )
+    ans06 = WorklistOrchestrator._format_fast_answer(r06)
+    assert ans06 is not None and "CPU: 12.5%" in ans06 and "RAM: 55.0%" in ans06 and "python.exe" in ans06
+
+    j07 = WorklistOrchestrator._try_fast_plan(
+        r"download https://github.com/jqlang/jq/releases/latest/download/jq-windows-amd64.exe into C:\Temp\jq\jq.exe and run it with --version",
+        cat,
+    )
+    assert j07 is not None and [s.tool for s in j07[1]] == ["exec_python", "system.shell"]
+
+    sub = tmp_path / "desk"
+    sub.mkdir()
+    todo = sub / "todo.txt"
+    todo.write_text("buy milk\npush code\ncheck ram\n", encoding="utf-8")
+    r05 = WorklistRun(
+        run_id="j05",
+        session_id="s",
+        goal=f"inside {sub}, make a file todo.txt with 3 lines: buy milk, push code, check ram",
+        goal_summary="todo",
+        steps=[
+            WorklistStep(
+                id=1, title="write", tool="exec_python", status="done",
+                arguments={"code": f"open(r'{todo}', 'w').write('ok')"},
+                result={"ok": True, "stdout": "done"},
+            )
+        ],
+    )
+    assert WorklistOrchestrator._missing_requested_output_files(r05) == []
+
+    orch = WorklistOrchestrator.__new__(WorklistOrchestrator)
+    script_p = tmp_path / "big.py"
+    script_p.write_text("print('hi')\n", encoding="utf-8")
+    r10 = WorklistRun(
+        run_id="j10b",
+        session_id="s",
+        goal=f"write a python script at {script_p} that prints the 3 largest files, and run it",
+        goal_summary="big",
+        intent="action",
+        steps=[
+            WorklistStep(
+                id=1, title="Write big.py", tool="system.file_write", status="done",
+                arguments={"path": str(script_p), "content": "print('hi')\n"},
+                result={"ok": True},
+            ),
+            WorklistStep(
+                id=2, title="Run big.py", tool="system.shell", status="done",
+                arguments={"command": f"python {script_p}"},
+                result={"ok": True, "stdout": "big1.bin - 9000 bytes"},
+            ),
+        ],
+    )
+    assert orch._missing_coding_verification(r10) is False
+    assert "big1.bin" in (WorklistOrchestrator._format_fast_answer(r10) or "")
+    assert orch._choose_plan_task_hint("make todo.txt with buy milk, push code, check ram") != "coding"
+
+
+def test_tool_shell_prefers_command_over_truncated_argv(tmp_path):
+    """When an LLM supplies both `command` and a broken/truncated `argv`, `_tool_shell` runs `command`."""
+    import asyncio
+    import sys
+    from jarvis_one.plugins.system_os import plugin as sys_plugin
+
+    script = tmp_path / "hello_arg.py"
+    script.write_text("print('ARGV_FIX_OK')\n", encoding="utf-8")
+    p = sys_plugin.SystemOSPlugin()
+    p.enabled = True
+    p.require_approval = False
+    p.require_delete_approval = False
+    res1 = asyncio.run(
+        p._tool_shell(
+            argv=[str(script)],
+            command=f"{sys.executable} {script}" if " " not in sys.executable else f'"{sys.executable}" "{script}"',
+            approved=True,
+        )
+    )
+    assert res1.get("ok") is True and "ARGV_FIX_OK" in str(res1.get("stdout") or "")
+    pipe_cmd = "Write-Output 'PIPE_OK'" if sys.platform == "win32" else "echo PIPE_OK"
+    res2 = asyncio.run(
+        p._tool_shell(
+            argv=["nonexistent_tool_placeholder"],
+            command=pipe_cmd + (" | ForEach-Object { $_ }" if sys.platform == "win32" else " | cat"),
+            approved=True,
+        )
+    )
+    assert res2.get("ok") is True and "PIPE_OK" in str(res2.get("stdout") or "")
+
+
 
