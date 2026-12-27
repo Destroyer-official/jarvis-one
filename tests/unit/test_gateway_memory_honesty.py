@@ -202,6 +202,11 @@ def test_repository_context_indexes_and_cites_local_code(monkeypatch):
     assert "def sample():" in context
 
 
+class _DummyRequest:
+    async def is_disconnected(self) -> bool:
+        return False
+
+
 def test_chat_refuses_current_answer_without_live_evidence(monkeypatch):
     class Memory:
         def recall(self, *_args, **_kwargs):
@@ -224,7 +229,8 @@ def test_chat_refuses_current_answer_without_live_evidence(monkeypatch):
             routes.ChatRequest(
                 session_id="test-session",
                 message="What is the latest release today?",
-            )
+            ),
+            _DummyRequest(),
         )
     )
 
@@ -278,7 +284,8 @@ def test_auto_chat_attaches_and_enforces_live_citations(monkeypatch):
                 message="What is the latest release?",
                 mode="auto",
                 approved_dangerous=False,
-            )
+            ),
+            _DummyRequest(),
         )
     )
 
@@ -329,7 +336,8 @@ def test_auto_chat_refuses_live_answer_without_required_citations(monkeypatch):
                     message="What is the latest release?",
                     mode="auto",
                     approved_dangerous=False,
-                )
+                ),
+                _DummyRequest(),
             )
         )
 
@@ -357,7 +365,8 @@ def test_chat_does_not_invoke_orchestrator_or_memory_for_absence_claim(monkeypat
                 session_id="test-session",
                 message="Tell me one thing I definitely never told you...",
                 mode="auto",
-            )
+            ),
+            _DummyRequest(),
         )
     )
 
