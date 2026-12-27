@@ -4982,16 +4982,6 @@ class WorklistOrchestrator:
                 if key not in seen_paths:
                     seen_paths.add(key)
                     candidate_paths.append(pp)
-        file_blocks: list[str] = []
-        for pp in candidate_paths[:3]:
-            try:
-                content = pp.read_text(encoding="utf-8", errors="ignore")
-                if len(content) > 4500:
-                    content = content[:4500] + "\n# ... truncated ..."
-                file_blocks.append(f"Current file ({pp}):\n```python\n{content}\n```")
-            except OSError:
-                continue
-        current_files_section = ("\n\n".join(file_blocks) + "\n\n") if file_blocks else ""
         # Protect any files the user explicitly told us NOT to modify/edit.
         protected_names: set[str] = set()
         for m_prot in re.finditer(
@@ -5002,8 +4992,47 @@ class WorklistOrchestrator:
             seg = m_prot.group(1)
             for mp in re.findall(r"([A-Za-z0-9_.\-\\/:]+\.(?:py|json|csv|txt|md))", seg):
                 protected_names.add(Path(mp).name.lower())
-        # 100% local-first escalation: use resident Qwen3.5-4B (gguf-local, ttl: 0) on retry >= 2
-        # or complex multi-rule specs so we stop looping MiniCPM5-2B on the same logic mistake.
+        # Identify the specific failing file(s) from pytest output so we never burn 6 tok/s
+        # regenerating passing sibling files or untouched tests.
+        tb_text = str(pytest_output or "")
+        tb_lower = tb_text.lower()
+        target_paths: list[Path] = []
+        test_syntax_or_fixture = bool(re.search(
+            r"(?:SyntaxError|IndentationError|ModuleNotFoundError|ImportError|fixture\s+['\"][^'\"]+['\"]\s+not\s+found|ERROR\s+collecting)",
+            tb_text,
+        ))
+        tb_hits = [pp for pp in candidate_paths if pp.name.lower() in tb_lower]
+        test_hits = [pp for pp in tb_hits if pp.name.lower().startswith("test_") or pp.name.lower().endswith("_test.py")]
+        src_hits = [pp for pp in tb_hits if pp not in test_hits and pp.name.lower() not in protected_names]
+        non_test_candidates = [
+            pp for pp in candidate_paths
+            if not (pp.name.lower().startswith("test_") or pp.name.lower().endswith("_test.py"))
+            and pp.name.lower() not in protected_names
+        ]
+        if test_syntax_or_fixture and test_hits:
+            target_paths = [pp for pp in test_hits if pp.name.lower() not in protected_names][:1]
+        elif src_hits:
+            target_paths = src_hits[:1]
+        elif test_hits and not non_test_candidates:
+            target_paths = [pp for pp in test_hits if pp.name.lower() not in protected_names][:1]
+        elif non_test_candidates and re.search(r"(?:AssertionError|assert\b|FAILED)", tb_text):
+            target_paths = non_test_candidates[:1]
+        else:
+            target_paths = [pp for pp in candidate_paths if pp.name.lower() not in protected_names][:3]
+        allowed_target_names = {pp.name.lower() for pp in target_paths}
+        file_blocks: list[str] = []
+        for pp in (target_paths or candidate_paths[:2]):
+            try:
+                content = pp.read_text(encoding="utf-8", errors="ignore")
+                if len(content) > 4500:
+                    content = content[:4500] + "\n# ... truncated ..."
+                file_blocks.append(f"Current file ({pp}):\n```python\n{content}\n```")
+            except OSError:
+                continue
+        current_files_section = ("\n\n".join(file_blocks) + "\n\n") if file_blocks else ""
+        # 100% local-first escalation: cap gguf-coder (2B) to at most 1 repair attempt before
+        # escalating to already-resident Qwen3.5-4B (gguf-local, ttl: 0). Complex multi-rule specs
+        # escalate immediately on attempt 1 so we don't burn 2+ minutes on 2B logic loops.
         goal_text = str(run.goal or "")
         bullet_count = len(re.findall(r"(?m)^\s*(?:[-*]|\d+\.)\s+", goal_text))
         is_complex_spec = bullet_count >= 3 or bool(re.search(
@@ -5015,7 +5044,12 @@ class WorklistOrchestrator:
         escalate_4b = (repairs_done >= 2) or (is_complex_spec and repairs_done >= 1)
         repair_backend = "gguf-local" if escalate_4b else "gguf-coder"
         repair_hint = "chat" if escalate_4b else "coding"
-        repair_timeout = 105.0 if escalate_4b else 75.0
+        repair_timeout = 105.0 if escalate_4b else 65.0
+        repair_max_tokens = 1280 if len(target_paths) == 1 else 1536
+        target_note = (
+            f"Rewrite ONLY this single failing file (do NOT output or touch any other file): {target_paths[0]}\n"
+            if len(target_paths) == 1 else ""
+        )
         contract_block = (
             "Edge-case contract (verify every bullet before outputting code):\n"
             "- Initial state / default values match the spec exactly.\n"
@@ -5035,10 +5069,11 @@ class WorklistOrchestrator:
             f"{current_files_section}"
             f"{contract_block}"
             f"{protect_note}"
-            "Fix the source or test file(s) so all pytest tests pass.\n"
+            f"{target_note}"
+            "Fix the failing file so all pytest tests pass.\n"
             "Carefully check off-by-one indices, string splitting tokens, and boundary cases shown in the traceback.\n"
             "If a test fails on `os.path.exists(...)` for a CLI output file, invoke the script via subprocess.run first (or test with tmp_path) instead of rewriting working calculation logic.\n"
-            "Output ONLY ### FILE: <exact_path> fenced python blocks for ONLY the file(s) that need changes."
+            "Output ONLY ### FILE: <exact_path> fenced python block(s) for ONLY the failing file."
         )
         try:
             res = await asyncio.wait_for(
@@ -5046,7 +5081,7 @@ class WorklistOrchestrator:
                     prompt,
                     system="You are a Python debugging specialist. Output ONLY ### FILE: <path> fenced python blocks.",
                     temperature=0.0,
-                    max_tokens=1536,
+                    max_tokens=repair_max_tokens,
                     backend=repair_backend,
                     fallback=True,
                     task_hint=repair_hint,
@@ -5091,11 +5126,13 @@ class WorklistOrchestrator:
             if not fpath or not fcontent:
                 continue
             p_check = Path(fpath)
-            # Safety invariant: pytest repair may ONLY rewrite .py files outside fixtures/.
+            # Safety invariant: pytest repair may ONLY rewrite .py files outside fixtures/,
+            # and when a specific failing file was isolated, never rewrite untouched siblings.
             if (
                 p_check.suffix.lower() != ".py"
                 or "fixtures" in {part.lower() for part in p_check.parts}
                 or p_check.name.lower() in protected_names
+                or (len(target_paths) == 1 and p_check.name.lower() not in allowed_target_names)
             ):
                 continue
             if fpath and fcontent:

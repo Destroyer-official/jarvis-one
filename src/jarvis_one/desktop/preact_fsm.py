@@ -448,11 +448,17 @@ def evaluate_predicate(
                 controls = [c for c in controls if want_ctrl in c.name.casefold()]
             if not controls:
                 return False, f"control_missing: '{want_ctrl}'", details
-            if want_ctrl_text and not any(
-                want_ctrl_text in f"{control.name} {control.value}".casefold()
-                for control in controls
-            ):
-                return False, f"control_text_mismatch: expected '{want_ctrl_text}'", details
+            if want_ctrl_text:
+                def _norm_num_commas(val: str) -> str:
+                    return re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", val)
+
+                want_norm = _norm_num_commas(want_ctrl_text)
+                if not any(
+                    want_ctrl_text in f"{control.name} {control.value}".casefold()
+                    or want_norm in _norm_num_commas(f"{control.name} {control.value}".casefold())
+                    for control in controls
+                ):
+                    return False, f"control_text_mismatch: expected '{want_ctrl_text}'", details
             if want_ctrl_value and not any(
                 control.value.strip() == want_ctrl_value for control in controls
             ):
@@ -671,7 +677,7 @@ class PreActReplayer:
                                 resolved = get_app_resolver().resolve(target_app)
                                 if resolved is not None:
                                     launch_resolved_app(resolved)
-                                    time.sleep(0.9)
+                                    time.sleep(0.2)
                                     focus_window_native(
                                         title=target_title, process=target_proc, wait_ms=3000
                                     )

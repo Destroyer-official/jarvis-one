@@ -351,7 +351,8 @@ _GUIDED_REFERENCE_RE = re.compile(
     re.IGNORECASE,
 )
 _NUMERIC_TOKEN_RE = re.compile(
-    r"(?<![\w.])[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?(?![\w.])"
+    r"(?<![\w.])[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?(?:[eE][-+]?\d+)?(?![\w.]|,\d)"
+    r"|(?<![\w.])[-+]?\.\d+(?:[eE][-+]?\d+)?(?![\w.])"
 )
 _NUMERIC_RESULT_CONTEXT_RE = re.compile(
     r"\b(?:calculate(?:d|s)?|compute(?:d|s)?|result|display|answer|total|output|verified|equal(?:s|ed)?|is)\b|=",
@@ -373,8 +374,8 @@ def _extract_numeric_result_claim(text: str) -> str:
     if not numbers:
         return ""
     if len(numbers) == 1 and value == numbers[0]:
-        return numbers[0]
-    return numbers[-1] if _NUMERIC_RESULT_CONTEXT_RE.search(value) else ""
+        return numbers[0].replace(",", "")
+    return numbers[-1].replace(",", "") if _NUMERIC_RESULT_CONTEXT_RE.search(value) else ""
 
 
 def _control_confirms_numeric_result(control: UIAControl, expected: str) -> bool:
@@ -385,12 +386,12 @@ def _control_confirms_numeric_result(control: UIAControl, expected: str) -> bool
     ):
         return False
     try:
-        expected_value = Decimal(expected)
+        expected_value = Decimal(str(expected).replace(",", ""))
     except InvalidOperation:
         return False
     for candidate in _NUMERIC_TOKEN_RE.findall(f"{control.name} {control.value}"):
         try:
-            if Decimal(candidate) == expected_value:
+            if Decimal(candidate.replace(",", "")) == expected_value:
                 return True
         except InvalidOperation:
             continue
@@ -1164,7 +1165,7 @@ class HyperdriveStreamExecutor:
 
     def _recover_passive_foreground_drift(self, target_hwnd: int) -> dict[str, Any]:
         hook = self.interrupt_hook
-        if hook is None or not bool(getattr(hook, "is_running", False)):
+        if not self.unattended and (hook is None or not bool(getattr(hook, "is_running", False))):
             return {"ok": False, "error": "human_input_monitor_unavailable"}
         if (
             bool(getattr(hook, "is_paused", False))
@@ -2500,6 +2501,7 @@ class HyperdriveStreamExecutor:
                         IS_WINDOWS
                         and use_planner_context
                         and foreground_input
+                        and not self.unattended
                         and (
                             self.interrupt_hook is None
                             or not self.interrupt_hook.is_running

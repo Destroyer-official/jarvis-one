@@ -74,5 +74,8 @@ print(json.dumps({
     "steps": [{"tool": "hyperdrive.notepad", "status": "done"}, {"tool": "hyperdrive.calc_compile", "status": "done"}, {"tool": "preact.replay", "status": "done"}],
     "notepad_ok": rn.get("ok"), "notepad_text": np_txt[:80],
     "calc1_text": c1_txt, "calc2_text": c2_txt,
+    "calc1_ok": rc1.get("ok"), "calc1_compile_err": rc1.get("preact_compile_error") or "",
+    "calc1_compiled": rc1.get("preact_compiled_path") or "",
     "calc2_tier": rc2.get("tier"), "calc2_llm_calls": int(rc2.get("llm_calls") or 0), "calc2_s": r2_s,
+    "calc2_mismatch": rc2.get("mismatch_reason") or "",
 }))
