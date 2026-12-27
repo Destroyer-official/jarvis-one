@@ -75,6 +75,41 @@ DEFAULT_WEIGHTS_DIR = MODELS_DIR / "vision" / "omniparser"
 DEFAULT_DETECTOR_PATH = DEFAULT_WEIGHTS_DIR / DETECTOR_RELATIVE_PATH
 DEFAULT_CAPTION_DIR = DEFAULT_WEIGHTS_DIR / CAPTION_RELATIVE_DIR
 
+#: Ordered detector discovery candidates (highest preference first).
+#: ``icon_detect_v3/model.pt`` is Microsoft's MIT-licensed YOLOv9-E TorchScript
+#: release inside ``microsoft/OmniParser-v2.0``; ``icon_detect_v2/model.pt`` is
+#: an optional local v2 path alias; ``icon_detect/model.pt`` is the default
+#: Ultralytics YOLOv8 AGPL-3.0 checkpoint.
+DETECTOR_CANDIDATES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "icon_detect_v3",
+        "relative_path": Path("icon_detect_v3") / "model.pt",
+        "repo_id": SOURCE_REPO,
+        "backend": "torchscript",
+        "license": "MIT",
+        "optional": True,
+        "note": "MIT-licensed YOLOv9-E TorchScript detector (torch.jit.load)",
+    },
+    {
+        "id": "icon_detect_v2",
+        "relative_path": Path("icon_detect_v2") / "model.pt",
+        "repo_id": SOURCE_REPO,
+        "backend": "ultralytics",
+        "license": "AGPL-3.0",
+        "optional": True,
+        "note": "Optional v2 path alias under icon_detect_v2/model.pt",
+    },
+    {
+        "id": "icon_detect",
+        "relative_path": Path("icon_detect") / "model.pt",
+        "repo_id": SOURCE_REPO,
+        "backend": "ultralytics",
+        "license": "AGPL-3.0",
+        "optional": False,
+        "note": "Default OmniParser v2.0 YOLOv8 detector",
+    },
+)
+
 #: Sizes (bytes) and SHA-256 of the official files, verified at download
 #: time against the HF LFS oids (detector) / recomputed locally (captioner).
 EXPECTED_DETECTOR_SIZE = 40_623_819
@@ -263,6 +298,92 @@ def _file_info(path: Path) -> dict[str, Any]:
     }
 
 
+def discover_detectors(
+    weights_dir: Path | None = None,
+    *,
+    explicit_path: Path | None = None,
+) -> dict[str, Any]:
+    """Discover installed OmniParser detectors in strict priority order.
+
+    Order: ``icon_detect_v3`` -> ``icon_detect_v2`` -> ``icon_detect/model.pt``.
+    Never touches the network or downloads weights. When ``explicit_path`` is
+    given, that exact path is reported instead of falling back to defaults.
+    """
+    base_dir = Path(weights_dir) if weights_dir is not None else DEFAULT_WEIGHTS_DIR
+    available: list[dict[str, Any]] = []
+    missing_optional: list[dict[str, Any]] = []
+
+    if explicit_path is not None:
+        exp = Path(explicit_path)
+        info = _file_info(exp)
+        backend = "torchscript" if "icon_detect_v3" in exp.parts else "ultralytics"
+        det_id = (
+            "icon_detect_v3"
+            if "icon_detect_v3" in exp.parts
+            else "icon_detect_v2"
+            if "icon_detect_v2" in exp.parts
+            else "icon_detect"
+            if exp.parent.name == "icon_detect"
+            else "custom"
+        )
+        license_name = "MIT" if det_id == "icon_detect_v3" else "AGPL-3.0"
+        if info["exists"]:
+            entry = {
+                "id": det_id,
+                **info,
+                "backend": backend,
+                "repo_id": SOURCE_REPO,
+                "license": license_name,
+                "explicit": True,
+            }
+            available.append(entry)
+            active: dict[str, Any] | None = entry
+        else:
+            active = None
+        return {
+            "weights_dir": str(base_dir),
+            "active": active,
+            "active_detector": active["id"] if active else None,
+            "available_detectors": available,
+            "missing_optional": missing_optional,
+        }
+
+    for spec in DETECTOR_CANDIDATES:
+        candidate = base_dir / spec["relative_path"]
+        info = _file_info(candidate)
+        if info["exists"]:
+            available.append(
+                {
+                    "id": spec["id"],
+                    **info,
+                    "backend": spec["backend"],
+                    "repo_id": spec["repo_id"],
+                    "license": spec["license"],
+                    "optional": spec["optional"],
+                    "note": spec["note"],
+                }
+            )
+        elif spec["optional"]:
+            missing_optional.append(
+                {
+                    "id": spec["id"],
+                    "expected_path": str(candidate),
+                    "repo_id": spec["repo_id"],
+                    "license": spec["license"],
+                    "reason": f"optional detector weights not found at {candidate}",
+                }
+            )
+
+    active = available[0] if available else None
+    return {
+        "weights_dir": str(base_dir),
+        "active": active,
+        "active_detector": active["id"] if active else None,
+        "available_detectors": available,
+        "missing_optional": missing_optional,
+    }
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Plugin
 # ─────────────────────────────────────────────────────────────────────────────
@@ -286,7 +407,9 @@ class OmniParserPlugin(JarvisPlugin):
         self.detector_fn = detector_fn
         self.caption_fn = caption_fn
 
+        self.weights_dir = DEFAULT_WEIGHTS_DIR
         self.detector_path = DEFAULT_DETECTOR_PATH
+        self._explicit_detector_path = False
         self.caption_dir = DEFAULT_CAPTION_DIR
         self.device = "cpu"
         self.confidence_threshold = _DEFAULT_CONFIDENCE
@@ -295,6 +418,8 @@ class OmniParserPlugin(JarvisPlugin):
         self.enabled = False
 
         self._model: Any = None
+        self._active_detector_info: dict[str, Any] | None = None
+        self._fallback_reason: str | None = None
         self._caption_model: Any = None
         self._caption_processor: Any = None
         self.error: str | None = None
@@ -314,16 +439,27 @@ class OmniParserPlugin(JarvisPlugin):
         if not isinstance(cfg, dict):
             cfg = {}
 
+        raw_weights_dir = cfg.get("weights_dir")
+        if raw_weights_dir:
+            self.weights_dir = Path(str(raw_weights_dir))
         raw_detector = cfg.get("model_path") or cfg.get("detector_path") or cfg.get("path")
         if raw_detector:
             candidate = Path(str(raw_detector))
             self.detector_path = (
                 candidate
                 if candidate.is_absolute() or candidate.exists()
-                else DEFAULT_WEIGHTS_DIR / candidate.name
+                else self.weights_dir / candidate.name
                 if candidate.suffix == ".pt"
                 else candidate
             )
+            self._explicit_detector_path = True
+        else:
+            self._explicit_detector_path = False
+            discovered = discover_detectors(self.weights_dir)
+            if discovered["active"] is not None:
+                self.detector_path = Path(discovered["active"]["path"])
+            else:
+                self.detector_path = self.weights_dir / DETECTOR_RELATIVE_PATH
         raw_caption = cfg.get("caption_path") or cfg.get("caption_dir")
         if raw_caption:
             candidate = Path(str(raw_caption))
@@ -370,24 +506,60 @@ class OmniParserPlugin(JarvisPlugin):
             "processor_files_present": all(processor_files.values()),
         }
 
+    def _current_discovery(self) -> dict[str, Any]:
+        explicit = (
+            Path(self.detector_path)
+            if (self._explicit_detector_path or Path(self.detector_path) != (Path(self.weights_dir) / DETECTOR_RELATIVE_PATH))
+            else None
+        )
+        if explicit is not None:
+            # If setup() auto-selected icon_detect_v3/v2 from weights_dir, still
+            # report full ordered discovery across weights_dir.
+            if not self._explicit_detector_path:
+                try:
+                    explicit.relative_to(Path(self.weights_dir))
+                    return discover_detectors(self.weights_dir)
+                except ValueError:
+                    pass
+        return discover_detectors(self.weights_dir, explicit_path=explicit)
+
     def model_status(self) -> dict[str, Any]:
         """JSON-safe snapshot; never loads a model or touches the network."""
-        detector = _file_info(Path(self.detector_path))
+        discovery = self._current_discovery()
+        active_info = self._active_detector_info or discovery["active"]
+        detector_path = Path(active_info["path"]) if active_info else Path(self.detector_path)
+        detector = _file_info(detector_path)
         caption = self._caption_weights_info()
         import importlib.util
 
+        active_id = (
+            "injected_detector_fn"
+            if self.detector_fn is not None
+            else (active_info["id"] if active_info else None)
+        )
+        active_backend = (
+            "injected_detector_fn"
+            if self.detector_fn is not None
+            else (active_info["backend"] if active_info else "ultralytics")
+        )
         return {
             "plugin": self.name,
-            "model": f"{SOURCE_REPO} icon_detect/model.pt (Ultralytics YOLO)",
+            "model": f"{SOURCE_REPO} {active_id or 'icon_detect/model.pt'} ({active_backend})",
             "source_repo": SOURCE_REPO,
             "enabled": self.enabled,
             "device": self.device,
+            "active_detector": active_id,
+            "available_detectors": discovery["available_detectors"],
+            "missing_optional": discovery["missing_optional"],
+            "fallback_reason": self._fallback_reason,
             "detector": {
                 **detector,
+                "id": active_id,
+                "license": active_info.get("license") if active_info else None,
                 "expected_size_bytes": EXPECTED_DETECTOR_SIZE,
                 "expected_sha256": EXPECTED_DETECTOR_SHA256,
                 "loaded": self._model is not None or self.detector_fn is not None,
-                "backend": "ultralytics" if self.detector_fn is None else "injected_detector_fn",
+                "backend": active_backend,
                 "class_name": "icon",
                 "error": self.error,
             },
@@ -417,12 +589,22 @@ class OmniParserPlugin(JarvisPlugin):
             "error": self.error,
         }
 
-    # ── detector (lazy, real Ultralytics load or injected seam) ───────
+    # ── detector (lazy, real TorchScript/Ultralytics load or injected seam) ──
 
-    def _load_detector_sync(self) -> Any:
+    def _load_detector_sync(self, candidate: dict[str, Any] | None = None) -> Any:
+        target_path = Path(candidate["path"]) if candidate else Path(self.detector_path)
+        backend = candidate["backend"] if candidate else "ultralytics"
+        if backend == "torchscript":
+            import torch  # noqa: PLC0415 - optional dependency
+
+            map_loc = "cpu" if self.device in {"", "auto", "cpu"} else self.device
+            model = torch.jit.load(str(target_path), map_location=map_loc)
+            model.eval()
+            return model
+
         from ultralytics import YOLO  # noqa: PLC0415 - optional dependency
 
-        model = YOLO(str(self.detector_path))
+        model = YOLO(str(target_path))
         if self.device and self.device != "auto":
             try:
                 model.to(self.device)
@@ -431,7 +613,12 @@ class OmniParserPlugin(JarvisPlugin):
         return model
 
     async def _ensure_detector(self) -> bool:
-        """Load the detector on first use. Never raises; sets ``self.error``."""
+        """Load the highest-priority available detector on first use.
+
+        Never raises; sets ``self.error`` and falls back cleanly from
+        ``icon_detect_v3`` -> ``icon_detect_v2`` -> ``icon_detect`` when a
+        higher-priority optional checkpoint fails to load.
+        """
         if self.detector_fn is not None or self._model is not None:
             return True
         if self._load_lock is None:
@@ -439,35 +626,60 @@ class OmniParserPlugin(JarvisPlugin):
         async with self._load_lock:
             if self._model is not None:
                 return True
-            try:
-                import importlib.util
+            import importlib.util
 
-                if importlib.util.find_spec("ultralytics") is None:
-                    self.error = "ultralytics is not installed"
-                    return False
-                if not Path(self.detector_path).is_file():
-                    self.error = (
-                        f"detector weights not found at {self.detector_path}; download "
-                        f"{SOURCE_REPO}:icon_detect/model.pt there "
-                        f"(expected {EXPECTED_DETECTOR_SIZE} bytes, sha256 "
-                        f"{EXPECTED_DETECTOR_SHA256})"
-                    )
-                    return False
-                loop = asyncio.get_running_loop()
-                self._model = await loop.run_in_executor(None, self._load_detector_sync)
-                self.error = None
-                logger.info("OmniParser detector loaded: %s", self.detector_path)
-                return True
-            except Exception as exc:  # noqa: BLE001
-                self.error = f"detector load failed: {exc}"
-                self._model = None
-                logger.warning("OmniParser detector unavailable: %s", exc)
+            discovery = self._current_discovery()
+            candidates = list(discovery["available_detectors"])
+            if not candidates:
+                self._active_detector_info = None
+                self.error = (
+                    f"detector weights not found at {self.detector_path}; download "
+                    f"{SOURCE_REPO}:icon_detect_v3/model.pt (MIT) or "
+                    f"{SOURCE_REPO}:icon_detect/model.pt there "
+                    f"(expected {EXPECTED_DETECTOR_SIZE} bytes, sha256 "
+                    f"{EXPECTED_DETECTOR_SHA256})"
+                )
                 return False
+
+            loop = asyncio.get_running_loop()
+            errors: list[str] = []
+            for idx, candidate in enumerate(candidates):
+                backend = candidate.get("backend", "ultralytics")
+                if backend == "torchscript" and importlib.util.find_spec("torch") is None:
+                    errors.append(f"{candidate['id']}: torch is not installed")
+                    continue
+                if backend == "ultralytics" and importlib.util.find_spec("ultralytics") is None:
+                    errors.append(f"{candidate['id']}: ultralytics is not installed")
+                    continue
+                try:
+                    self._model = await loop.run_in_executor(None, self._load_detector_sync, candidate)
+                    self._active_detector_info = candidate
+                    self.detector_path = Path(candidate["path"])
+                    self._fallback_reason = "; ".join(errors) if idx > 0 and errors else None
+                    self.error = None
+                    logger.info(
+                        "OmniParser detector loaded: id=%s backend=%s path=%s",
+                        candidate["id"],
+                        backend,
+                        candidate["path"],
+                    )
+                    return True
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"{candidate['id']}: {exc}")
+                    logger.warning("OmniParser detector %s unavailable: %s", candidate["id"], exc)
+
+            self._model = None
+            self._active_detector_info = None
+            self.error = f"detector load failed: {'; '.join(errors)}"
+            return False
 
     def _detect_sync(self, image: Any, confidence: float, iou: float) -> list[dict[str, Any]]:
         """Run the detector (real model or injected seam) in an executor."""
         if self.detector_fn is not None:
             return list(self.detector_fn(image, confidence, iou))
+        active_backend = (self._active_detector_info or {}).get("backend", "ultralytics")
+        if active_backend == "torchscript":
+            return self._detect_torchscript_sync(image, confidence, iou)
         width, height = image.size
         results = self._model.predict(
             source=image,
@@ -492,6 +704,71 @@ class OmniParserPlugin(JarvisPlugin):
                     "class_name": str(names.get(class_id, class_id))
                     if isinstance(names, dict)
                     else str(class_id),
+                }
+            )
+        return elements
+
+    def _detect_torchscript_sync(
+        self, image: Any, confidence: float, iou: float
+    ) -> list[dict[str, Any]]:
+        """Run MIT-licensed YOLOv9-E TorchScript detector (``icon_detect_v3``)."""
+        import numpy as np  # noqa: PLC0415
+        import torch  # noqa: PLC0415
+        from torchvision.ops import nms  # noqa: PLC0415
+
+        orig_w, orig_h = image.size
+        imgsz = 1280
+        scale = min(imgsz / max(orig_w, 1), imgsz / max(orig_h, 1))
+        new_w = max(1, int(round(orig_w * scale)))
+        new_h = max(1, int(round(orig_h * scale)))
+        pad_x = (imgsz - new_w) // 2
+        pad_y = (imgsz - new_h) // 2
+
+        from PIL import Image  # noqa: PLC0415
+
+        canvas = Image.new("RGB", (imgsz, imgsz), (114, 114, 114))
+        canvas.paste(image.resize((new_w, new_h)), (pad_x, pad_y))
+        arr = np.asarray(canvas, dtype=np.float32) / 255.0
+        tensor = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0)
+        map_loc = "cpu" if self.device in {"", "auto", "cpu"} else self.device
+        tensor = tensor.to(map_loc)
+
+        with torch.no_grad():
+            raw_out = self._model(tensor)
+        if isinstance(raw_out, (tuple, list)):
+            raw_out = raw_out[0]
+        if not isinstance(raw_out, torch.Tensor) or raw_out.ndim != 3:
+            raise RuntimeError(f"unexpected TorchScript output shape: {type(raw_out)}")
+
+        preds = raw_out[0]
+        # Handle either (N, 4+C) or (4+C, N) YOLOv9 output layouts.
+        if preds.shape[0] < preds.shape[1] and preds.shape[0] <= 128:
+            preds = preds.transpose(0, 1)
+        if preds.shape[1] < 5:
+            return []
+
+        xywh = preds[:, :4]
+        scores = preds[:, 4:].max(dim=1).values
+        mask = scores >= float(confidence)
+        if not bool(mask.any()):
+            return []
+        xywh = xywh[mask]
+        scores = scores[mask]
+
+        x1 = (xywh[:, 0] - xywh[:, 2] * 0.5 - pad_x) / scale
+        y1 = (xywh[:, 1] - xywh[:, 3] * 0.5 - pad_y) / scale
+        x2 = (xywh[:, 0] + xywh[:, 2] * 0.5 - pad_x) / scale
+        y2 = (xywh[:, 1] + xywh[:, 3] * 0.5 - pad_y) / scale
+        boxes = torch.stack([x1, y1, x2, y2], dim=1)
+        keep = nms(boxes, scores, float(iou))
+
+        elements: list[dict[str, Any]] = []
+        for idx in keep.tolist():
+            elements.append(
+                {
+                    "bbox_xyxy": [float(v) for v in boxes[idx].tolist()],
+                    "confidence": float(scores[idx].item()),
+                    "class_name": "icon",
                 }
             )
         return elements
@@ -673,11 +950,18 @@ class OmniParserPlugin(JarvisPlugin):
             "error": None,
             "note": None,
         }
+        discovery = self._current_discovery()
         base: dict[str, Any] = {
             "available": False,
             "error": None,
             "plugin": self.name,
             "model": f"{SOURCE_REPO} icon_detect/model.pt (Ultralytics YOLO)",
+            "active_detector": (
+                "injected_detector_fn" if self.detector_fn is not None else discovery["active_detector"]
+            ),
+            "available_detectors": discovery["available_detectors"],
+            "missing_optional": discovery["missing_optional"],
+            "fallback_reason": self._fallback_reason,
             "captioner": caption_state,
             "elements": [],
             "count": 0,
@@ -703,6 +987,13 @@ class OmniParserPlugin(JarvisPlugin):
                 "description": "detector weights/model unavailable; no boxes were produced",
             }
             return base
+        if self._active_detector_info is not None and self.detector_fn is None:
+            base["active_detector"] = self._active_detector_info["id"]
+            base["fallback_reason"] = self._fallback_reason
+            base["model"] = (
+                f"{SOURCE_REPO} {self._active_detector_info['id']} "
+                f"({self._active_detector_info['backend']})"
+            )
 
         conf = float(confidence if confidence is not None else self.confidence_threshold)
         iou_thr = float(iou if iou is not None else self.iou_threshold)

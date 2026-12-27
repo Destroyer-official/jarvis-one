@@ -140,3 +140,17 @@ plugins:
     category: messaging
     safety: dangerous
     require_approval: false
+  comm_email_calendar:
+    enabled: false          # set true after configuring JARVIS_IMAP_*/JARVIS_SMTP_*/JARVIS_CALDAV_URL or JARVIS_CALENDAR_ICS_PATH
+    category: communication
+    safety: caution
+    require_approval: false
+    timeout_seconds: 15.0
+  iot_esp32_wireguard:
+    enabled: false          # set true after configuring JARVIS_ESP32_BASE_URL and/or installing WireGuard
+    category: iot
+    safety: dangerous
+    require_approval: false
+    wg_interface: wg0
+    esp32_timeout_seconds: 5.0
+    wg_timeout_seconds: 10.0

@@ -47,12 +47,20 @@ class DurableGoalQueue:
                     result_json TEXT NOT NULL DEFAULT '{}',
                     error TEXT NOT NULL DEFAULT '',
                     run_id TEXT NOT NULL DEFAULT '',
+                    notify_channel TEXT NOT NULL DEFAULT '',
+                    notify_target TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_gq_status_prio ON goal_queue(status, priority DESC, created_at ASC);
                 """
             )
+            # Upgrade existing databases in place without losing queued goals
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(goal_queue)").fetchall()}
+            if "notify_channel" not in cols:
+                conn.execute("ALTER TABLE goal_queue ADD COLUMN notify_channel TEXT NOT NULL DEFAULT ''")
+            if "notify_target" not in cols:
+                conn.execute("ALTER TABLE goal_queue ADD COLUMN notify_target TEXT NOT NULL DEFAULT ''")
             # Recover any goals left 'running' across a crash/reboot back to 'queued'
             conn.execute(
                 "UPDATE goal_queue SET status = 'queued', updated_at = ? WHERE status = 'running'",
@@ -77,6 +85,8 @@ class DurableGoalQueue:
             "result": result,
             "error": row["error"],
             "run_id": row["run_id"],
+            "notify_channel": row["notify_channel"] if "notify_channel" in row.keys() else "",
+            "notify_target": row["notify_target"] if "notify_target" in row.keys() else "",
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -88,6 +98,8 @@ class DurableGoalQueue:
         session_id: str = "hud:owner",
         priority: int = 5,
         max_attempts: Optional[int] = None,
+        notify_channel: str = "",
+        notify_target: str = "",
     ) -> dict[str, Any]:
         clean_goal = str(goal or "").strip()
         if not clean_goal:
@@ -99,10 +111,20 @@ class DurableGoalQueue:
             conn.execute(
                 """
                 INSERT INTO goal_queue
-                    (goal_id, goal, session_id, priority, status, attempts, max_attempts, created_at, updated_at)
-                VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?)
+                    (goal_id, goal, session_id, priority, status, attempts, max_attempts, notify_channel, notify_target, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?)
                 """,
-                (gid, clean_goal, str(session_id or "hud:owner"), int(priority), eff_attempts, now, now),
+                (
+                    gid,
+                    clean_goal,
+                    str(session_id or "hud:owner"),
+                    int(priority),
+                    eff_attempts,
+                    str(notify_channel or "").strip().lower(),
+                    str(notify_target or "").strip(),
+                    now,
+                    now,
+                ),
             )
             row = conn.execute("SELECT * FROM goal_queue WHERE goal_id = ?", (gid,)).fetchone()
         return self._row_to_dict(row)
@@ -194,14 +216,66 @@ class GoalQueueWorker:
         events: Any = None,
         poll_seconds: float = 3.0,
         notify_fn: Optional[Callable[[dict[str, Any]], Any]] = None,
+        notify_channel: str = "",
+        notify_target: str = "",
+        whatsapp_bridge_url: str = "http://127.0.0.1:18082",
+        whatsapp_notifier: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.queue = queue
         self.orchestrator = orchestrator
         self.events = events
         self.poll_seconds = max(0.2, float(poll_seconds))
         self.notify_fn = notify_fn
+        self.notify_channel = str(notify_channel or "").strip().lower()
+        self.notify_target = str(notify_target or "").strip()
+        self.whatsapp_bridge_url = str(whatsapp_bridge_url or "http://127.0.0.1:18082").strip()
+        self.whatsapp_notifier = whatsapp_notifier
         self._running = False
         self._task: Optional[asyncio.Task[None]] = None
+
+    async def _dispatch_notifications(self, updated: dict[str, Any]) -> None:
+        if self.events is not None and hasattr(self.events, "publish"):
+            try:
+                await self.events.publish(f"goal.{updated['status']}", updated)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("GoalQueueWorker event publish failed: %s", exc)
+        if callable(self.notify_fn):
+            try:
+                res = self.notify_fn(updated)
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("GoalQueueWorker notify_fn failed: %s", exc)
+
+        # Channel push-back fires only on terminal states so retries don't spam the user.
+        if updated.get("status") not in ("completed", "escalated", "failed", "cancelled"):
+            return
+        channel = str(updated.get("notify_channel") or self.notify_channel or "").strip().lower()
+        target = str(updated.get("notify_target") or self.notify_target or "").strip()
+        if channel == "whatsapp" and target:
+            try:
+                notifier = self.whatsapp_notifier
+                if notifier is None:
+                    from .async_delegation import notify_whatsapp_completion  # noqa: PLC0415
+
+                    notifier = notify_whatsapp_completion
+                if asyncio.iscoroutinefunction(notifier):
+                    await notifier(
+                        updated,
+                        bridge_url=self.whatsapp_bridge_url,
+                        recipient=target,
+                    )
+                else:
+                    res = await asyncio.to_thread(
+                        notifier,
+                        updated,
+                        bridge_url=self.whatsapp_bridge_url,
+                        recipient=target,
+                    )
+                    if asyncio.iscoroutine(res):
+                        await res
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("GoalQueueWorker whatsapp push-back failed: %s", exc)
 
     async def process_one(self) -> Optional[dict[str, Any]]:
         item = self.queue.claim_next()
@@ -210,7 +284,10 @@ class GoalQueueWorker:
         gid = item["goal_id"]
         if self.orchestrator is None:
             self.queue.fail(gid, "orchestrator unavailable", retry=False)
-            return self.queue.get(gid)
+            updated = self.queue.get(gid)
+            if updated:
+                await self._dispatch_notifications(updated)
+            return updated
         try:
             self.queue.update_progress(gid, "Executing via WorklistOrchestrator")
             run = await self.orchestrator.run(
@@ -233,18 +310,8 @@ class GoalQueueWorker:
             self.queue.fail(gid, f"{type(exc).__name__}: {exc}", retry=True)
 
         updated = self.queue.get(gid)
-        if updated and self.events is not None and hasattr(self.events, "publish"):
-            try:
-                await self.events.publish(f"goal.{updated['status']}", updated)
-            except Exception:
-                pass
-        if updated and callable(self.notify_fn):
-            try:
-                res = self.notify_fn(updated)
-                if asyncio.iscoroutine(res):
-                    await res
-            except Exception:
-                pass
+        if updated:
+            await self._dispatch_notifications(updated)
         return updated
 
     async def _loop(self) -> None:

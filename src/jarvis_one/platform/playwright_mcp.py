@@ -42,6 +42,13 @@ _STATE: dict[str, Any] = {
 PLAYWRIGHT_PIN = "playwright>=1.40,<2"
 
 
+def _get_user_data_dir() -> Optional[str]:
+    env_dir = os.environ.get("JARVIS_PLAYWRIGHT_USER_DATA_DIR", "").strip()
+    if env_dir:
+        return env_dir
+    return str(_STATE.get("user_data_dir") or "").strip() or None
+
+
 def _get_idle_timeout_seconds(override: Optional[float] = None) -> float:
     if override is not None:
         return max(0.01, float(override))
@@ -236,49 +243,78 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
         return None, f"playwright package unavailable: {exc}"
 
     before_pids = _snapshot_child_pids()
+    user_data_dir = _get_user_data_dir()
     try:
         pw = await async_playwright().start()
         browser = None
+        context = None
         last_err: Optional[Exception] = None
-        for channel in ("chrome", "msedge", None):
+        if user_data_dir:
+            Path(user_data_dir).mkdir(parents=True, exist_ok=True)
+            for channel in ("chrome", "msedge", None):
+                try:
+                    kwargs_p: dict[str, Any] = {
+                        "headless": True,
+                        "viewport": {"width": width, "height": height},
+                    }
+                    if channel is not None:
+                        kwargs_p["channel"] = channel
+                    context = await pw.chromium.launch_persistent_context(user_data_dir, **kwargs_p)
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_err = exc
+                    continue
+            if context is None:
+                startup_failed = False
+                try:
+                    await asyncio.wait_for(pw.stop(), timeout=CLOSE_TIMEOUT_SECONDS)
+                except Exception:  # noqa: BLE001
+                    startup_failed = True
+                finally:
+                    if startup_failed:
+                        _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw))
+                return None, f"could not launch persistent Chromium context: {last_err}"
+            page = context.pages[0] if getattr(context, "pages", None) else await context.new_page()
+        else:
+            for channel in ("chrome", "msedge", None):
+                try:
+                    kwargs: dict[str, Any] = {"headless": True}
+                    if channel is not None:
+                        kwargs["channel"] = channel
+                    browser = await pw.chromium.launch(**kwargs)
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_err = exc
+                    continue
+            if browser is None:
+                startup_failed = False
+                try:
+                    await asyncio.wait_for(pw.stop(), timeout=CLOSE_TIMEOUT_SECONDS)
+                except Exception:  # noqa: BLE001
+                    startup_failed = True
+                finally:
+                    if startup_failed:
+                        _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw))
+                return None, f"could not launch Chromium/Chrome/Edge: {last_err}"
             try:
-                kwargs: dict[str, Any] = {"headless": True}
-                if channel is not None:
-                    kwargs["channel"] = channel
-                browser = await pw.chromium.launch(**kwargs)
-                break
+                context = None
+                if hasattr(browser, "new_context"):
+                    context = await browser.new_context(viewport={"width": width, "height": height})
+                    page = await context.new_page()
+                else:
+                    page = await browser.new_page(viewport={"width": width, "height": height})
             except Exception as exc:  # noqa: BLE001
-                last_err = exc
-                continue
-        if browser is None:
-            startup_failed = False
-            try:
-                await asyncio.wait_for(pw.stop(), timeout=CLOSE_TIMEOUT_SECONDS)
-            except Exception:  # noqa: BLE001
-                startup_failed = True
-            finally:
-                if startup_failed:
-                    _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw))
-            return None, f"could not launch Chromium/Chrome/Edge: {last_err}"
-        try:
-            context = None
-            if hasattr(browser, "new_context"):
-                context = await browser.new_context(viewport={"width": width, "height": height})
-                page = await context.new_page()
-            else:
-                page = await browser.new_page(viewport={"width": width, "height": height})
-        except Exception as exc:  # noqa: BLE001
-            cleanup_failed = False
-            try:
-                for handle, method in ((browser, "close"), (pw, "stop")):
-                    try:
-                        await asyncio.wait_for(getattr(handle, method)(), timeout=CLOSE_TIMEOUT_SECONDS)
-                    except Exception:  # noqa: BLE001
-                        cleanup_failed = True
-            finally:
-                if cleanup_failed:
-                    _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw, browser))
-            return None, f"could not open browser page: {exc}"
+                cleanup_failed = False
+                try:
+                    for handle, method in ((browser, "close"), (pw, "stop")):
+                        try:
+                            await asyncio.wait_for(getattr(handle, method)(), timeout=CLOSE_TIMEOUT_SECONDS)
+                        except Exception:  # noqa: BLE001
+                            cleanup_failed = True
+                finally:
+                    if cleanup_failed:
+                        _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw, browser))
+                return None, f"could not open browser page: {exc}"
         after_pids = _snapshot_child_pids()
         tracked = set(_STATE.get("child_pids") or ())
         tracked.update(after_pids - before_pids)
@@ -728,7 +764,14 @@ async def _run() -> None:
         await _close_browser()
 
 
-def main() -> int:
+def main(argv: Optional[list[str]] = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="JARVIS Playwright MCP stdio server")
+    parser.add_argument("--user-data-dir", dest="user_data_dir", default="", help="Persistent Chromium profile directory")
+    args, _unknown = parser.parse_known_args(argv)
+    if args.user_data_dir:
+        _STATE["user_data_dir"] = str(args.user_data_dir).strip()
     asyncio.run(_run())
     return 0
 

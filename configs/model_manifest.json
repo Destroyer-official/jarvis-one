@@ -159,6 +159,29 @@
       ]
     },
     {
+      "id": "vision_omniparser_v3",
+      "group": "vision",
+      "optional": true,
+      "role": "Optional MIT-licensed YOLOv9-E TorchScript GUI icon detector (OmniParser icon_detect_v3; check refs/pr/37 if not yet on main)",
+      "source": "huggingface",
+      "repo_id": "microsoft/OmniParser-v2.0",
+      "files": [
+        {"remote": "icon_detect_v3/model.pt", "local": "models/vision/omniparser/icon_detect_v3/model.pt"}
+      ]
+    },
+    {
+      "id": "vision_fara15_4b",
+      "group": "vlm",
+      "optional": true,
+      "role": "Optional Fara1.5-4B Computer Use Agent GUI grounder (GGUF + mmproj; base repo microsoft/Fara1.5-4B)",
+      "source": "huggingface",
+      "repo_id": "bartowski/Fara1.5-4B-GGUF",
+      "files": [
+        {"remote": "Fara1.5-4B-Q4_K_M.gguf", "local": "models/vision/fara1.5-4b/Fara1.5-4B-Q4_K_M.gguf"},
+        {"remote": "mmproj-Fara1.5-4B-f16.gguf", "local": "models/vision/fara1.5-4b/mmproj-Fara1.5-4B-f16.gguf"}
+      ]
+    },
+    {
       "id": "sherpa_fixture",
       "group": "audio",
       "role": "Bundled Moonshine English test recording",
