@@ -21,6 +21,7 @@ from jarvis_one.plugins.iot_esp32_wireguard.plugin import (
     _NoRedirectHandler,
     build_allowlisted_esp32_url,
     validate_esp32_base_url,
+    validate_mqtt_topic,
     validate_wg_interface,
 )
 
@@ -29,6 +30,11 @@ ENV_KEYS = (
     "JARVIS_ESP32_ALLOWED_HOSTS",
     "JARVIS_ESP32_TOKEN",
     "JARVIS_ESP32_TIMEOUT",
+    "JARVIS_MQTT_HOST",
+    "JARVIS_MQTT_PORT",
+    "JARVIS_MQTT_USER",
+    "JARVIS_MQTT_PASSWORD",
+    "JARVIS_MQTT_TLS",
     "JARVIS_WG_INTERFACE",
     "JARVIS_WG_CONFIG_DIR",
 )
@@ -58,6 +64,7 @@ def test_plugin_export_and_tool_schemas(monkeypatch: pytest.MonkeyPatch):
     expected = {
         "esp32.status",
         "esp32.call",
+        "esp32.mqtt_publish",
         "wireguard.status",
         "wireguard.list_tunnels",
         "wireguard.tunnel_up",
@@ -82,6 +89,10 @@ def test_honest_unavailable_when_unconfigured(tmp_path: Path, monkeypatch: pytes
     assert h["available"] is False
     assert "JARVIS_ESP32_BASE_URL" in h["reason"]
     assert "WireGuard" in h["reason"]
+    assert "JARVIS_MQTT_HOST" in h["reason"]
+    assert h["mqtt"]["available"] is False
+    assert h["mqtt"]["port"] == 1883
+    assert h["mqtt"]["tls"] is False
 
     tools = _tool_map(plugin)
     esp_status = asyncio.run(tools["esp32.status"].handler())
@@ -287,3 +298,115 @@ def test_wireguard_status_list_and_elevation_paths(tmp_path: Path, monkeypatch: 
     win_down = asyncio.run(tools["wireguard.tunnel_down"].handler(interface="home"))
     assert win_down["ok"] is True
     assert commands[-1] == [r"C:\Program Files\WireGuard\wireguard.exe", "/uninstalltunnelservice", "home"]
+
+
+def test_mqtt_topic_validation():
+    assert validate_mqtt_topic("home/esp32/relay/1") == "home/esp32/relay/1"
+    for bad in (
+        "",
+        "   ",
+        " home/esp32/relay",
+        "home/esp32/relay ",
+        "home/+/relay",
+        "home/esp32/#",
+        "home/esp32\x00/relay",
+        "home/esp32\r\n/relay",
+        "$SYS/broker/clients",
+        "a/" + ("x" * 260),
+    ):
+        with pytest.raises(ValueError):
+            validate_mqtt_topic(bad)
+
+
+def test_mqtt_unavailable_when_host_or_paho_missing(monkeypatch: pytest.MonkeyPatch):
+    _clear_env(monkeypatch)
+    plugin = _make_plugin()
+    tools = _tool_map(plugin)
+
+    no_host = asyncio.run(tools["esp32.mqtt_publish"].handler(topic="home/light", payload="on"))
+    assert no_host["available"] is False
+    assert "JARVIS_MQTT_HOST" in no_host["missing"]
+
+    monkeypatch.setenv("JARVIS_MQTT_HOST", "mqtt.lan.local")
+    monkeypatch.setattr(
+        "jarvis_one.plugins.iot_esp32_wireguard.plugin._try_import_paho_mqtt",
+        lambda: None,
+    )
+    h = plugin.health()
+    assert h["mqtt"]["available"] is False
+    assert h["mqtt"]["paho_installed"] is False
+    assert "paho-mqtt" in h["mqtt"]["reason"]
+
+    no_paho = asyncio.run(tools["esp32.mqtt_publish"].handler(topic="home/light", payload="on"))
+    assert no_paho["available"] is False
+    assert "paho-mqtt" in no_paho["missing"]
+
+
+def test_mqtt_publish_with_injected_factory_auth_and_tls(monkeypatch: pytest.MonkeyPatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("JARVIS_MQTT_HOST", "broker.lan.local")
+    monkeypatch.setenv("JARVIS_MQTT_PORT", "8883")
+    monkeypatch.setenv("JARVIS_MQTT_USER", "jarvis")
+    monkeypatch.setenv("JARVIS_MQTT_PASSWORD", "super-secret")
+    monkeypatch.setenv("JARVIS_MQTT_TLS", "true")
+
+    events: list[tuple[str, Any]] = []
+
+    class FakePublishInfo:
+        rc = 0
+        mid = 7
+
+        def wait_for_publish(self, timeout=None):
+            events.append(("wait", timeout))
+
+    class FakeMqttClient:
+        def username_pw_set(self, user, password=None):
+            events.append(("auth", (user, password)))
+
+        def tls_set(self):
+            events.append(("tls", True))
+
+        def connect(self, host, port, keepalive=60):
+            events.append(("connect", (host, port, keepalive)))
+
+        def publish(self, topic, payload=None, qos=0, retain=False):
+            events.append(("publish", (topic, payload, qos, retain)))
+            return FakePublishInfo()
+
+        def disconnect(self):
+            events.append(("disconnect", True))
+
+    plugin = _make_plugin()
+    plugin.mqtt_client_factory = FakeMqttClient
+    plugin.which_fn = lambda: {"wg": None, "wg_quick": None, "wireguard": None}
+    tools = _tool_map(plugin)
+
+    h = plugin.health()
+    assert h["available"] is True
+    assert h["mqtt"]["available"] is True
+    assert h["mqtt"]["port"] == 8883
+    assert h["mqtt"]["tls"] is True
+    assert h["mqtt"]["auth_configured"] is True
+    assert "super-secret" not in str(h)
+
+    blocked = asyncio.run(tools["esp32.mqtt_publish"].handler(topic="home/+/relay", payload="on"))
+    assert blocked["blocked"] is True
+
+    bad_qos = asyncio.run(tools["esp32.mqtt_publish"].handler(topic="home/relay", payload="on", qos=3))
+    assert bad_qos["blocked"] is True
+
+    ok = asyncio.run(
+        tools["esp32.mqtt_publish"].handler(
+            topic="home/esp32/relay",
+            payload={"state": "on"},
+            qos=1,
+            retain=True,
+        )
+    )
+    assert ok["ok"] is True
+    assert ok["message_id"] == 7
+    assert ok["tls"] is True
+    assert ("auth", ("jarvis", "super-secret")) in events
+    assert ("tls", True) in events
+    assert ("publish", ("home/esp32/relay", json.dumps({"state": "on"}), 1, True)) in events
+    assert events[-1] == ("disconnect", True)

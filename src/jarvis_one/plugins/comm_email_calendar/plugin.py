@@ -38,7 +38,7 @@ from typing import Any, Callable, Optional
 
 import yaml
 
-from jarvis_one.platform.paths import REPO_ROOT
+from jarvis_one.platform.paths import DATA_DIR, REPO_ROOT
 from jarvis_one.platform.plugin import JarvisPlugin, PluginContext, ToolSpec
 
 logger = logging.getLogger("jarvis_one.plugins.comm_email_calendar")
@@ -57,6 +57,71 @@ _WHITESPACE_RE = re.compile(r"\s")
 _XML_UNSAFE_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _ICS_DT_BASIC_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$")
 _UID_SAFE_RE = re.compile(r"[^A-Za-z0-9._@-]")
+_DRAFT_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]")
+
+_TRIAGE_URGENT_RE = re.compile(
+    r"\b(urgent|asap|critical|outage|sev\s?[01]|p[01]|security\s+alert|breach|fraud|"
+    r"unauthorized|overdue|final\s+notice|suspended|deadline\s+today|emergency|"
+    r"incident|server\s+down|production\s+down|immediate\s+action)\b",
+    re.IGNORECASE,
+)
+_TRIAGE_NEWSLETTER_RE = re.compile(
+    r"\b(unsubscribe|newsletter|weekly\s+(?:digest|roundup|update)|daily\s+digest|"
+    r"mailing\s+list|view\s+in\s+browser|list-unsubscribe|marketing|promotion|"
+    r"special\s+offer|webinar|edition\s+#?\d+|%\s+off|sale\s+ends)\b",
+    re.IGNORECASE,
+)
+_TRIAGE_NOREPLY_RE = re.compile(r"(no[\s._-]?reply|newsletter|digest|marketing|mailer)", re.IGNORECASE)
+_TRIAGE_ACTION_RE = re.compile(
+    r"\b(please\s+(?:review|approve|confirm|reply|send|update|sign|complete|respond|check)|"
+    r"action\s+required|follow[\s\-]?up|can\s+you|could\s+you|would\s+you|"
+    r"approval|invoice|payment\s+due|meeting|invite|rsvp|schedule|interview|"
+    r"deadline|due\s+(?:by|on|tomorrow|friday|next)|proposal|contract|"
+    r"pull\s+request|pr\s+#?\d+|ticket|task\s+assigned|review\s+requested)\b",
+    re.IGNORECASE,
+)
+_TRIAGE_RANK: dict[str, int] = {"urgent": 1, "action": 2, "low": 3, "newsletter": 4}
+
+
+def _env_truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
+
+
+def classify_email_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically classify an email message into urgent/action/newsletter/low."""
+    subject = str(message.get("subject") or "")
+    sender = str(message.get("from") or "")
+    snippet = str(message.get("snippet") or message.get("body") or "")
+    list_unsub = str(message.get("list_unsubscribe") or "")
+    combined = f"{subject}\n{snippet}\n{list_unsub}"
+
+    if _TRIAGE_URGENT_RE.search(combined):
+        category = "urgent"
+        reason = "matched urgent/critical/deadline keyword"
+    elif list_unsub.strip() or _TRIAGE_NEWSLETTER_RE.search(combined):
+        category = "newsletter"
+        reason = "matched newsletter/bulk/unsubscribe indicator"
+    elif _TRIAGE_ACTION_RE.search(f"{subject}\n{snippet}") or (
+        "?" in subject and not _TRIAGE_NOREPLY_RE.search(sender)
+    ):
+        category = "action"
+        reason = "matched action/request/question indicator"
+    elif _TRIAGE_NOREPLY_RE.search(sender):
+        category = "newsletter"
+        reason = "automated bulk/noreply sender without action cue"
+    else:
+        category = "low"
+        reason = "no urgent, action, or newsletter cues detected"
+
+    return {
+        "id": message.get("id", ""),
+        "from": sender,
+        "subject": subject,
+        "date": str(message.get("date") or ""),
+        "category": category,
+        "priority": _TRIAGE_RANK[category],
+        "reason": reason,
+    }
 
 
 def _load_plugins_file(plugin_name: str) -> dict[str, Any]:
@@ -619,8 +684,49 @@ class CommEmailCalendarPlugin(JarvisPlugin):
                 category="communication",
             ),
             ToolSpec(
+                "email.draft",
+                "Save an RFC-5322 email draft locally as a .eml file (never sends).",
+                self._tool_email_draft,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "to": {"type": "string", "description": "Recipient email address (or comma-separated list)."},
+                        "subject": {"type": "string", "description": "Draft subject line."},
+                        "body": {"type": "string", "description": "Plain-text draft body."},
+                        "cc": {"type": "string", "description": "Optional CC address(es)."},
+                        "bcc": {"type": "string", "description": "Optional BCC address(es)."},
+                        "reply_to": {"type": "string", "description": "Optional Reply-To address."},
+                        "draft_id": {"type": "string", "description": "Optional safe draft identifier."},
+                    },
+                    "required": ["to", "subject", "body"],
+                },
+                safety="safe",
+                category="communication",
+            ),
+            ToolSpec(
+                "email.triage",
+                "Deterministically classify email messages into urgent, action, newsletter, or low priority.",
+                self._tool_email_triage,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "messages": {
+                            "type": "array",
+                            "description": "Optional list of message dicts (from, subject, date, snippet/body). If omitted, fetches recent IMAP headers.",
+                            "items": {"type": "object"},
+                        },
+                        "folder": {"type": "string", "description": "IMAP mailbox folder when fetching (default INBOX)."},
+                        "limit": {"type": "integer", "description": "Max IMAP messages to triage when fetching (1-50)."},
+                        "unread_only": {"type": "boolean", "description": "Only fetch UNSEEN IMAP messages when fetching."},
+                    },
+                    "required": [],
+                },
+                safety="safe",
+                category="communication",
+            ),
+            ToolSpec(
                 "email.send",
-                "Send an email via SMTP over TLS (STARTTLS or SMTPS) with header-injection guards.",
+                "Send an email via SMTP over TLS (STARTTLS or SMTPS) with header-injection guards. Confirmation recommended; set JARVIS_EMAIL_REQUIRE_CONFIRM=1 to enforce confirm_send=true.",
                 self._tool_email_send,
                 parameters={
                     "type": "object",
@@ -631,6 +737,7 @@ class CommEmailCalendarPlugin(JarvisPlugin):
                         "cc": {"type": "string", "description": "Optional CC address(es)."},
                         "bcc": {"type": "string", "description": "Optional BCC address(es)."},
                         "reply_to": {"type": "string", "description": "Optional Reply-To address."},
+                        "confirm_send": {"type": "boolean", "description": "Explicit send confirmation (enforced when JARVIS_EMAIL_REQUIRE_CONFIRM=1)."},
                         "approved": {"type": "boolean", "description": "Approval flag when require_approval is enabled."},
                     },
                     "required": ["to", "subject", "body"],
@@ -817,6 +924,136 @@ class CommEmailCalendarPlugin(JarvisPlugin):
                 except Exception:  # noqa: BLE001
                     pass
 
+    def _drafts_dir(self) -> Path:
+        raw = str(self._cfg("drafts_dir", "JARVIS_EMAIL_DRAFTS_DIR", "")).strip()
+        return Path(raw) if raw else (DATA_DIR / "email_drafts")
+
+    async def _tool_email_draft(
+        self,
+        to: str | list[str] = "",
+        subject: str = "",
+        body: str = "",
+        cc: str | list[str] | None = None,
+        bcc: str | list[str] | None = None,
+        reply_to: str | None = None,
+        draft_id: str = "",
+    ) -> dict[str, Any]:
+        """Write an RFC-5322 .eml draft locally without ever sending it."""
+        _host, _port, _user, _password, configured_from, _missing = self._smtp_config()
+        from_candidate = configured_from or "draft@localhost"
+        try:
+            clean_from = validate_email_address(from_candidate, field="from")
+            to_list = validate_recipients(to, field="to")
+            if not to_list:
+                raise ValueError("At least one recipient in `to` is required")
+            cc_list = validate_recipients(cc, field="cc")
+            bcc_list = validate_recipients(bcc, field="bcc")
+            clean_subject = sanitize_header_value(subject, field="subject")
+            clean_reply_to = validate_email_address(reply_to, field="reply_to") if reply_to else None
+            if draft_id:
+                sanitize_header_value(draft_id, field="draft_id")
+        except ValueError as exc:
+            return {"available": True, "ok": False, "blocked": True, "sent": False, "error": str(exc)}
+
+        raw_id = str(draft_id or "").strip() or f"draft-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+        safe_id = _DRAFT_ID_SAFE_RE.sub("_", raw_id).strip("._-")
+        if not safe_id:
+            safe_id = f"draft-{uuid.uuid4().hex[:8]}"
+        if len(safe_id) > 80:
+            safe_id = safe_id[:80]
+
+        msg = email.message.EmailMessage()
+        msg["From"] = clean_from
+        msg["To"] = ", ".join(to_list)
+        if cc_list:
+            msg["Cc"] = ", ".join(cc_list)
+        if bcc_list:
+            msg["Bcc"] = ", ".join(bcc_list)
+        if clean_reply_to:
+            msg["Reply-To"] = clean_reply_to
+        msg["Subject"] = clean_subject
+        msg["Date"] = email.utils.formatdate(localtime=False)
+        msg_id = email.utils.make_msgid()
+        msg["Message-ID"] = msg_id
+        msg["X-Jarvis-Draft"] = "true"
+        msg.set_content(str(body or ""))
+
+        drafts_dir = self._drafts_dir()
+        return await asyncio.to_thread(
+            self._write_draft_sync,
+            drafts_dir,
+            safe_id,
+            msg,
+            to_list,
+            clean_subject,
+            msg_id,
+        )
+
+    def _write_draft_sync(
+        self,
+        drafts_dir: Path,
+        safe_id: str,
+        msg: email.message.EmailMessage,
+        to_list: list[str],
+        subject: str,
+        msg_id: str,
+    ) -> dict[str, Any]:
+        try:
+            drafts_dir.mkdir(parents=True, exist_ok=True)
+            target = (drafts_dir / f"{safe_id}.eml").resolve()
+            if target.parent != drafts_dir.resolve():
+                return {"available": True, "ok": False, "blocked": True, "sent": False, "error": "Invalid draft_id path"}
+            raw_bytes = msg.as_bytes()
+            target.write_bytes(raw_bytes)
+            return {
+                "available": True,
+                "ok": True,
+                "sent": False,
+                "draft_id": safe_id,
+                "path": str(target),
+                "to": to_list,
+                "subject": subject,
+                "message_id": msg_id,
+                "bytes": len(raw_bytes),
+                "confirmation_recommended": True,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"available": True, "ok": False, "sent": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    async def _tool_email_triage(
+        self,
+        messages: Optional[list[dict[str, Any]]] = None,
+        folder: str = "INBOX",
+        limit: int = 10,
+        unread_only: bool = False,
+    ) -> dict[str, Any]:
+        """Deterministically triage supplied messages or recent IMAP headers."""
+        source = "supplied"
+        if messages is None:
+            source = "imap"
+            fetched = await self._tool_email_list_recent(folder=folder, limit=limit, unread_only=unread_only)
+            if not fetched.get("available") or not fetched.get("ok"):
+                return fetched
+            raw_messages = list(fetched.get("messages") or [])
+        else:
+            if not isinstance(messages, list):
+                return {"available": True, "ok": False, "error": "messages must be a list of dicts"}
+            raw_messages = [m for m in messages if isinstance(m, dict)]
+
+        classified = [classify_email_message(m) for m in raw_messages]
+        classified.sort(key=lambda item: (item["priority"], str(item.get("date") or "")))
+        counts = {"urgent": 0, "action": 0, "newsletter": 0, "low": 0}
+        for item in classified:
+            counts[item["category"]] = counts.get(item["category"], 0) + 1
+        return {
+            "available": True,
+            "ok": True,
+            "source": source,
+            "count": len(classified),
+            "counts": counts,
+            "items": classified,
+        }
+
     async def _tool_email_send(
         self,
         to: str | list[str] = "",
@@ -825,13 +1062,25 @@ class CommEmailCalendarPlugin(JarvisPlugin):
         cc: str | list[str] | None = None,
         bcc: str | list[str] | None = None,
         reply_to: str | None = None,
+        confirm_send: bool = False,
         approved: bool = False,
     ) -> dict[str, Any]:
         if self.require_approval and not approved:
             return {
                 "allowed": False,
                 "decision": "approval_required",
+                "confirmation_recommended": True,
                 "reason": "email.send requires approved=true",
+            }
+        if _env_truthy("JARVIS_EMAIL_REQUIRE_CONFIRM") and not (confirm_send or approved):
+            return {
+                "available": True,
+                "ok": False,
+                "allowed": False,
+                "sent": False,
+                "decision": "confirmation_required",
+                "confirmation_recommended": True,
+                "reason": "JARVIS_EMAIL_REQUIRE_CONFIRM is enabled; pass confirm_send=true or save a draft with email.draft first.",
             }
         host, port, user, password, from_addr, missing = self._smtp_config()
         if missing:
@@ -866,7 +1115,7 @@ class CommEmailCalendarPlugin(JarvisPlugin):
         msg.set_content(str(body or ""))
 
         all_recipients = to_list + cc_list + bcc_list
-        return await asyncio.to_thread(
+        res = await asyncio.to_thread(
             self._smtp_send_sync,
             host,
             port,
@@ -879,6 +1128,10 @@ class CommEmailCalendarPlugin(JarvisPlugin):
             clean_subject,
             msg_id,
         )
+        if isinstance(res, dict) and res.get("ok"):
+            res.setdefault("confirmation_recommended", True)
+            res["confirmed"] = bool(confirm_send or approved)
+        return res
 
     def _smtp_send_sync(
         self,

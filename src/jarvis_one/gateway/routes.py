@@ -1279,9 +1279,10 @@ async def agent_run(req: AgentRunRequest, request: Request):
     """Plan a work list from `prompt` and execute it step by step (or queue async)."""
     from jarvis_one.platform.async_delegation import should_delegate_async
 
+    auto_async = os.environ.get("JARVIS_AUTO_ASYNC_DELEGATE", "").strip().lower() in {"1", "true", "yes"}
     if req.async_delegate is True or (
         req.async_delegate is None
-        and req.notify_channel
+        and (req.notify_channel or auto_async)
         and should_delegate_async(req.prompt, timeout_s=req.timeout_s)
     ):
         from jarvis_one.gateway.app import _state
@@ -2767,6 +2768,99 @@ async def whatsapp_inbound(req: WhatsAppInboundRequest):
     tool = await _get_plugin_tool("whatsapp.inbound")
     if tool is None:
         raise HTTPException(status_code=503, detail="WhatsApp bridge plugin not available")
+
+    # Automatic async "Working on it" delegation for heavy/multi-step messages
+    # after strictly verifying fail-closed gateway token, allowlist, group, and
+    # non-command/non-confirmation gates.
+    raw_text = (req.text or "").strip()
+    is_forwarded = bool(req.forwarded or req.is_forwarded or req.quoted)
+    is_confirm_or_cmd = raw_text.startswith("/") or bool(
+        re.match(r"^(?:yes|no|cancel|deny|confirm|approve)\b", raw_text, re.IGNORECASE)
+    )
+    if raw_text and not is_forwarded and not is_confirm_or_cmd:
+        from jarvis_one.platform.async_delegation import should_delegate_async
+
+        if should_delegate_async(raw_text):
+            reg = get_plugin_registry()
+            wa_plugin = reg.plugins.get("whatsapp_bridge") if reg is not None else None
+            if wa_plugin is not None:
+                from jarvis_one.plugins.whatsapp_bridge.plugin import _is_group_chat, normalize_number
+
+                identity_raw, no_identity = wa_plugin._resolve_identity(req.sender or "", {})
+                sender_norm = normalize_number(identity_raw)
+                is_group = _is_group_chat(req.chat_id or "", req.sender or "")
+                token_ok = bool(wa_plugin._gateway_token_configured())
+                enabled_ok = bool(getattr(wa_plugin, "enabled", False))
+                group_ok = (not is_group) or bool(getattr(wa_plugin, "allow_groups", False))
+                allow_ok = bool(sender_norm) and not no_identity and bool(wa_plugin._is_allowlisted(sender_norm))
+                if token_ok and enabled_ok and group_ok and allow_ok:
+                    if not wa_plugin._check_rate_limit(sender_norm):
+                        return {
+                            "reply": (
+                                f"Rate limit exceeded: max {wa_plugin.rate_limit_per_minute} "
+                                "inbound messages per minute per sender. Please wait and retry."
+                            ),
+                            "allowed": False,
+                            "decision": "rate_limited",
+                            "from": sender_norm,
+                            "chatId": req.chat_id or "",
+                            "messageId": req.message_id or "",
+                        }
+                    from jarvis_one.platform.goal_queue import DurableGoalQueue
+
+                    gq = _state.get("goal_queue")
+                    if gq is None:
+                        gq = DurableGoalQueue()
+                        _state["goal_queue"] = gq
+                    chat_id_str = (req.chat_id or "").strip()
+                    sender_str = (req.sender or "").strip()
+                    if "@" in chat_id_str:
+                        notify_target = chat_id_str
+                    elif "@" in sender_str:
+                        notify_target = sender_str
+                    else:
+                        notify_target = f"{sender_norm}@s.whatsapp.net"
+                    session_id = wa_plugin._session_id(sender_norm, chat_id_str)
+                    item = gq.enqueue(
+                        raw_text,
+                        session_id=session_id,
+                        notify_channel="whatsapp",
+                        notify_target=notify_target,
+                    )
+                    goal_id = item["goal_id"]
+                    reply = (
+                        f"Working on it — queued background task {goal_id}. "
+                        "I'll message you here as soon as it finishes."
+                    )
+                    audit_fn = getattr(wa_plugin, "_audit", None)
+                    if callable(audit_fn):
+                        try:
+                            audit_fn(
+                                decision="async_delegated",
+                                sender_norm=sender_norm,
+                                chat_id=chat_id_str,
+                                message_id=req.message_id or "",
+                                text_length=len(raw_text),
+                                is_group=is_group,
+                                forwarded=False,
+                                outcome="ok",
+                                extra={"goal_id": goal_id},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return {
+                        "reply": reply,
+                        "allowed": True,
+                        "decision": "async_delegated",
+                        "async_delegated": True,
+                        "goal_id": goal_id,
+                        "notify_channel": "whatsapp",
+                        "notify_target": notify_target,
+                        "from": sender_norm,
+                        "chatId": chat_id_str,
+                        "messageId": req.message_id or "",
+                    }
+
     result = await tool.handler(
         sender=req.sender,
         text=req.text,

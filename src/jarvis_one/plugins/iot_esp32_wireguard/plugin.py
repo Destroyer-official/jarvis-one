@@ -1,18 +1,23 @@
-"""Real-world IoT (ESP32 LAN HTTP) and WireGuard VPN plugin.
+"""Real-world IoT (ESP32 LAN HTTP, optional MQTT bridge) and WireGuard VPN plugin.
 
 Pure Python stdlib implementation (`urllib.request`, `ssl`, `subprocess`,
 `shutil`, `ctypes`, `ipaddress`) with zero extra mandatory pip dependencies.
+Optional MQTT publishing (`esp32.mqtt_publish`) uses `paho-mqtt` when
+installed and `JARVIS_MQTT_HOST` is configured.
 
 Security & honesty contract:
-- Never fabricates device responses, tunnels, or availability.
-- If `JARVIS_ESP32_BASE_URL` or WireGuard binaries (`wg`, `wg-quick`,
-  `wireguard.exe`) are absent, `health()` and affected tools return
-  `{"available": False, "reason": ...}` naming the exact env var / binary.
+- Never fabricates device responses, MQTT deliveries, tunnels, or availability.
+- If `JARVIS_ESP32_BASE_URL`, `JARVIS_MQTT_HOST`, `paho-mqtt`, or WireGuard
+  binaries (`wg`, `wg-quick`, `wireguard.exe`) are absent, `health()` and
+  affected tools return `{"available": False, "reason": ...}` naming the exact
+  env var / dependency / binary.
 - `esp32.call` enforces an explicit host/port allowlist derived strictly from
   configured `JARVIS_ESP32_BASE_URL` (and optional `JARVIS_ESP32_ALLOWED_HOSTS`
   for exact host matching), blocks cloud metadata IPs, rejects arbitrary full
   URLs / path traversal / CRLF headers, and disables HTTP redirects to stop
   SSRF bypasses.
+- `esp32.mqtt_publish` strictly validates publish topics against null bytes,
+  control characters, and MQTT wildcards (`+`, `#`).
 - WireGuard interface names are strictly validated before invoking subprocesses
   with `shell=False`. Non-elevated tunnel up/down requests fail honestly with
   `requires_elevation: True`.
@@ -50,11 +55,16 @@ DEFAULTS: dict[str, Any] = {
     "wg_interface": "wg0",
     "esp32_timeout_seconds": 5.0,
     "wg_timeout_seconds": 10.0,
+    "mqtt_port": 1883,
+    "mqtt_tls": False,
+    "mqtt_timeout_seconds": 5.0,
     "max_response_bytes": 262_144,
 }
 
 _CONTROL_RE = re.compile(r"[\r\n\x00]")
 _WG_IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+_MQTT_MAX_TOPIC_BYTES = 256
+_MQTT_ALLOWED_QOS = frozenset({0, 1, 2})
 _ALLOWED_HTTP_METHODS = frozenset({"GET", "POST"})
 _BLOCKED_HOSTS = frozenset({
     "169.254.169.254",
@@ -128,6 +138,48 @@ def validate_wg_interface(name: str) -> str:
             f"Invalid WireGuard interface name {clean!r}: must be 1-32 chars matching [A-Za-z0-9._-] and start with alphanumeric"
         )
     return clean
+
+
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    raw = str(value).strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off", ""):
+        return False
+    return default
+
+
+def validate_mqtt_topic(topic: str) -> str:
+    """Strictly validate an MQTT publish topic against null, control, and wildcard injection."""
+    if not isinstance(topic, str):
+        raise ValueError("MQTT topic must be a string")
+    if _CONTROL_RE.search(topic):
+        raise ValueError("Control characters and null bytes are forbidden in MQTT topic")
+    clean = topic.strip()
+    if not clean:
+        raise ValueError("MQTT topic is required")
+    if clean != topic:
+        raise ValueError("MQTT topic must not have leading or trailing whitespace")
+    if len(clean.encode("utf-8")) > _MQTT_MAX_TOPIC_BYTES:
+        raise ValueError(f"MQTT topic exceeds maximum length of {_MQTT_MAX_TOPIC_BYTES} UTF-8 bytes")
+    if "+" in clean or "#" in clean:
+        raise ValueError("MQTT wildcard characters ('+' and '#') are forbidden in publish topics")
+    if clean.startswith("$"):
+        raise ValueError("System '$'-prefixed MQTT topics are forbidden for publish")
+    return clean
+
+
+def _try_import_paho_mqtt() -> Optional[Any]:
+    try:
+        import paho.mqtt.client as mqtt_client  # type: ignore[import-not-found]  # noqa: PLC0415
+
+        return mqtt_client
+    except ImportError:
+        return None
 
 
 def _effective_port(scheme: str, port: Optional[int]) -> int:
@@ -292,12 +344,14 @@ class IotEsp32WireguardPlugin(JarvisPlugin):
         self.require_approval: bool = False
         self.esp32_timeout_seconds: float = float(DEFAULTS["esp32_timeout_seconds"])
         self.wg_timeout_seconds: float = float(DEFAULTS["wg_timeout_seconds"])
+        self.mqtt_timeout_seconds: float = float(DEFAULTS["mqtt_timeout_seconds"])
         self.max_response_bytes: int = int(DEFAULTS["max_response_bytes"])
         # Injectable seams for unit tests.
         self.urlopen_fn: Callable[..., Any] = _default_urlopen
         self.which_fn: Callable[[], dict[str, Optional[str]]] = _find_wg_binaries
         self.run_fn: Callable[..., subprocess.CompletedProcess] = subprocess.run
         self.is_elevated_fn: Callable[[], bool] = _is_elevated
+        self.mqtt_client_factory: Optional[Callable[[], Any]] = None
 
     async def setup(self, context: PluginContext) -> None:
         self._ctx = context
@@ -341,6 +395,26 @@ class IotEsp32WireguardPlugin(JarvisPlugin):
         extra_hosts = {part.strip().lower() for part in extra_raw.split(",") if part.strip()}
         return base_url, token, extra_hosts
 
+    def _mqtt_config(self) -> tuple[str, int, str, str, bool, Optional[str]]:
+        host = str(self._cfg("mqtt_host", "JARVIS_MQTT_HOST", "")).strip()
+        raw_port = self._cfg("mqtt_port", "JARVIS_MQTT_PORT", DEFAULTS["mqtt_port"])
+        port_error: Optional[str] = None
+        port = int(DEFAULTS["mqtt_port"])
+        try:
+            parsed_port = int(raw_port)
+            if 1 <= parsed_port <= 65535:
+                port = parsed_port
+            else:
+                port_error = f"Invalid JARVIS_MQTT_PORT {parsed_port!r}: must be between 1 and 65535."
+        except (TypeError, ValueError):
+            port_error = f"Invalid JARVIS_MQTT_PORT {raw_port!r}: must be an integer."
+        if host and _CONTROL_RE.search(host):
+            port_error = "Control characters are forbidden in JARVIS_MQTT_HOST."
+        user = str(self._cfg("mqtt_user", "JARVIS_MQTT_USER", ""))
+        password = str(self._cfg("mqtt_password", "JARVIS_MQTT_PASSWORD", ""))
+        use_tls = _parse_bool(self._cfg("mqtt_tls", "JARVIS_MQTT_TLS", DEFAULTS["mqtt_tls"]), default=False)
+        return host, port, user, password, use_tls, port_error
+
     def _wg_interface(self, override: str = "") -> str:
         raw = str(override or "").strip() or str(self._cfg("wg_interface", "JARVIS_WG_INTERFACE", DEFAULTS["wg_interface"])).strip()
         return validate_wg_interface(raw)
@@ -370,10 +444,23 @@ class IotEsp32WireguardPlugin(JarvisPlugin):
         if not wg_ok:
             wg_reason = "No WireGuard CLI binary (wg, wg-quick, or wireguard.exe) found on PATH."
 
-        available = esp32_ok or wg_ok
+        mqtt_host, mqtt_port, mqtt_user, mqtt_password, mqtt_tls, mqtt_cfg_err = self._mqtt_config()
+        paho_installed = self.mqtt_client_factory is not None or _try_import_paho_mqtt() is not None
+        mqtt_ok = False
+        mqtt_reason: Optional[str] = None
+        if not mqtt_host:
+            mqtt_reason = "JARVIS_MQTT_HOST is not configured."
+        elif mqtt_cfg_err:
+            mqtt_reason = mqtt_cfg_err
+        elif not paho_installed:
+            mqtt_reason = "Optional dependency paho-mqtt is not installed."
+        else:
+            mqtt_ok = True
+
+        available = esp32_ok or wg_ok or mqtt_ok
         reason = None
         if not available:
-            reason = f"{esp32_reason} {wg_reason}".strip()
+            reason = " ".join(r for r in (esp32_reason, wg_reason, mqtt_reason) if r).strip()
 
         return {
             "available": available,
@@ -386,6 +473,15 @@ class IotEsp32WireguardPlugin(JarvisPlugin):
                 "token_configured": bool(token),
                 "timeout_seconds": self.esp32_timeout_seconds,
                 "reason": esp32_reason,
+            },
+            "mqtt": {
+                "available": mqtt_ok,
+                "host": mqtt_host or None,
+                "port": mqtt_port,
+                "tls": mqtt_tls,
+                "auth_configured": bool(mqtt_user or mqtt_password),
+                "paho_installed": paho_installed,
+                "reason": mqtt_reason,
             },
             "wireguard": {
                 "available": wg_ok,
@@ -428,6 +524,23 @@ class IotEsp32WireguardPlugin(JarvisPlugin):
                         "timeout": {"type": "number", "description": "Optional timeout override in seconds (0.5-30.0)."},
                     },
                     "required": ["path"],
+                },
+                safety="caution",
+                category="iot",
+            ),
+            ToolSpec(
+                "esp32.mqtt_publish",
+                "Publish a message to a validated MQTT topic (requires JARVIS_MQTT_HOST and optional paho-mqtt).",
+                self._tool_esp32_mqtt_publish,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "topic": {"type": "string", "description": "MQTT publish topic (no wildcards, null, or control chars)."},
+                        "payload": {"description": "String, bytes, or JSON-serializable payload to publish."},
+                        "qos": {"type": "integer", "description": "MQTT QoS level: 0, 1, or 2 (default 0)."},
+                        "retain": {"type": "boolean", "description": "Whether broker should retain the message (default false)."},
+                    },
+                    "required": ["topic", "payload"],
                 },
                 safety="caution",
                 category="iot",
@@ -647,6 +760,136 @@ class IotEsp32WireguardPlugin(JarvisPlugin):
                 "url": url,
                 "error": f"{type(exc).__name__}: {exc}",
             }
+
+    # ── MQTT tool ─────────────────────────────────────────────────────────────
+
+    async def _tool_esp32_mqtt_publish(
+        self,
+        topic: str = "",
+        payload: Any = "",
+        qos: int = 0,
+        retain: bool = False,
+    ) -> dict[str, Any]:
+        host, port, user, password, use_tls, cfg_err = self._mqtt_config()
+        if not host:
+            return {
+                "available": False,
+                "reason": "JARVIS_MQTT_HOST is not configured. Set it to enable optional MQTT publishing.",
+                "missing": ["JARVIS_MQTT_HOST"],
+            }
+        if cfg_err:
+            return {"available": False, "ok": False, "error": cfg_err}
+        try:
+            clean_topic = validate_mqtt_topic(topic)
+        except ValueError as exc:
+            return {"available": True, "ok": False, "blocked": True, "error": str(exc)}
+
+        if isinstance(qos, bool) or not isinstance(qos, int) or qos not in _MQTT_ALLOWED_QOS:
+            return {"available": True, "ok": False, "blocked": True, "error": f"Invalid MQTT qos {qos!r}; must be 0, 1, or 2."}
+        if not isinstance(retain, bool):
+            return {"available": True, "ok": False, "blocked": True, "error": "retain must be a boolean."}
+
+        if isinstance(payload, (dict, list)):
+            wire_payload: str | bytes = json.dumps(payload)
+        elif isinstance(payload, (bytes, bytearray)):
+            wire_payload = bytes(payload)
+        else:
+            wire_payload = str(payload)
+
+        factory = self.mqtt_client_factory
+        if factory is None:
+            paho_mod = _try_import_paho_mqtt()
+            if paho_mod is None:
+                return {
+                    "available": False,
+                    "reason": "Optional dependency paho-mqtt is not installed. Install paho-mqtt to use esp32.mqtt_publish.",
+                    "missing": ["paho-mqtt"],
+                }
+
+            def _default_factory() -> Any:
+                cb_api = getattr(paho_mod, "CallbackAPIVersion", None)
+                if cb_api is not None and hasattr(cb_api, "VERSION2"):
+                    return paho_mod.Client(cb_api.VERSION2)
+                return paho_mod.Client()
+
+            factory = _default_factory
+
+        return await asyncio.to_thread(
+            self._mqtt_publish_sync,
+            factory,
+            host,
+            port,
+            user,
+            password,
+            use_tls,
+            clean_topic,
+            wire_payload,
+            qos,
+            retain,
+        )
+
+    def _mqtt_publish_sync(
+        self,
+        factory: Callable[[], Any],
+        host: str,
+        port: int,
+        user: str,
+        password: str,
+        use_tls: bool,
+        topic: str,
+        payload: str | bytes,
+        qos: int,
+        retain: bool,
+    ) -> dict[str, Any]:
+        started = time.perf_counter()
+        client: Any = None
+        connected = False
+        try:
+            client = factory()
+            if user or password:
+                client.username_pw_set(user, password or None)
+            if use_tls:
+                client.tls_set()
+            client.connect(host, port, keepalive=int(max(5.0, self.mqtt_timeout_seconds)))
+            connected = True
+            info = client.publish(topic, payload=payload, qos=qos, retain=retain)
+            if info is not None and hasattr(info, "wait_for_publish"):
+                info.wait_for_publish(timeout=self.mqtt_timeout_seconds)
+            rc = getattr(info, "rc", 0)
+            mid = getattr(info, "mid", None)
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+            ok = rc == 0
+            result: dict[str, Any] = {
+                "available": True,
+                "ok": ok,
+                "host": host,
+                "port": port,
+                "tls": use_tls,
+                "topic": topic,
+                "qos": qos,
+                "retain": retain,
+                "message_id": mid,
+                "rc": rc,
+                "latency_ms": elapsed_ms,
+            }
+            if not ok:
+                result["error"] = f"MQTT publish failed with return code {rc}"
+            return result
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "available": True,
+                "ok": False,
+                "host": host,
+                "port": port,
+                "topic": topic,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        finally:
+            if connected and client is not None:
+                try:
+                    client.disconnect()
+                except Exception:  # noqa: BLE001
+                    pass
 
     # ── WireGuard tools ───────────────────────────────────────────────────────
 

@@ -34,7 +34,11 @@ _MSI_GUID_RE = re.compile(
     r"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$"
 )
 _WINGET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]{1,127}$")
+_SCOOP_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}$")
 _APPX_FULLNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]{2,200}$")
+_CLI_TOOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}$")
+_SEARCH_QUERY_BAD_RE = re.compile(r"[;&|`$<>\"'\\\x00-\x1f\x7f]")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
 _CANDIDATE_SCORE_THRESHOLD = 0.72
@@ -56,6 +60,22 @@ def is_valid_msi_guid(value: str) -> bool:
 def is_valid_winget_id(value: str) -> bool:
     text = str(value or "").strip()
     return bool(text) and not text.startswith("-") and bool(_WINGET_ID_RE.fullmatch(text))
+
+
+def is_valid_scoop_id(value: str) -> bool:
+    """Validate a Scoop package identifier (``pkg`` or ``bucket/pkg``)."""
+    text = str(value or "").strip()
+    if not text or text.startswith("-") or "\\" in text or ".." in text:
+        return False
+    parts = text.split("/")
+    if len(parts) not in (1, 2):
+        return False
+    for part in parts:
+        if not part or part in {".", ".."} or part.startswith("-"):
+            return False
+        if not _SCOOP_SEGMENT_RE.fullmatch(part):
+            return False
+    return True
 
 
 def is_valid_appx_fullname(value: str) -> bool:
@@ -106,7 +126,7 @@ class PackageRecord:
 
     id: str
     name: str
-    provider: str  # registry | winget | appx | desktop | applications
+    provider: str  # registry | winget | scoop | appx | desktop | applications
     scope: str = "unknown"  # machine | user | unknown
     publisher: str = ""
     version: str = ""
@@ -119,6 +139,7 @@ class PackageRecord:
     has_uninstall_string: bool = False
     quiet_uninstall_supported: bool = False
     non_removable: bool = False
+    scoop_id: str = ""
 
     @property
     def removal_method(self) -> str:
@@ -126,6 +147,8 @@ class PackageRecord:
             return "none"
         if self.winget_id and is_valid_winget_id(self.winget_id):
             return "winget"
+        if self.scoop_id and is_valid_scoop_id(self.scoop_id):
+            return "scoop"
         if self.package_full_name and is_valid_appx_fullname(self.package_full_name):
             return "appx"
         if self.product_code and is_valid_msi_guid(self.product_code):
@@ -156,6 +179,7 @@ class PackageRecord:
             "install_location": self.install_location,
             "product_code": self.product_code,
             "winget_id": self.winget_id,
+            "scoop_id": self.scoop_id,
             "package_full_name": self.package_full_name,
             "source": self.source,
             "has_uninstall_string": self.has_uninstall_string,
@@ -574,13 +598,187 @@ def _posix_inventory_provider() -> ProviderResult:
     )
 
 
-def default_providers(*, include_winget: bool = True, include_appx: bool = True) -> dict[str, ProviderFn]:
+def _find_scoop_binary() -> str:
+    """Locate the Scoop CLI executable/script without requiring a shell."""
+    found = shutil.which("scoop")
+    if found:
+        return found
+    if sys.platform != "win32":
+        return ""
+    candidates: list[Path] = []
+    scoop_home = os.environ.get("SCOOP", "").strip()
+    if scoop_home:
+        candidates.append(Path(scoop_home) / "shims" / "scoop.ps1")
+        candidates.append(Path(scoop_home) / "shims" / "scoop.cmd")
+    userprofile = os.environ.get("USERPROFILE", "").strip()
+    if userprofile:
+        candidates.append(Path(userprofile) / "scoop" / "shims" / "scoop.ps1")
+        candidates.append(Path(userprofile) / "scoop" / "shims" / "scoop.cmd")
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
+def _build_scoop_argv(scoop_bin: str, args: Sequence[str]) -> list[str]:
+    """Build a ``shell=False`` argv for invoking Scoop (including ``.ps1`` shims)."""
+    if not scoop_bin:
+        return []
+    if scoop_bin.casefold().endswith(".ps1"):
+        pwsh = shutil.which("pwsh") or shutil.which("powershell")
+        if not pwsh:
+            return []
+        return [pwsh, "-NoProfile", "-NonInteractive", "-File", scoop_bin, *args]
+    return [scoop_bin, *args]
+
+
+def _parse_scoop_list_output(output: str) -> list[PackageRecord]:
+    """Parse modern table and legacy ``scoop list`` outputs."""
+    clean = _ANSI_RE.sub("", str(output or ""))
+    lines = [ln.rstrip("\r") for ln in clean.splitlines() if ln.strip()]
+    if not lines:
+        return []
+    joined_low = clean.casefold()
+    if "there aren't any apps installed" in joined_low or "no apps installed" in joined_low:
+        return []
+
+    records: list[PackageRecord] = []
+    header_idx = -1
+    for i, line in enumerate(lines):
+        if "Name" in line and "Version" in line:
+            header_idx = i
+            break
+
+    if header_idx >= 0:
+        header = lines[header_idx]
+        name_pos = header.find("Name")
+        ver_pos = header.find("Version", name_pos + 1)
+        src_pos = header.find("Source", ver_pos + 1)
+        upd_pos = header.find("Updated", ver_pos + 1)
+        info_pos = header.find("Info", ver_pos + 1)
+        if min(name_pos, ver_pos) < 0:
+            return []
+
+        ver_end_cands = [p for p in (src_pos, upd_pos, info_pos) if p > ver_pos]
+        ver_end = min(ver_end_cands) if ver_end_cands else None
+        src_end_cands = [p for p in (upd_pos, info_pos) if src_pos > 0 and p > src_pos]
+        src_end = min(src_end_cands) if src_end_cands else None
+
+        for line in lines[header_idx + 1 :]:
+            stripped = line.strip()
+            if not stripped or set(stripped) <= {"-", " ", "\u2500"}:
+                continue
+            if len(line) <= ver_pos:
+                continue
+            name = line[name_pos:ver_pos].strip()
+            version = (line[ver_pos:ver_end] if ver_end is not None else line[ver_pos:]).strip()
+            source = ""
+            if src_pos > 0 and len(line) > src_pos:
+                source = (line[src_pos:src_end] if src_end is not None else line[src_pos:]).strip()
+            info = line[info_pos:].strip() if info_pos > 0 and len(line) > info_pos else ""
+            if not name or not is_valid_scoop_id(name):
+                continue
+            candidate_id = f"{source}/{name}" if source and is_valid_scoop_id(f"{source}/{name}") else name
+            valid_id = candidate_id if is_valid_scoop_id(candidate_id) else ""
+            scope = "machine" if "global" in info.casefold() else "user"
+            records.append(
+                PackageRecord(
+                    id=f"scoop:{valid_id or name}",
+                    name=name,
+                    provider="scoop",
+                    scope=scope,
+                    version=version,
+                    scoop_id=valid_id,
+                    source=f"scoop:{source}" if source else "scoop",
+                    quiet_uninstall_supported=bool(valid_id),
+                )
+            )
+        return records
+
+    # Legacy format:
+    #   Installed apps:
+    #     7zip 24.08
+    #     git 2.47.0 [main]
+    legacy_re = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._+\-]*)\s+(\S+)(?:\s+\[([A-Za-z0-9._+\-]+)\])?(.*)$")
+    in_list = False
+    for line in lines:
+        low = line.strip().casefold()
+        if low.startswith("installed apps"):
+            in_list = True
+            continue
+        if not in_list and line == lines[0]:
+            # Allow headerless legacy output too.
+            in_list = True
+        if not in_list:
+            continue
+        match = legacy_re.match(line)
+        if not match:
+            continue
+        name, version, source, trailing = match.group(1), match.group(2), (match.group(3) or ""), (match.group(4) or "")
+        if not is_valid_scoop_id(name):
+            continue
+        candidate_id = f"{source}/{name}" if source and is_valid_scoop_id(f"{source}/{name}") else name
+        valid_id = candidate_id if is_valid_scoop_id(candidate_id) else ""
+        scope = "machine" if "global" in trailing.casefold() else "user"
+        records.append(
+            PackageRecord(
+                id=f"scoop:{valid_id or name}",
+                name=name,
+                provider="scoop",
+                scope=scope,
+                version=version,
+                scoop_id=valid_id,
+                source=f"scoop:{source}" if source else "scoop",
+                quiet_uninstall_supported=bool(valid_id),
+            )
+        )
+    return records
+
+
+def _windows_scoop_provider(timeout: float = 20.0) -> ProviderResult:
+    if sys.platform != "win32":
+        return ProviderResult(provider="scoop", available=False, complete=False, error="windows_only")
+    scoop_bin = _find_scoop_binary()
+    if not scoop_bin:
+        return ProviderResult(provider="scoop", available=False, complete=False, error="scoop_not_installed")
+    argv = _build_scoop_argv(scoop_bin, ["list"])
+    if not argv:
+        return ProviderResult(provider="scoop", available=False, complete=False, error="powershell_not_found")
+    res = _default_dispatch(argv, {}, timeout, stdout_limit=2_000_000)
+    if res.timed_out:
+        return ProviderResult(provider="scoop", available=True, complete=False, source="scoop", error="scoop_timeout")
+    if not res.ok:
+        return ProviderResult(
+            provider="scoop",
+            available=True,
+            complete=False,
+            source="scoop",
+            error=res.error or res.stderr.strip() or f"exit_{res.returncode}",
+        )
+    records = _parse_scoop_list_output(res.stdout)
+    return ProviderResult(
+        provider="scoop",
+        available=True,
+        packages=tuple(records),
+        source="scoop",
+        complete=True,
+    )
+
+
+def default_providers(
+    *,
+    include_winget: bool = True,
+    include_appx: bool = True,
+    include_scoop: bool = True,
+) -> dict[str, ProviderFn]:
     if sys.platform == "win32":
         providers: dict[str, ProviderFn] = {"registry": _windows_registry_provider}
         if include_winget:
             providers["winget"] = _windows_winget_provider
         if include_appx:
             providers["appx"] = _windows_appx_provider
+        if include_scoop:
+            providers["scoop"] = _windows_scoop_provider
         return providers
     return {"system": _posix_inventory_provider}
 
@@ -620,6 +818,7 @@ def inventory_packages(
     source_names: Optional[Sequence[str]] = None,
     include_winget: bool = True,
     include_appx: bool = True,
+    include_scoop: bool = True,
 ) -> dict[str, Any]:
     """Query one or more inventory providers with honest pagination and completeness."""
     limit = max(1, min(int(limit or 200), 1000))
@@ -627,6 +826,7 @@ def inventory_packages(
     active = dict(providers) if providers is not None else default_providers(
         include_winget=include_winget,
         include_appx=include_appx,
+        include_scoop=include_scoop,
     )
     if source_names is not None:
         wanted = {s.casefold() for s in source_names}
@@ -654,17 +854,19 @@ def inventory_packages(
             sources_failed.append({"provider": res.provider, "error": res.error or "unavailable"})
 
     deduped = _dedupe_packages(all_records)
+    q_raw = str(query or "").strip().casefold()
     q = _norm_text(query)
-    if q:
+    if q or q_raw:
         deduped = [
             pkg
             for pkg in deduped
-            if q in _norm_text(pkg.name)
-            or q in pkg.id.casefold()
-            or q in pkg.winget_id.casefold()
-            or q in pkg.package_full_name.casefold()
-            or q in pkg.product_code.casefold()
-            or q in _norm_text(pkg.publisher)
+            if (q and q in _norm_text(pkg.name))
+            or (q_raw and q_raw in pkg.id.casefold())
+            or (q_raw and q_raw in pkg.winget_id.casefold())
+            or (q_raw and q_raw in pkg.scoop_id.casefold())
+            or (q_raw and q_raw in pkg.package_full_name.casefold())
+            or (q_raw and q_raw in pkg.product_code.casefold())
+            or (q and q in _norm_text(pkg.publisher))
         ]
 
     total_count = len(deduped)
@@ -701,6 +903,7 @@ def _score_package_match(pkg: PackageRecord, query: str) -> tuple[str, float]:
     if q_low in {
         pkg.id.casefold(),
         pkg.winget_id.casefold(),
+        pkg.scoop_id.casefold(),
         pkg.package_full_name.casefold(),
         pkg.product_code.casefold(),
     } and q_low:
@@ -752,6 +955,7 @@ def _enrich_with_cross_provider(
                 install_location=pkg.install_location,
                 product_code=pkg.product_code or other.product_code,
                 winget_id=pkg.winget_id or other.winget_id,
+                scoop_id=pkg.scoop_id or other.scoop_id,
                 package_full_name=pkg.package_full_name or other.package_full_name,
                 source=pkg.source,
                 has_uninstall_string=pkg.has_uninstall_string,
@@ -799,6 +1003,7 @@ def _collapse_same_install_across_providers(records: Sequence[PackageRecord]) ->
                 install_location=existing.install_location or pkg.install_location,
                 product_code=existing.product_code or pkg.product_code,
                 winget_id=existing.winget_id or pkg.winget_id,
+                scoop_id=existing.scoop_id or pkg.scoop_id,
                 package_full_name=existing.package_full_name or pkg.package_full_name,
                 source=f"{existing.source}+{pkg.source}" if pkg.source and pkg.source not in existing.source else existing.source,
                 has_uninstall_string=existing.has_uninstall_string or pkg.has_uninstall_string,
@@ -814,6 +1019,7 @@ def resolve_package(
     providers: Optional[Mapping[str, ProviderFn]] = None,
     include_winget: bool = True,
     include_appx: bool = True,
+    include_scoop: bool = True,
 ) -> dict[str, Any]:
     """Resolve an application name/id against live inventory without fuzzy auto-mutation."""
     q = str(query or "").strip()
@@ -834,6 +1040,7 @@ def resolve_package(
         providers=providers,
         include_winget=include_winget,
         include_appx=include_appx,
+        include_scoop=include_scoop,
     )
     records = [
         PackageRecord(
@@ -847,6 +1054,7 @@ def resolve_package(
             install_location=row.get("install_location", ""),
             product_code=row.get("product_code", ""),
             winget_id=row.get("winget_id", ""),
+            scoop_id=row.get("scoop_id", ""),
             package_full_name=row.get("package_full_name", ""),
             source=row.get("source", ""),
             has_uninstall_string=bool(row.get("has_uninstall_string")),
@@ -1026,6 +1234,7 @@ def preview_uninstall(
     running_windows_fn: Optional[RunningWindowsFn] = None,
     include_winget: bool = True,
     include_appx: bool = True,
+    include_scoop: bool = True,
 ) -> dict[str, Any]:
     """Produce a safe, side-effect-free uninstall preview for an application query."""
     resolved = resolve_package(
@@ -1033,6 +1242,7 @@ def preview_uninstall(
         providers=providers,
         include_winget=include_winget,
         include_appx=include_appx,
+        include_scoop=include_scoop,
     )
     if resolved["status"] != "exact" or not resolved.get("exact_match"):
         return {
@@ -1048,7 +1258,7 @@ def preview_uninstall(
     pkg = resolved["exact_match"]
     method = str(pkg.get("removal_method") or "none")
     running = _matching_running_windows(pkg, running_windows_fn)
-    can_uninstall = method in {"winget", "msiexec", "appx"} and not pkg.get("non_removable")
+    can_uninstall = method in {"winget", "scoop", "msiexec", "appx"} and not pkg.get("non_removable")
     blocked_reason = ""
     if pkg.get("non_removable"):
         blocked_reason = "package_marked_non_removable"
@@ -1094,6 +1304,15 @@ def _build_uninstall_command(pkg: Mapping[str, Any]) -> tuple[str, list[str], di
             {},
             "",
         )
+    if method == "scoop":
+        sid = str(pkg.get("scoop_id") or "").strip()
+        if not is_valid_scoop_id(sid):
+            return "none", [], {}, "invalid_scoop_id"
+        scoop_bin = _find_scoop_binary() or "scoop"
+        argv = _build_scoop_argv(scoop_bin, ["uninstall", sid])
+        if not argv:
+            return "none", [], {}, "powershell_not_found"
+        return "scoop", argv, {}, ""
     if method == "msiexec":
         guid = str(pkg.get("product_code") or "").strip().upper()
         if not is_valid_msi_guid(guid):
@@ -1123,6 +1342,7 @@ def _build_uninstall_command(pkg: Mapping[str, Any]) -> tuple[str, list[str], di
 def _package_still_present_in(pkg: Mapping[str, Any], records: Sequence[PackageRecord]) -> bool:
     target_id = str(pkg.get("id") or "").casefold()
     target_wid = str(pkg.get("winget_id") or "").casefold()
+    target_sid = str(pkg.get("scoop_id") or "").casefold()
     target_appx = str(pkg.get("package_full_name") or "").casefold()
     target_guid = str(pkg.get("product_code") or "").casefold()
     target_name = _norm_text(str(pkg.get("name") or ""))
@@ -1134,6 +1354,8 @@ def _package_still_present_in(pkg: Mapping[str, Any], records: Sequence[PackageR
         if target_id and rec.id.casefold() == target_id:
             return True
         if target_wid and rec.winget_id.casefold() == target_wid:
+            return True
+        if target_sid and rec.scoop_id.casefold() == target_sid:
             return True
         if target_appx and rec.package_full_name.casefold() == target_appx:
             return True
@@ -1405,4 +1627,439 @@ def uninstall_package(
         "returncode": rc,
         "running_windows": preview["running_windows"],
         "verification": verification,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Search, Scoop-first install with WinGet fallback, and CLI tool provisioning
+# --------------------------------------------------------------------------- #
+
+
+def _is_valid_search_query(query: str) -> bool:
+    text = str(query or "").strip()
+    if not text or len(text) > 128 or text.startswith("-"):
+        return False
+    return _SEARCH_QUERY_BAD_RE.search(text) is None
+
+
+def _parse_scoop_search_output(output: str) -> list[dict[str, str]]:
+    """Parse modern table and legacy bucket-grouped ``scoop search`` outputs."""
+    clean = _ANSI_RE.sub("", str(output or ""))
+    lines = [ln.rstrip("\r") for ln in clean.splitlines() if ln.strip()]
+    if not lines:
+        return []
+    low_all = clean.casefold()
+    if "no matches found" in low_all:
+        return []
+
+    results: list[dict[str, str]] = []
+    header_idx = -1
+    for i, line in enumerate(lines):
+        if "Name" in line and "Version" in line:
+            header_idx = i
+            break
+
+    if header_idx >= 0:
+        header = lines[header_idx]
+        name_pos = header.find("Name")
+        ver_pos = header.find("Version", name_pos + 1)
+        src_pos = header.find("Source", ver_pos + 1)
+        bin_pos = header.find("Binaries", ver_pos + 1)
+        if min(name_pos, ver_pos) < 0:
+            return []
+        ver_end_cands = [p for p in (src_pos, bin_pos) if p > ver_pos]
+        ver_end = min(ver_end_cands) if ver_end_cands else None
+        src_end = bin_pos if (src_pos > 0 and bin_pos > src_pos) else None
+        for line in lines[header_idx + 1 :]:
+            stripped = line.strip()
+            if not stripped or set(stripped) <= {"-", " ", "\u2500"}:
+                continue
+            if len(line) <= ver_pos:
+                continue
+            name = line[name_pos:ver_pos].strip()
+            version = (line[ver_pos:ver_end] if ver_end is not None else line[ver_pos:]).strip()
+            bucket = ""
+            if src_pos > 0 and len(line) > src_pos:
+                bucket = (line[src_pos:src_end] if src_end is not None else line[src_pos:]).strip()
+            if not name or not is_valid_scoop_id(name):
+                continue
+            pkg_id = f"{bucket}/{name}" if bucket and is_valid_scoop_id(f"{bucket}/{name}") else name
+            results.append(
+                {
+                    "provider": "scoop",
+                    "id": pkg_id,
+                    "name": name,
+                    "version": version,
+                    "source": bucket,
+                }
+            )
+        return results
+
+    bucket_re = re.compile(r"^'([A-Za-z0-9._+\-]+)'\s+bucket:", re.IGNORECASE)
+    item_re = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._+\-]*)\s*\(([^)]+)\)")
+    current_bucket = ""
+    for line in lines:
+        bmatch = bucket_re.match(line.strip())
+        if bmatch:
+            current_bucket = bmatch.group(1)
+            continue
+        imatch = item_re.match(line)
+        if not imatch:
+            continue
+        name, version = imatch.group(1), imatch.group(2).strip()
+        if not is_valid_scoop_id(name):
+            continue
+        pkg_id = f"{current_bucket}/{name}" if current_bucket and is_valid_scoop_id(f"{current_bucket}/{name}") else name
+        results.append(
+            {
+                "provider": "scoop",
+                "id": pkg_id,
+                "name": name,
+                "version": version,
+                "source": current_bucket,
+            }
+        )
+    return results
+
+
+def _parse_winget_search_table(output: str) -> list[dict[str, str]]:
+    """Parse ``winget search`` column-aligned output."""
+    clean = _ANSI_RE.sub("", str(output or ""))
+    lines = [ln.rstrip("\r") for ln in clean.splitlines() if ln.strip()]
+    header_idx = -1
+    for i, line in enumerate(lines):
+        if "Name" in line and "Id" in line and "Version" in line:
+            header_idx = i
+            break
+    if header_idx < 0:
+        return []
+    header = lines[header_idx]
+    name_pos = header.find("Name")
+    id_pos = header.find("Id", name_pos + 1)
+    ver_pos = header.find("Version", id_pos + 1)
+    match_pos = header.find("Match", ver_pos + 1)
+    src_pos = header.find("Source", ver_pos + 1)
+    if min(name_pos, id_pos, ver_pos) < 0:
+        return []
+    ver_end_cands = [p for p in (match_pos, src_pos) if p > ver_pos]
+    ver_end = min(ver_end_cands) if ver_end_cands else None
+    results: list[dict[str, str]] = []
+    for line in lines[header_idx + 1 :]:
+        stripped = line.strip()
+        if not stripped or set(stripped) <= {"-", " ", "\u2500"}:
+            continue
+        if len(line) <= id_pos:
+            continue
+        name = line[name_pos:id_pos].strip()
+        wid = line[id_pos:ver_pos].strip()
+        version = (line[ver_pos:ver_end] if ver_end is not None else line[ver_pos:]).strip()
+        source = line[src_pos:].strip() if src_pos > 0 and len(line) > src_pos else ""
+        if not name or not wid:
+            continue
+        results.append(
+            {
+                "provider": "winget",
+                "id": wid,
+                "name": name,
+                "version": version,
+                "source": source or "winget",
+            }
+        )
+    return results
+
+
+def search_package(
+    query: str,
+    *,
+    provider: str = "auto",
+    timeout: float = 25.0,
+    runner: Optional[DispatchFn] = None,
+) -> dict[str, Any]:
+    """Search Scoop and/or WinGet using ``shell=False`` argument lists."""
+    q = str(query or "").strip()
+    prov = str(provider or "auto").strip().casefold()
+    if prov not in {"auto", "scoop", "winget"}:
+        return {
+            "ok": False,
+            "query": q,
+            "provider": prov,
+            "results": [],
+            "count": 0,
+            "sources_searched": [],
+            "sources_failed": [],
+            "error": "invalid_provider",
+        }
+    if not _is_valid_search_query(q):
+        return {
+            "ok": False,
+            "query": q,
+            "provider": prov,
+            "results": [],
+            "count": 0,
+            "sources_searched": [],
+            "sources_failed": [],
+            "error": "invalid_query",
+        }
+
+    dispatch = runner or _default_dispatch
+    targets = ["scoop", "winget"] if prov == "auto" else [prov]
+    results: list[dict[str, str]] = []
+    sources_searched: list[str] = []
+    sources_failed: list[dict[str, str]] = []
+
+    for target in targets:
+        if target == "scoop":
+            scoop_bin = _find_scoop_binary()
+            if not scoop_bin:
+                sources_failed.append({"provider": "scoop", "error": "scoop_not_installed"})
+                continue
+            argv = _build_scoop_argv(scoop_bin, ["search", q])
+            if not argv:
+                sources_failed.append({"provider": "scoop", "error": "powershell_not_found"})
+                continue
+            res = dispatch(argv, {}, timeout)
+            if res.timed_out:
+                sources_failed.append({"provider": "scoop", "error": "scoop_timeout"})
+                continue
+            if not res.ok:
+                # Scoop may return non-zero when no matches are found.
+                if "no matches found" in (res.stdout + "\n" + res.stderr).casefold():
+                    sources_searched.append("scoop")
+                    continue
+                sources_failed.append(
+                    {"provider": "scoop", "error": res.error or res.stderr.strip() or f"exit_{res.returncode}"}
+                )
+                continue
+            sources_searched.append("scoop")
+            results.extend(_parse_scoop_search_output(res.stdout))
+        elif target == "winget":
+            winget_bin = shutil.which("winget")
+            if not winget_bin:
+                sources_failed.append({"provider": "winget", "error": "winget_not_installed"})
+                continue
+            argv = [winget_bin, "search", q, "--accept-source-agreements"]
+            res = dispatch(argv, {}, timeout)
+            if res.timed_out:
+                sources_failed.append({"provider": "winget", "error": "winget_timeout"})
+                continue
+            if not res.ok:
+                if "no package found" in (res.stdout + "\n" + res.stderr).casefold():
+                    sources_searched.append("winget")
+                    continue
+                sources_failed.append(
+                    {"provider": "winget", "error": res.error or res.stderr.strip() or f"exit_{res.returncode}"}
+                )
+                continue
+            sources_searched.append("winget")
+            results.extend(_parse_winget_search_table(res.stdout))
+
+    ok = bool(sources_searched)
+    error = ""
+    if not ok:
+        error = sources_failed[0]["error"] if sources_failed else "no_provider_available"
+    return {
+        "ok": ok,
+        "query": q,
+        "provider": prov,
+        "results": results,
+        "count": len(results),
+        "sources_searched": sources_searched,
+        "sources_failed": sources_failed,
+        "error": error,
+    }
+
+
+def install_package(
+    package_id: str,
+    *,
+    prefer: str = "scoop",
+    timeout: float = 180.0,
+    runner: Optional[DispatchFn] = None,
+) -> dict[str, Any]:
+    """Install a validated package: user-space Scoop first, then WinGet fallback.
+
+    Always invokes ``shell=False`` argv lists and validates identifiers strictly.
+    """
+    pkg_id = str(package_id or "").strip()
+    pref = str(prefer or "scoop").strip().casefold()
+    if pref not in {"scoop", "winget", "auto"}:
+        return {
+            "ok": False,
+            "provider": "",
+            "package_id": pkg_id,
+            "attempted": [],
+            "error": "invalid_prefer_provider",
+            "stdout": "",
+            "stderr": "",
+        }
+
+    scoop_valid = is_valid_scoop_id(pkg_id)
+    winget_valid = is_valid_winget_id(pkg_id)
+    if not scoop_valid and not winget_valid:
+        return {
+            "ok": False,
+            "provider": "",
+            "package_id": pkg_id,
+            "attempted": [],
+            "error": "invalid_package_id",
+            "stdout": "",
+            "stderr": "",
+        }
+
+    dispatch = runner or _default_dispatch
+    order = ["winget", "scoop"] if pref == "winget" else ["scoop", "winget"]
+    attempted: list[dict[str, Any]] = []
+    last_error = ""
+    last_stdout = ""
+    last_stderr = ""
+
+    for provider in order:
+        if provider == "scoop":
+            if not scoop_valid:
+                continue
+            scoop_bin = _find_scoop_binary()
+            if not scoop_bin:
+                attempted.append(
+                    {"provider": "scoop", "available": False, "ok": False, "error": "scoop_not_installed"}
+                )
+                last_error = "scoop_not_installed"
+                continue
+            argv = _build_scoop_argv(scoop_bin, ["install", pkg_id])
+            if not argv:
+                attempted.append(
+                    {"provider": "scoop", "available": False, "ok": False, "error": "powershell_not_found"}
+                )
+                last_error = "powershell_not_found"
+                continue
+            res = dispatch(argv, {}, timeout)
+            attempt_err = "provider_timeout" if res.timed_out else (res.error or ("" if res.ok else f"exit_{res.returncode}"))
+            attempted.append(
+                {
+                    "provider": "scoop",
+                    "available": True,
+                    "ok": bool(res.ok),
+                    "returncode": res.returncode,
+                    "timed_out": res.timed_out,
+                    "error": attempt_err,
+                }
+            )
+            last_stdout = res.stdout
+            last_stderr = res.stderr
+            if res.ok:
+                return {
+                    "ok": True,
+                    "provider": "scoop",
+                    "package_id": pkg_id,
+                    "attempted": attempted,
+                    "error": "",
+                    "stdout": res.stdout,
+                    "stderr": res.stderr,
+                }
+            last_error = attempt_err or "scoop_install_failed"
+
+        elif provider == "winget":
+            if not winget_valid:
+                continue
+            winget_bin = shutil.which("winget")
+            if not winget_bin:
+                attempted.append(
+                    {"provider": "winget", "available": False, "ok": False, "error": "winget_not_installed"}
+                )
+                last_error = "winget_not_installed"
+                continue
+            argv = [
+                winget_bin,
+                "install",
+                "--exact",
+                "--id",
+                pkg_id,
+                "--silent",
+                "--accept-package-agreements",
+                "--accept-source-agreements",
+            ]
+            res = dispatch(argv, {}, timeout)
+            attempt_err = "provider_timeout" if res.timed_out else (res.error or ("" if res.ok else f"exit_{res.returncode}"))
+            attempted.append(
+                {
+                    "provider": "winget",
+                    "available": True,
+                    "ok": bool(res.ok),
+                    "returncode": res.returncode,
+                    "timed_out": res.timed_out,
+                    "error": attempt_err,
+                }
+            )
+            last_stdout = res.stdout
+            last_stderr = res.stderr
+            if res.ok:
+                return {
+                    "ok": True,
+                    "provider": "winget",
+                    "package_id": pkg_id,
+                    "attempted": attempted,
+                    "error": "",
+                    "stdout": res.stdout,
+                    "stderr": res.stderr,
+                }
+            last_error = attempt_err or "winget_install_failed"
+
+    return {
+        "ok": False,
+        "provider": "",
+        "package_id": pkg_id,
+        "attempted": attempted,
+        "error": last_error or "no_provider_available",
+        "stdout": last_stdout,
+        "stderr": last_stderr,
+    }
+
+
+def ensure_cli_tool(
+    tool_name: str,
+    *,
+    package_map: dict[str, str] | None = None,
+    runner: Optional[DispatchFn] = None,
+) -> dict[str, Any]:
+    """Ensure a CLI tool is available on PATH, installing via ``install_package`` if absent."""
+    name = str(tool_name or "").strip()
+    if not name or name.startswith("-") or not _CLI_TOOL_RE.fullmatch(name):
+        return {
+            "ok": False,
+            "already_installed": False,
+            "tool": name,
+            "path": "",
+            "provider": "",
+            "package_id": "",
+            "attempted": [],
+            "error": "invalid_tool_name",
+            "stdout": "",
+            "stderr": "",
+        }
+
+    existing = shutil.which(name)
+    if existing:
+        return {
+            "ok": True,
+            "already_installed": True,
+            "tool": name,
+            "path": existing,
+            "provider": "",
+            "package_id": name,
+            "attempted": [],
+            "error": "",
+            "stdout": "",
+            "stderr": "",
+        }
+
+    pkg_id = name
+    if package_map:
+        pkg_id = package_map.get(name) or package_map.get(name.casefold()) or name
+
+    res = install_package(pkg_id, runner=runner)
+    resolved_path = shutil.which(name) or "" if res.get("ok") else ""
+    return {
+        **res,
+        "already_installed": False,
+        "tool": name,
+        "path": resolved_path,
     }

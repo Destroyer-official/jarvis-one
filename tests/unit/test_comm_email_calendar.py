@@ -38,6 +38,8 @@ ENV_KEYS = (
     "JARVIS_CALDAV_PASSWORD",
     "JARVIS_CALENDAR_ICS_PATH",
     "JARVIS_COMM_TIMEOUT",
+    "JARVIS_EMAIL_DRAFTS_DIR",
+    "JARVIS_EMAIL_REQUIRE_CONFIRM",
 )
 
 
@@ -64,6 +66,8 @@ def test_plugin_export_and_tool_schemas(monkeypatch: pytest.MonkeyPatch):
     expected = {
         "email.status",
         "email.list_recent",
+        "email.draft",
+        "email.triage",
         "email.send",
         "calendar.list_events",
         "calendar.create_event",
@@ -403,3 +407,132 @@ END:VCALENDAR</C:calendar-data>
     assert created["status_code"] == 201
     assert requests_seen[1].get_method() == "PUT"
     assert requests_seen[1].full_url.endswith("/new-uid-1.ics")
+
+
+def test_email_draft_writes_eml_locally_and_blocks_injection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _clear_env(monkeypatch)
+    drafts_dir = tmp_path / "email_drafts"
+    monkeypatch.setenv("JARVIS_EMAIL_DRAFTS_DIR", str(drafts_dir))
+
+    plugin = _make_plugin()
+    tools = _tool_map(plugin)
+    assert tools["email.draft"].safety == "safe"
+
+    # Works even without SMTP credentials because drafts are strictly local and never sent.
+    res = asyncio.run(
+        tools["email.draft"].handler(
+            to="alice@example.com, bob@example.com",
+            cc="carol@example.com",
+            bcc="hidden@example.com",
+            reply_to="reply@example.com",
+            subject="Quarterly Plan",
+            body="Draft body content.",
+            draft_id="../escape/plan-01",
+        )
+    )
+    assert res["available"] is True
+    assert res["ok"] is True
+    assert res["sent"] is False
+    assert res["confirmation_recommended"] is True
+    draft_path = Path(res["path"])
+    assert draft_path.parent.resolve() == drafts_dir.resolve()
+    assert draft_path.suffix == ".eml"
+    assert draft_path.is_file()
+
+    parsed = email.message_from_bytes(draft_path.read_bytes())
+    assert parsed["Subject"] == "Quarterly Plan"
+    assert parsed["To"] == "alice@example.com, bob@example.com"
+    assert parsed["Cc"] == "carol@example.com"
+    assert parsed["Bcc"] == "hidden@example.com"
+    assert parsed["Reply-To"] == "reply@example.com"
+    assert parsed["X-Jarvis-Draft"] == "true"
+    assert "Draft body content." in parsed.get_payload(decode=True).decode("utf-8")
+
+    # Header injection blocked on draft as well.
+    bad = asyncio.run(
+        tools["email.draft"].handler(
+            to="alice@example.com",
+            subject="Hi\r\nBcc: evil@example.com",
+            body="nope",
+        )
+    )
+    assert bad["ok"] is False
+    assert bad["blocked"] is True
+    assert bad["sent"] is False
+
+
+def test_email_triage_deterministic_categories(monkeypatch: pytest.MonkeyPatch):
+    _clear_env(monkeypatch)
+    plugin = _make_plugin()
+    tools = _tool_map(plugin)
+    assert tools["email.triage"].safety == "safe"
+
+    # Without supplied messages and without IMAP config, honestly report unavailable.
+    unavail = asyncio.run(tools["email.triage"].handler())
+    assert unavail["available"] is False
+    assert "JARVIS_IMAP_HOST" in unavail["missing"]
+
+    sample_messages = [
+        {"id": "1", "from": "news@vendor.com", "subject": "Weekly Digest #42", "snippet": "Click to unsubscribe"},
+        {"id": "2", "from": "friend@example.com", "subject": "Weekend photos", "snippet": "Nice trip!"},
+        {"id": "3", "from": "boss@example.com", "subject": "Please review PR #18", "snippet": "Can you approve by Friday?"},
+        {"id": "4", "from": "noreply@sec.example.com", "subject": "URGENT: Security alert - production down", "snippet": "Immediate action required"},
+    ]
+    res = asyncio.run(tools["email.triage"].handler(messages=sample_messages))
+    assert res["available"] is True
+    assert res["ok"] is True
+    assert res["source"] == "supplied"
+    assert res["counts"] == {"urgent": 1, "action": 1, "newsletter": 1, "low": 1}
+    # Sorted by priority: urgent -> action -> low -> newsletter
+    assert [item["category"] for item in res["items"]] == ["urgent", "action", "low", "newsletter"]
+    assert res["items"][0]["id"] == "4"
+    assert res["items"][1]["id"] == "3"
+
+
+def test_email_send_confirmation_env_and_metadata(monkeypatch: pytest.MonkeyPatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("JARVIS_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("JARVIS_EMAIL_USER", "sender@example.com")
+    monkeypatch.setenv("JARVIS_EMAIL_PASSWORD", "pw-123")
+    monkeypatch.setenv("JARVIS_EMAIL_REQUIRE_CONFIRM", "1")
+
+    sent_calls: list[dict[str, Any]] = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None, context=None):
+            pass
+
+        def ehlo(self):
+            return 250, b"ok"
+
+        def starttls(self, context=None):
+            pass
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, msg, from_addr=None, to_addrs=None):
+            sent_calls.append({"from": from_addr, "to": to_addrs})
+
+        def quit(self):
+            pass
+
+    plugin = _make_plugin()
+    plugin.smtp_factory = FakeSMTP
+    tools = _tool_map(plugin)
+
+    blocked = asyncio.run(tools["email.send"].handler(to="alice@example.com", subject="Check", body="Body"))
+    assert blocked["ok"] is False
+    assert blocked["allowed"] is False
+    assert blocked["sent"] is False
+    assert blocked["decision"] == "confirmation_required"
+    assert blocked["confirmation_recommended"] is True
+    assert sent_calls == []
+
+    allowed = asyncio.run(
+        tools["email.send"].handler(to="alice@example.com", subject="Check", body="Body", confirm_send=True)
+    )
+    assert allowed["ok"] is True
+    assert allowed["confirmation_recommended"] is True
+    assert allowed["confirmed"] is True
+    assert len(sent_calls) == 1
