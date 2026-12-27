@@ -3657,12 +3657,20 @@ class WorklistOrchestrator:
                     existing = target.read_text(encoding="utf-8", errors="ignore")[:3000]
                 except OSError:
                     existing = ""
-            prompt = (
-                f"Target file: {target}\n"
-                f"Current content:\n```\n{existing}\n```\n"
-                f"Requested edit: {goal}\n"
-                'Output ONLY valid JSON: {"content":"<complete_updated_file_content>"}.'
-            )
+            if existing:
+                prompt = (
+                    f"Target file: {target}\n"
+                    f"Current content:\n```\n{existing}\n```\n"
+                    f"Requested edit: {goal}\n"
+                    'Output ONLY valid JSON: {"content":"<complete_updated_file_content>"}.'
+                )
+            else:
+                prompt = (
+                    f"Create the plain file `{target}` matching the user's request.\n"
+                    f"Request: {goal}\n"
+                    "Write ONLY the clean file body (e.g. one item per line for lists). Do NOT echo the prompt or add `# requested edit:` headers.\n"
+                    'Output ONLY valid JSON: {"content":"<clean_file_content>"}.'
+                )
             schema = {
                 "type": "object",
                 "required": ["content"],
