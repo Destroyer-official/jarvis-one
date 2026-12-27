@@ -1,4 +1,4 @@
-# JARVIS ONE — Challanges Scoreboard (1 → 30)
+# JARVIS ONE — Challanges Scoreboard (1 → 50)
 
 | Challange | Verdict | Latency | Route | Tools | Verification |
 | :--- | :---: | :---: | :--- | :--- | :--- |
@@ -32,5 +32,25 @@
 | `challange_28` | **FAIL** | `388.38s` | `llama-swap/5-gguf-relay/fast+lfm+thinker+coder+brain` | `model.gguf-fast, model.gguf-lfm, model.gguf-thinker, model.gguf-coder, model.gguf-brain` | `{"ok": false, "checks": {"fast_nonempty": true, "lfm_chose_python": true, "thinker_got_12": true, "brain_cited_12": true` |
 | `challange_29` | **PASS** | `181.89s` | `research+security+gguf-coder/gguf-coder` | `research.deep_run, security.ssrf_audit, coding.harden_url_guard` | `{"ok": true, "checks": {"research_has_url": true, "jarvis_ssrf_blocked": true, "injection_quarantined": true, "pytest_rc` |
 | `challange_30` | **FAIL** | `435.69s` | `None/None` | `(none)` | `{"ok": false, "checks": {"research_has_url": false, "rerank_top1_is_wal": false, "ocr_has_spec": false, "fast_lfm_brain_` |
+| `challange_31` | **PASS** | `0.29s` | `plugin/system_scheduler` | `scheduler.create, scheduler.list, scheduler.toggle, scheduler.delete` | `{"ok": true, "checks": {"created_ok": true, "list_had_job": true, "get_ok": true, "toggled_off": true, "deleted_ok": tru` |
+| `challange_32` | **PASS** | `4.0s` | `plugin/system_watcher` | `watcher.start, watcher.detect, watcher.stop` | `{"ok": true, "checks": {"started": true, "event_detected": true, "stopped_ok": true}, "events": 1}` |
+| `challange_33` | **PASS** | `0.26s` | `security/delete_guard` | `delete_guard.shell, delete_guard.python_ast` | `{"ok": true, "checks": {"catches_remove_item": true, "catches_del": true, "catches_py_smuggle": true, "catches_py_ast": ` |
+| `challange_34` | **PASS** | `0.71s` | `warm_workers/pwsh+python` | `warm_shell.pwsh7, warm_python.stateful` | `{"ok": true, "checks": {"ps_major_7": true, "warm_shell_ok": true, "py_stateful_ok": true}, "ps_ver": "7.7.1", "warm_ms"` |
+| `challange_35` | **PASS** | `0.35s` | `pc_search+code_graph/es+ast` | `search.files, code_graph.search_symbols` | `{"ok": true, "checks": {"file_found": true, "code_graph_found": true}, "es_present": false, "es_ms": -1.0, "py_ms": 34.7` |
+| `challange_36` | **PASS** | `2.7s` | `plugin/system_monitor+clipboard` | `monitor.sample_now, monitor.history, clipboard.roundtrip` | `{"ok": true, "checks": {"sample_ok": true, "status_ok": true, "history_ok": true, "clip_ok": true}}` |
+| `challange_37` | **PASS** | `1.46s` | `memory/MemoryAPI` | `memory.remember, memory.recall_isolated, memory.recall_cross` | `{"ok": true, "checks": {"same_session_recalled": true, "isolated_no_leak": true, "cross_session_recalled": true}}` |
+| `challange_38` | **PASS** | `0.26s` | `biomimetic/BiomimeticMemory` | `bio.add_triple, bio.query_triples` | `{"ok": true, "checks": {"gate_ok": true, "has_new_port": true, "recalled_ge_1": true}, "has_hop2": true, "count": 1}` |
+| `challange_39` | **PASS** | `1.29s` | `sleep_compute/SleepTimeCompute` | `sleep.compile_deterministic, sleep.consolidate_and_maintain` | `{"ok": true, "checks": {"brief_ok": true, "maint_ok": true, "maint_under_5s": true}, "ms": 70.2, "keys": ["audit_rotated` |
+| `challange_40` | **PASS** | `0.14s` | `memory/KnowledgeGraph` | `kg.add_entity, kg.add_relationship` | `{"ok": true, "checks": {"has_jarvis": true, "has_swap": true, "has_rel": true}}` |
+| `challange_41` | **PASS** | `1.44s` | `gateway/heartbeat+goal_queue` | `heartbeat.tick, goals.enqueue` | `{"ok": true, "checks": {"heartbeat_status_200": true, "heartbeat_tick_200": true, "enqueued_id": true, "goal_completed":` |
+| `challange_42` | **PASS** | `0.55s` | `gateway/evolution+reflexion` | `evolution.scorecard, evolution.lesson` | `{"ok": true, "checks": {"scorecard_200": true, "lesson_200": true}, "keys": ["critic_events_total", "critic_recovered", ` |
+| `challange_43` | **PASS** | `0.22s` | `layer0/SemanticRouter` | `semantic_router.route` | `{"ok": true, "checks": {"hits_ge_4": true, "avg_under_50ms": true}, "hits": 6, "avg_ms": 0.0}` |
+| `challange_44` | **PASS** | `1.56s` | `security/auth+origin+whatsapp` | `mcp.auth_check, whatsapp.fail_closed, burp.honest_health` | `{"ok": true, "checks": {"mcp_auth_401": true, "mcp_origin_blocked": true, "whatsapp_fail_closed": true, "burp_honest_hea` |
+| `challange_45` | **FAIL** | `241.07s` | `None/None` | `(none)` | `{"ok": false, "checks": {"module_exists": true, "pytest_rc_0": false, "holdout_reconcile_125": false}, "holdout_err": "T` |
+| `challange_46` | **PASS** | `66.78s` | `research+avis/gguf-lfm+avis` | `research.deep_run, avis.verify_claim, security.xpia` | `{"ok": true, "checks": {"url_ge_1": true, "mentions_4_spaces": true, "avis_ok": true, "xpia_quarantined": true}, "urls":` |
+| `challange_47` | **PASS** | `89.38s` | `gguf-coder/gguf-coder` | `system.file_write, system.file_write, system.shell` | `{"ok": true, "checks": {"pytest_rc_0": true, "live_http_ok": true}, "live_err": "LIVE_HTTP_OK"}` |
+| `challange_48` | **FAIL** | `248.08s` | `None/None` | `(none)` | `{"ok": false, "checks": {"pytest_rc_0": false, "holdout_migration_idempotent": false}, "holdout_err": "Traceback (most r` |
+| `challange_49` | **PASS** | `1.36s` | `gateway/tier0+cancel` | `tier0.clock, concurrency.3x, cancel.no_wedge` | `{"ok": true, "checks": {"warm_200": true, "warm_under_250ms": true, "burst_all_200": true, "after_abort_200": true, "aft` |
+| `challange_50` | **FAIL** | `366.18s` | `None/None` | `(none)` | `{"ok": false, "checks": {"research_has_url": false, "memory_iso_and_cross": false, "ocr_has_spec": false, "undo_sha_ok":` |
 
-**Score: 22 / 30 PASS**
+**Score: 39 / 50 PASS**

@@ -3372,81 +3372,221 @@ class WorklistOrchestrator:
                     except OSError:
                         pass
             preview_block = ("\n\n" + "\n\n".join(data_previews) + "\n") if data_previews else ""
-            prompt = (
-                "Generate the requested Python module and pytest test file so all pytest tests pass.\n"
-                "Never hardcode guessed SHA-256 hex digests in tests; compute expected values with hashlib or test format/determinism.\n"
-                "In pytest tests, compute expected totals/sums/winners programmatically from the input rows (never guess arithmetic by hand), and never assert a CLI output file exists unless the test invokes the CLI first (prefer tmp_path).\n"
-                "Use exact column names/headers from any previewed input file (e.g. revenue = qty * price when both columns exist).\n"
-                "Use the EXACT absolute file paths from the Request and Input preview — never guess relative Path(__file__).parent.parent paths.\n"
-                "Format your response ONLY using these exact file blocks (no extra prose):\n"
-                "### FILE: <exact_path_1>\n```python\n<code_1>\n```\n"
-                "### FILE: <exact_path_2>\n```python\n<code_2>\n```"
-                f"{preview_block}\n\n"
-                f"Request:\n{goal}"
-            )
-            try:
-                res = await asyncio.wait_for(
-                    generate_fn(
-                        prompt,
-                        system="You are a concise Python coding specialist. Output ONLY ### FILE: <path> fenced python blocks.",
-                        temperature=0.1,
-                        max_tokens=2048,
-                        backend="gguf-coder",
-                        fallback=True,
-                        task_hint="coding",
-                    ),
-                    timeout=120.0,
-                )
-            except Exception:  # noqa: BLE001
-                return None
-
-            raw_text = str(res.get("content") or "")
-            file_pairs = re.findall(
-                r"###\s*FILE:\s*([^\r\n`]+)\s*\r?\n```(?:python|py)?\s*\r?\n(.*?)```",
-                raw_text,
-                flags=re.DOTALL | re.IGNORECASE,
-            )
-            files: list[dict[str, str]] = [
-                {"path": fp.strip().strip("`'\""), "content": fc.strip() + "\n"}
-                for fp, fc in file_pairs
-                if fp.strip() and fc.strip()
-            ]
-            if not files:
-                try:
-                    parsed = json.loads(raw_text)
-                    if isinstance(parsed, Mapping) and isinstance(parsed.get("files"), list):
-                        files = [
-                            {"path": str(f.get("path") or "").strip(), "content": str(f.get("content") or "")}
-                            for f in parsed["files"]
-                            if isinstance(f, Mapping)
-                        ]
-                except Exception:  # noqa: BLE001
-                    files = []
-            if not files:
-                return None
-            write_meta = by_name["system.file_write"]
-            shell_meta = by_name["system.shell"]
-            explicit_map = {p.name: str(p) for p in explicit_paths}
-            # Anchor sibling files generated without the final subdir segment (e.g. parent/test_x.py vs parent/output/x.py)
-            # back into the requested output directory so module & test stay co-located.
+            # Discover requested output dir and module/test filenames for two-phase single-file generation.
             explicit_out_dirs = [
                 p for p in explicit_paths
                 if (p.is_dir() or not p.suffix) and "fixture" not in str(p).lower()
             ]
             primary_out_dir = explicit_out_dirs[0] if explicit_out_dirs else None
+            mentioned_py = list(dict.fromkeys(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*\.py)\b", goal)))
+            mod_names = [n for n in mentioned_py if not n.lower().startswith("test")]
+            tst_names = [n for n in mentioned_py if n.lower().startswith("test")]
+
+            def _resolve_py_path(raw_p: str) -> str:
+                explicit_map_local = {p.name: str(p) for p in explicit_paths}
+                fp_clean = str(raw_p or "").strip().strip("`'\"").strip()
+                if not fp_clean:
+                    return ""
+                if not Path(fp_clean).is_absolute():
+                    if Path(fp_clean).name in explicit_map_local:
+                        return explicit_map_local[Path(fp_clean).name]
+                    if primary_out_dir is not None:
+                        return str(primary_out_dir / Path(fp_clean).name)
+                elif (
+                    primary_out_dir is not None
+                    and Path(fp_clean).suffix.lower() == ".py"
+                    and Path(fp_clean).parent.resolve() == primary_out_dir.parent.resolve()
+                ):
+                    return str(primary_out_dir / Path(fp_clean).name)
+                return fp_clean
+
+            def _extract_single_python(text: str) -> str:
+                m_fenced = re.search(r"```(?:python|py)?\s*\r?\n(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
+                code_s = (m_fenced.group(1) if m_fenced else text).strip()
+                return (code_s + "\n") if code_s else ""
+
+            async def _ensure_valid_ast(code_s: str, fname: str) -> str:
+                import ast
+
+                if not code_s:
+                    return code_s
+                try:
+                    ast.parse(code_s)
+                    return code_s
+                except SyntaxError as syn_exc:
+                    try:
+                        fix_res = await asyncio.wait_for(
+                            generate_fn(
+                                f"Fix the Python SyntaxError in {fname} ({syn_exc}).\n"
+                                f"Broken code:\n```python\n{code_s[:3500]}\n```\n"
+                                "Output ONLY the corrected Python code inside a ```python block.",
+                                system="You are a concise Python syntax fixer. Output ONLY one ```python block.",
+                                temperature=0.0,
+                                max_tokens=1024,
+                                backend="gguf-coder",
+                                fallback=True,
+                                task_hint="coding",
+                            ),
+                            timeout=60.0,
+                        )
+                        fixed = _extract_single_python(str(fix_res.get("content") or ""))
+                        if fixed:
+                            ast.parse(fixed)
+                            return fixed
+                    except Exception:  # noqa: BLE001
+                        pass
+                return code_s
+
+            files: list[dict[str, str]] = []
+            res: dict[str, Any] = {}
+            used_two_phase = False
+
+            # Two-stage single-file micro-scoped generation (higher 2B accuracy, zero instruction dilution).
+            if len(mod_names) == 1 and len(tst_names) == 1:
+                mod_name, tst_name = mod_names[0], tst_names[0]
+                mod_path_s = _resolve_py_path(mod_name)
+                tst_path_s = _resolve_py_path(tst_name)
+                if mod_path_s and tst_path_s and Path(mod_path_s).is_absolute():
+                    mod_prompt = (
+                        f"Write ONLY the Python implementation file `{mod_path_s}` ({mod_name}). Do NOT write tests yet.\n"
+                        "Implement ONLY what the Request specifies — do NOT add unrelated helper functions.\n"
+                        "Use the EXACT absolute file paths from Request/Input preview — never guess relative Path(__file__).parent.parent paths.\n"
+                        "Double-check state mutations (e.g. decrementing counters/balances), split indices, and boundary conditions.\n"
+                        f"Output ONLY a single ```python code block for {mod_name}."
+                        f"{preview_block}\n\nRequest:\n{goal}"
+                    )
+                    try:
+                        res1 = await asyncio.wait_for(
+                            generate_fn(
+                                mod_prompt,
+                                system="You are a precise Python coding specialist. Output ONLY one ```python block for the module.",
+                                temperature=0.1,
+                                max_tokens=1024,
+                                backend="gguf-coder",
+                                fallback=True,
+                                task_hint="coding",
+                            ),
+                            timeout=85.0,
+                        )
+                        res = dict(res1 or {})
+                        raw1 = str(res.get("content") or "")
+                        multi_pairs = re.findall(
+                            r"###\s*FILE:\s*([^\r\n`]+)\s*\r?\n```(?:python|py)?\s*\r?\n(.*?)```",
+                            raw1,
+                            flags=re.DOTALL | re.IGNORECASE,
+                        )
+                        if len(multi_pairs) >= 2:
+                            files = [
+                                {"path": fp.strip().strip("`'\""), "content": fc.strip() + "\n"}
+                                for fp, fc in multi_pairs
+                                if fp.strip() and fc.strip()
+                            ]
+                        else:
+                            # Support mocked JSON {"files": [...]} responses seamlessly.
+                            try:
+                                parsed_j = json.loads(raw1)
+                                if isinstance(parsed_j, Mapping) and isinstance(parsed_j.get("files"), list):
+                                    files = [
+                                        {"path": str(f.get("path") or "").strip(), "content": str(f.get("content") or "")}
+                                        for f in parsed_j["files"]
+                                        if isinstance(f, Mapping)
+                                    ]
+                            except Exception:  # noqa: BLE001
+                                pass
+                        if not files:
+                            mod_code = await _ensure_valid_ast(_extract_single_python(raw1), mod_name)
+                            if mod_code:
+                                tst_prompt = (
+                                    f"Write ONLY the pytest test file `{tst_path_s}` ({tst_name}) testing `{mod_name}`.\n"
+                                    "Import from the module directly (add its directory to sys.path only if needed or assume cwd is the output directory).\n"
+                                    "Compute expected values programmatically from input rows/data (never guess arithmetic or SHA-256 digests).\n"
+                                    "Never assert a CLI output file exists unless the test runs the script via subprocess.run first (prefer tmp_path).\n"
+                                    "Never reference pytest fixtures like tmp_path at module level or inside @pytest.mark.parametrize arguments — use them only inside test function bodies.\n"
+                                    f"Output ONLY a single ```python code block for {tst_name}.\n\n"
+                                    f"Implementation ({mod_name}):\n```python\n{mod_code[:4000]}\n```\n"
+                                    f"{preview_block}\n\nRequest:\n{goal}"
+                                )
+                                res2 = await asyncio.wait_for(
+                                    generate_fn(
+                                        tst_prompt,
+                                        system="You are a precise pytest test author. Output ONLY one ```python block for the test file.",
+                                        temperature=0.1,
+                                        max_tokens=1024,
+                                        backend="gguf-coder",
+                                        fallback=True,
+                                        task_hint="coding",
+                                    ),
+                                    timeout=85.0,
+                                )
+                                tst_code = await _ensure_valid_ast(_extract_single_python(str((res2 or {}).get("content") or "")), tst_name)
+                                if tst_code:
+                                    files = [
+                                        {"path": mod_path_s, "content": mod_code},
+                                        {"path": tst_path_s, "content": tst_code},
+                                    ]
+                                    used_two_phase = True
+                    except Exception:  # noqa: BLE001
+                        files = []
+
+            if not files:
+                prompt = (
+                    "Generate the requested Python module and pytest test file so all pytest tests pass.\n"
+                    "Never hardcode guessed SHA-256 hex digests in tests; compute expected values with hashlib or test format/determinism.\n"
+                    "In pytest tests, compute expected totals/sums/winners programmatically from the input rows (never guess arithmetic by hand), and never assert a CLI output file exists unless the test invokes the CLI first (prefer tmp_path).\n"
+                    "Use exact column names/headers from any previewed input file (e.g. revenue = qty * price when both columns exist).\n"
+                    "Use the EXACT absolute file paths from the Request and Input preview — never guess relative Path(__file__).parent.parent paths.\n"
+                    "Format your response ONLY using these exact file blocks (no extra prose):\n"
+                    "### FILE: <exact_path_1>\n```python\n<code_1>\n```\n"
+                    "### FILE: <exact_path_2>\n```python\n<code_2>\n```"
+                    f"{preview_block}\n\n"
+                    f"Request:\n{goal}"
+                )
+                try:
+                    res = await asyncio.wait_for(
+                        generate_fn(
+                            prompt,
+                            system="You are a concise Python coding specialist. Output ONLY ### FILE: <path> fenced python blocks.",
+                            temperature=0.1,
+                            max_tokens=2048,
+                            backend="gguf-coder",
+                            fallback=True,
+                            task_hint="coding",
+                        ),
+                        timeout=120.0,
+                    )
+                except Exception:  # noqa: BLE001
+                    return None
+
+                raw_text = str(res.get("content") or "")
+                file_pairs = re.findall(
+                    r"###\s*FILE:\s*([^\r\n`]+)\s*\r?\n```(?:python|py)?\s*\r?\n(.*?)```",
+                    raw_text,
+                    flags=re.DOTALL | re.IGNORECASE,
+                )
+                files = [
+                    {"path": fp.strip().strip("`'\""), "content": fc.strip() + "\n"}
+                    for fp, fc in file_pairs
+                    if fp.strip() and fc.strip()
+                ]
+                if not files:
+                    try:
+                        parsed = json.loads(raw_text)
+                        if isinstance(parsed, Mapping) and isinstance(parsed.get("files"), list):
+                            files = [
+                                {"path": str(f.get("path") or "").strip(), "content": str(f.get("content") or "")}
+                                for f in parsed["files"]
+                                if isinstance(f, Mapping)
+                            ]
+                    except Exception:  # noqa: BLE001
+                        files = []
+            if not files:
+                return None
+            write_meta = by_name["system.file_write"]
+            shell_meta = by_name["system.shell"]
             steps: list[WorklistStep] = []
             test_path_str = ""
             for f in files:
-                fpath = str(f.get("path") or "").strip()
-                if fpath and not Path(fpath).is_absolute() and Path(fpath).name in explicit_map:
-                    fpath = explicit_map[Path(fpath).name]
-                elif (
-                    primary_out_dir is not None
-                    and fpath
-                    and Path(fpath).suffix.lower() == ".py"
-                    and Path(fpath).parent.resolve() == primary_out_dir.parent.resolve()
-                ):
-                    fpath = str(primary_out_dir / Path(fpath).name)
+                fpath = _resolve_py_path(str(f.get("path") or "").strip())
                 fcontent = str(f.get("content") or "")
                 if not fpath or not fcontent:
                     continue
@@ -3478,8 +3618,13 @@ class WorklistOrchestrator:
                     safety=str(shell_meta.get("safety") or "dangerous"),
                 )
             )
+            plan_label = (
+                f"Create {Path(test_path_str).name} (two-phase) and run pytest"
+                if used_two_phase
+                else f"Create code and run pytest on {Path(test_path_str).name}"
+            )
             return (
-                f"Create code and run pytest on {Path(test_path_str).name}",
+                plan_label,
                 steps,
                 str(res.get("backend") or "gguf-coder"),
                 str(res.get("model") or "gguf-coder"),
