@@ -476,7 +476,8 @@ def _is_personal_memory_summary_request(message: str) -> bool:
         or re.search(r"\bwhat you know about me\b", normalized)
         or re.search(r"\buser (?:memory )?card\b", normalized)
         or re.search(r"\bwho am i(?:\s+to\s+you)?\b", normalized)
-        or re.search(r"\bwhat(?:'s| is) my name\b", normalized)
+        or re.search(r"\bwhat(?:'s|s| is) my (?:name|nam)\b", normalized)
+        or re.search(r"\bfav(?:ourite|orite)?\s+(?:coding\s+|programming\s+)?lang(?:uage)?\b", normalized)
         or re.search(r"\bdo you know me\b", normalized)
     )
 
@@ -752,6 +753,8 @@ def _infer_chat_task_hint(message: str) -> str:
             "batao",
             "samjhao",
             "kaise",
+            "farak",
+            "farq",
             "ki hoy",
             "bujhiye",
         )
@@ -763,6 +766,9 @@ def _infer_chat_task_hint(message: str) -> str:
         return "explain"
     if any(w in lowered for w in ("what do you know about me", "working-brief", "working brief", "memory tier", "what just broke")):
         return "memory"
+    # Route short everyday Q&A, math estimates, coding tips, and casual drafting to warm gguf-lfm (avoids cold 4B thrash timeouts).
+    if len(raw) <= 220 and not re.search(r"\b(?:audit|deep dive|multi-step|architect|trade-?offs?)\b", lowered):
+        return "explain"
     return "chat"
 
 
@@ -1105,6 +1111,20 @@ async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
     )
     if not context and is_casual:
         user_content = f"{user_content}\n(Reply naturally in 1-2 concise sentences.)"
+    # Current-turn language lock at the tail of the user message (prevents cross-session Hinglish bleed without busting KV prefix cache).
+    if re.search(r"[\u0900-\u097f]", req.message or ""):
+        user_content = f"{user_content}\n[Language: reply in Hindi using Devanagari script.]"
+    elif re.search(r"[\u0980-\u09ff]", req.message or ""):
+        user_content = f"{user_content}\n[Language: reply in Bengali script.]"
+    else:
+        _hl_hits = len(re.findall(
+            r"\b(?:bhai|yaar|kya|hai|hain|aur|mein|me|farak|farq|batao|samjhao|kaise|nahi|nhi|hota|hoti|mujhe|mera|tera|aap|aapne|karna|chahiye)\b",
+            str(req.message or "").casefold(),
+        ))
+        if _hl_hits >= 2:
+            user_content = f"{user_content}\n[Language: reply in Hinglish (natural Roman Hindi + English mix). Do NOT reply in pure English.]"
+        elif len(str(req.message or "").strip()) >= 8 and not re.search(r"\b(?:hindi|bengali|bangla|hinglish|spanish|french|german|translate)\b", str(req.message or "").casefold()):
+            user_content = f"{user_content}\n[Language: reply strictly in English.]"
     messages.append({"role": "user", "content": user_content})
 
     llm_t0 = time.perf_counter()

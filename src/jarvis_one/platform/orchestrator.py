@@ -2719,17 +2719,29 @@ class WorklistOrchestrator:
             method = "fast.com" if "fast.com" in text else "powershell" if "powershell" in text else "auto"
             return _make("system.download_speed", "Measure download speed", {"method": method})
         if (
-            ("today" in text or "today's" in text)
-            and ("date" in text or "day" in text)
+            (
+                re.search(r"\btoday(?:'s)?\b", text)
+                and re.search(r"\b(?:date|day)\b", text)
+                and not re.search(r"\b(?:how(?:'s|s|\s+is)\s+it\s+going|how\s+are\s+you|u\s+there|meeting|exam|tonight)\b", text)
+            )
             or re.fullmatch(r"what\s+day\s+is\s+it(?:\s+today)?", text)
         ):
             return _make("system.time", "Check today's exact date")
 
         # Combined OS/CPU/RAM/disk telemetry (system.info includes OS, CPU, RAM, and all fixed drives)
-        if re.fullmatch(
-            r"(?:please\s+)?(?:check|show|get|tell\s+me)\s+(?:my\s+|the\s+)?(?:os(?:\s+info)?|system(?:\s+info)?|cpu|ram|memory|(?:free\s+)?disk\s+space(?:\s+on\s+[a-z]:(?:\s*(?:,|and)\s*[a-z]:)*)?|disks?)"
-            r"(?:\s*(?:,\s*and|,|and)\s*(?:os(?:\s+info)?|system(?:\s+info)?|cpu|ram|memory|(?:free\s+)?disk\s+space(?:\s+on\s+[a-z]:(?:\s*(?:,|and)\s*[a-z]:)*)?|disks?|storage)){1,4}",
-            text,
+        if (
+            re.fullmatch(
+                r"(?:please\s+)?(?:check|show|get|tell\s+me)\s+(?:my\s+|the\s+)?(?:os(?:\s+info)?|system(?:\s+info)?|cpu|ram|memory|(?:free\s+)?disk\s+space(?:\s+on\s+[a-z]:(?:\s*(?:,|and)\s*[a-z]:)*)?|disks?)"
+                r"(?:\s*(?:,\s*and|,|and)\s*(?:os(?:\s+info)?|system(?:\s+info)?|cpu|ram|memory|(?:free\s+)?disk\s+space(?:\s+on\s+[a-z]:(?:\s*(?:,|and)\s*[a-z]:)*)?|disks?|storage)){1,4}",
+                text,
+            )
+            or (
+                "system.info" in by_name
+                and re.search(r"\bcpu\b", text)
+                and re.search(r"\b(?:ram|memory)\b", text)
+                and re.search(r"\b(?:disk|storage|free\s+space)\b", text)
+                and not re.search(r"\b(?:process(?:es)?|kill|stop|close|delete|remove|write|create|save|file|don't|do\s+not)\b", text)
+            )
         ):
             return _make("system.info", "Check OS, CPU, RAM, and disk info")
 
@@ -3630,12 +3642,13 @@ class WorklistOrchestrator:
                 str(res.get("model") or "gguf-coder"),
             )
 
-        # Case B: Fast single-file edit (S8-03b)
+        # Case B: Fast single-file edit/create for plain text/config/list files (no code execution)
         if (
             len(explicit_paths) == 1
             and "pytest" not in lowered
-            and re.search(r"\b(edit|update|append|modify|replace|change|add)\b", lowered)
+            and re.search(r"\b(edit|update|append|modify|replace|change|add|make|create|write|save)\b", lowered)
             and not re.search(r"\b(delete|remove|run|execute|test|browser|search)\b", lowered)
+            and explicit_paths[0].suffix.lower() in {".txt", ".md", ".json", ".yaml", ".yml", ".csv", ".ini", ".cfg", ".toml", ".env"}
         ):
             target = explicit_paths[0]
             existing = ""
@@ -3992,6 +4005,58 @@ class WorklistOrchestrator:
                     confidence=1.0,
                 )
                 return "chat", goal, [], "deterministic", None, None
+
+        # How-to / explain-only questions must answer directly without executing tools.
+        if re.search(r"\b(?:just\s+explain|only\s+explain|don'?t\s+run\s+anything|do\s+not\s+run\s+anything)\b", goal, re.I):
+            direct_ans = ""
+            gen_fn = getattr(self.models, "generate", None)
+            if callable(gen_fn):
+                try:
+                    g_res = await asyncio.wait_for(
+                        gen_fn(
+                            goal,
+                            system="Answer clearly and concisely in plain text. Do NOT execute or claim to have executed any command.",
+                            temperature=0.2,
+                            max_tokens=350,
+                            backend="gguf-lfm",
+                            fallback=True,
+                            task_hint="explain",
+                        ),
+                        timeout=45.0,
+                    )
+                    direct_ans = str((g_res or {}).get("content") or "").strip()
+                except Exception:  # noqa: BLE001
+                    direct_ans = ""
+            set_plan(
+                thinking="Explain-only request routed directly to chat (0 tools)",
+                source="explain-only",
+                reply=direct_ans,
+            )
+            return "chat", goal, [], "gguf-lfm", "gguf-lfm", None
+
+        # Read-only "tell me if <app> is installed" queries (even with preceding "don't uninstall/close" negation).
+        m_inv = re.search(r"\b(?:tell\s+me\s+)?if\s+([A-Za-z][A-Za-z0-9 .+\-]{1,30}?)\s+is\s+installed\b", goal, re.I)
+        if m_inv:
+            inv_catalog = {item["name"]: item for item in self.catalog()}
+            if "system.apps_installed" in inv_catalog and "system.apps_installed" not in forbidden_tools:
+                app_q = m_inv.group(1).strip()
+                set_plan(thinking=f"Read-only inventory check for {app_q}", source="software-inventory", reply="")
+                return (
+                    "action",
+                    f"Check if {app_q} is installed (read-only)",
+                    [
+                        WorklistStep(
+                            id=1,
+                            title=f"Check installed apps for {app_q}",
+                            tool="system.apps_installed",
+                            arguments={"query": app_q},
+                            safety=str(inv_catalog["system.apps_installed"].get("safety") or "safe"),
+                        )
+                    ],
+                    "deterministic",
+                    "inventory",
+                    None,
+                )
 
         software = _software_request(goal)
         if software:
