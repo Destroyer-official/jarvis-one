@@ -199,8 +199,7 @@ def test_t4_hinglish_prompt_contract_and_bilingual_routing() -> None:
 
     expected_line = "Match the user's language and script (reply in Hinglish, Hindi, or Bengali when the user writes in them)."
     assert expected_line in routes.JARVIS_CHAT_SYSTEM_PROMPT
-    assert "Hinglish, Hindi, or Bengali" in orch_mod.JARVIS_CHAT_SYSTEM_PROMPT
-    assert "English when the user writes in English" in orch_mod.JARVIS_CHAT_SYSTEM_PROMPT
+    assert orch_mod.JARVIS_CHAT_SYSTEM_PROMPT == routes.JARVIS_CHAT_SYSTEM_PROMPT
     assert routes._infer_chat_task_hint("bhai SQLite WAL mode kya hota hai, 2 line mein batao") == "bilingual"
     assert routes._infer_chat_task_hint("বাংলায় বলো SQLite WAL কি") == "bilingual"
 
@@ -351,5 +350,94 @@ def test_fast_plan_freedom_single_step_and_pwsh_and_smart_delete(tmp_path) -> No
     # Portable pwsh 7 preferred when present on Windows
     if os.name == "nt":
         assert Path(_preferred_powershell_exe()).stem.lower() == "pwsh"
+
+
+def test_cancel_and_deadline_aborts_inflight_backend_call() -> None:
+    import asyncio
+    from fastapi import HTTPException
+
+    state = {"cancelled": False, "finished": False}
+
+    class _FakeDisconnectedRequest:
+        def __init__(self) -> None:
+            self.checks = 0
+
+        async def is_disconnected(self) -> bool:
+            self.checks += 1
+            return self.checks >= 2
+
+    async def _slow_backend():
+        try:
+            await asyncio.sleep(30.0)
+            state["finished"] = True
+        except asyncio.CancelledError:
+            state["cancelled"] = True
+            raise
+
+    async def _run_disconnect():
+        try:
+            await routes._run_with_cancel_and_deadline(
+                _slow_backend(),
+                _FakeDisconnectedRequest(),
+                timeout_s=10.0,
+                label="test-disconnect",
+            )
+        except HTTPException as exc:
+            return exc.status_code
+        return 200
+
+    assert asyncio.run(_run_disconnect()) == 499
+    assert state["cancelled"] is True
+    assert state["finished"] is False
+
+    state2 = {"cancelled": False}
+
+    async def _slow_backend2():
+        try:
+            await asyncio.sleep(30.0)
+        except asyncio.CancelledError:
+            state2["cancelled"] = True
+            raise
+
+    async def _run_timeout():
+        try:
+            await routes._run_with_cancel_and_deadline(
+                _slow_backend2(),
+                None,
+                timeout_s=0.1,
+                label="test-timeout",
+            )
+        except HTTPException as exc:
+            return exc.status_code
+        return 200
+
+    assert asyncio.run(_run_timeout()) == 504
+    assert state2["cancelled"] is True
+
+
+def test_e02_multidrive_telemetry_fast_path_and_instant_grammar_guard() -> None:
+    from jarvis_one.desktop.instant_grammar import InstantDesktopGrammar
+    from jarvis_one.platform.orchestrator import WorklistOrchestrator, WorklistRun, WorklistStep
+    from jarvis_one.platform.system_ops import get_system_info
+
+    by_name = {"system.info": {"name": "system.info", "safety": "safe"}}
+    p = WorklistOrchestrator._try_fast_plan("check CPU, RAM, and free disk space on C: and D:", by_name)
+    assert p is not None and p[1][0].tool == "system.info"
+    info = get_system_info()
+    assert isinstance(info.get("disks"), list) and len(info["disks"]) >= 1
+
+    st = WorklistStep(id=1, title="info", tool="system.info", status="done", result=info)
+    run = WorklistRun(run_id="r-e02", session_id="s", goal="check CPU, RAM, and free disk space on C: and D:", goal_summary="info", intent="action", steps=[st], status="completed")
+    ans = WorklistOrchestrator._format_fast_answer(run)
+    assert ans is not None and "Disk (" in ans
+
+    gm = InstantDesktopGrammar()
+    m1 = gm.match("Open Notepad and type JARVIS_E2E_OK_2026")
+    assert m1.matched is False
+    m2 = gm.match("Open Calculator and compute 42 * 19")
+    assert m2.matched is False
+    m3 = gm.match("Open Notepad")
+    assert m3.matched is True and m3.action["op"] == "launch"
+
 
 

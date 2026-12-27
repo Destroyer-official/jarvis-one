@@ -54,8 +54,8 @@ plugin_forge:
 research_deep:
   enabled: true
   require_approval: false
-  max_depth: 2
-  timeout: 240
+  max_depth: 1
+  timeout: 75
 
 tts_kokoro:
   enabled: true

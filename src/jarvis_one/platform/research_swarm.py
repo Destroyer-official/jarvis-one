@@ -207,7 +207,13 @@ class ParallelSearchRouter:
         else:
             url = "https://en.wikipedia.org/w/api.php"
             params = {"action": "query", "list": "search", "srsearch": query, "format": "json", "srlimit": 5}
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+        req_headers = {
+            "User-Agent": (
+                "JARVIS-ONE/1.0 (local-research-assistant; "
+                "+https://github.com/Destroyer-official/jarvis-one)"
+            )
+        }
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, headers=req_headers) as client:
             response = await client.get(url, params=params)
             response.raise_for_status()
             if intent in {"news", "live"} and not response.json().get("hits"):
@@ -459,7 +465,10 @@ class ParallelSearchRouter:
                     except Exception as retry_exc:
                         exc = retry_exc
                         text = str(exc).lower()
-                if "429" in text or "202" in text or "captcha" in text or "ratelimit" in text:
+                if any(
+                    tok in text
+                    for tok in ("429", "202", "captcha", "ratelimit", "500", "502", "503", "inkapi", "server error")
+                ):
                     self.trip_breaker(backend)
                 logger.warning("Search backend %s failed: %s", backend, exc)
         return []

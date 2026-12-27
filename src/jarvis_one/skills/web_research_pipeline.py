@@ -212,10 +212,17 @@ class WebResearchPipeline:
             f"this text regarding '{query}':\n\n{raw_content}"
         )
         try:
-            return self.llm.chat_silent(
-                history=[{"role": "user", "content": prompt}], 
-                use_smart_routing=True
-            ).strip()
+            try:
+                return self.llm.chat_silent(
+                    history=[{"role": "user", "content": prompt}],
+                    use_smart_routing=True,
+                    task_hint="web_synthesis",
+                ).strip()
+            except TypeError:
+                return self.llm.chat_silent(
+                    history=[{"role": "user", "content": prompt}],
+                    use_smart_routing=True,
+                ).strip()
         except Exception as e:
             logger.warning(f"Content synthesis failed: {e}")
             return raw_content[:500]
@@ -238,10 +245,17 @@ class WebResearchPipeline:
                 f"on the topic '{topic}'.\n\nData:\n" + "\n\n".join(gathered_data)
             )
         try:
-            report = self.llm.chat_silent(
-                history=[{"role": "user", "content": prompt}], 
-                use_smart_routing=True
-            ).strip()
+            try:
+                report = self.llm.chat_silent(
+                    history=[{"role": "user", "content": prompt}],
+                    use_smart_routing=True,
+                    task_hint="web_synthesis",
+                ).strip()
+            except TypeError:
+                report = self.llm.chat_silent(
+                    history=[{"role": "user", "content": prompt}],
+                    use_smart_routing=True,
+                ).strip()
         except Exception as e:
             logger.error(f"Final report generation failed: {e}")
             return "\n\n".join(gathered_data)

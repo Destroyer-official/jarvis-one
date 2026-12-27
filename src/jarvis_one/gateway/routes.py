@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 import numpy as np
-from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -1140,8 +1140,56 @@ async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
     }
 
 
+async def _run_with_cancel_and_deadline(
+    coro: Any,
+    request: Optional[Request],
+    *,
+    timeout_s: float,
+    label: str = "request",
+) -> Any:
+    """Run ``coro`` with a hard server-side deadline and client-disconnect cancellation.
+
+    When the client disconnects or ``timeout_s`` expires, the inner task is
+    cancelled immediately so active ``httpx`` requests abort generation on
+    ``llama-server`` instead of leaving zombie GPU workers behind.
+    """
+    task = asyncio.create_task(coro)
+    deadline = time.monotonic() + float(timeout_s)
+    try:
+        while not task.done():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise HTTPException(
+                    status_code=504,
+                    detail=f"{label} exceeded server deadline ({int(timeout_s)}s)",
+                )
+            if request is not None:
+                try:
+                    if await request.is_disconnected():
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                        raise HTTPException(
+                            status_code=499,
+                            detail=f"{label} cancelled: client disconnected",
+                        )
+                except HTTPException:
+                    raise
+                except Exception:  # noqa: BLE001
+                    pass
+            wait_step = min(0.25, max(0.01, remaining))
+            await asyncio.wait({task}, timeout=wait_step)
+        return await task
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
 @router.post("/api/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, request: Request):
     """Send a message and get a model-generated response with memory context."""
     sent_at = datetime.now(timezone.utc).isoformat()
     policy_response = _unverifiable_absence_response(req.message)
@@ -1182,12 +1230,65 @@ async def chat(req: ChatRequest):
         tier0_hit = orchestrator._try_early_tier0_reflex(req.message)
     tier0_check_ms = round((time.perf_counter() - tier0_t0) * 1000, 2)
     if tier0_hit is not None:
-        run = await orchestrator.run(
-            req.message,
-            session_id=req.session_id,
-            backend=req.backend,
-            auto_approve_caution=req.auto_approve_caution,
-            approved_dangerous=req.approved_dangerous,
+        _, tier0_steps = tier0_hit
+        if (
+            len(tier0_steps) == 1
+            and getattr(tier0_steps[0], "tool", None) == "system.time"
+            and type(orchestrator).__module__ == "jarvis_one.platform.orchestrator"
+        ):
+            from jarvis_one.platform.system_ops import time_info
+
+            t_res = time_info(sync_status=False)
+            iso = str(t_res.get("local_time") or t_res.get("local") or t_res.get("iso") or t_res.get("utc") or "")
+            tz = str(t_res.get("timezone") or t_res.get("tz") or "")
+            date_long = str(t_res.get("date_long") or "").strip()
+            if not date_long and iso:
+                try:
+                    date_long = datetime.fromisoformat(iso.replace("Z", "+00:00")).strftime("%A, %B %d, %Y")
+                except (TypeError, ValueError):
+                    date_long = ""
+            response_text = f"Current local time: {iso}" + (f" ({tz})" if tz else "")
+            if date_long:
+                response_text += f"\nToday's exact date: {date_long}"
+            replied_at = datetime.now(timezone.utc).isoformat()
+            total_ms = round((time.perf_counter() - t_start) * 1000, 2)
+            stage_timings = {
+                "tier0_check_ms": tier0_check_ms,
+                "recall_ms": 0.0,
+                "rerank_ms": 0.0,
+                "web_or_code_ms": 0.0,
+                "llm_wall_ms": 0.0,
+                "llm_prompt_n": 0,
+                "llm_cache_n": 0,
+                "llm_prompt_ms": 0.0,
+                "post_save_ms": 0.0,
+                "total_ms": total_ms,
+            }
+            return ChatResponse(
+                session_id=req.session_id,
+                response=response_text,
+                memories_used=0,
+                backend="deterministic",
+                model="fast-path",
+                available=True,
+                run_id=f"t0-{int(time.time() * 1000)}",
+                status="completed",
+                steps=[{"id": 1, "tool": "system.time", "status": "done"}],
+                sent_at=sent_at,
+                replied_at=replied_at,
+                timings=stage_timings,
+            )
+        run = await _run_with_cancel_and_deadline(
+            orchestrator.run(
+                req.message,
+                session_id=req.session_id,
+                backend=req.backend,
+                auto_approve_caution=req.auto_approve_caution,
+                approved_dangerous=req.approved_dangerous,
+            ),
+            request,
+            timeout_s=120.0,
+            label="/api/chat tier0",
         )
         payload = run.to_dict()
         response_text = payload["final_answer"]
@@ -1428,7 +1529,12 @@ async def chat(req: ChatRequest):
         context = "\n\n".join(part for part in (context, repository_context) if part)
 
     # 2. Generate through the local router (honest degradation if offline)
-    result = await _generate_chat(req, context)
+    result = await _run_with_cancel_and_deadline(
+        _generate_chat(req, context),
+        request,
+        timeout_s=120.0,
+        label="/api/chat",
+    )
     response = result["content"]
     if live_context is not None and result.get("available"):
         response = _append_live_citations_footer(response, live_context)
@@ -1565,18 +1671,23 @@ async def chat_stream(req: ChatRequest):
 
 
 @router.post("/api/agent/run")
-async def agent_run(req: AgentRunRequest):
+async def agent_run(req: AgentRunRequest, request: Request):
     """Plan a work list from `prompt` and execute it step by step."""
     orchestrator = get_orchestrator()
     if orchestrator is None:
         raise HTTPException(status_code=503, detail="Worklist orchestrator not available")
-    run = await orchestrator.run(
-        req.prompt,
-        session_id=req.session_id,
-        backend=req.backend,
-        auto_approve_caution=req.auto_approve_caution,
-        approved_dangerous=req.approved_dangerous,
-        max_steps=req.max_steps,
+    run = await _run_with_cancel_and_deadline(
+        orchestrator.run(
+            req.prompt,
+            session_id=req.session_id,
+            backend=req.backend,
+            auto_approve_caution=req.auto_approve_caution,
+            approved_dangerous=req.approved_dangerous,
+            max_steps=req.max_steps,
+        ),
+        request,
+        timeout_s=150.0,
+        label="/api/agent/run",
     )
     payload = run.to_dict()
     await manager.broadcast(req.session_id, {"type": "agent_run", **payload})

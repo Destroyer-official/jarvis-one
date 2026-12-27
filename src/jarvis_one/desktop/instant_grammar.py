@@ -155,7 +155,16 @@ class InstantDesktopGrammar:
         mo = _OPEN_RE.match(raw)
         if mo:
             target = mo.group(1).strip()
-            if target and len(target.split()) <= 4:
+            if (
+                target
+                and len(target.split()) <= 4
+                and not re.search(r"[,;]", target)
+                and not re.search(
+                    r"\b(?:and|then|type|write|click|press|compute|calculate|search|find|send)\b",
+                    target,
+                    re.IGNORECASE,
+                )
+            ):
                 return GrammarMatch(True, {"op": "launch", "app": target}, "instant_grammar:open", False, (time.perf_counter() - t0) * 1000.0)
 
         return GrammarMatch(matched=False, latency_ms=(time.perf_counter() - t0) * 1000.0)

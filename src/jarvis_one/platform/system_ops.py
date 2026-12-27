@@ -137,6 +137,12 @@ def get_system_info(psutil_module: Any = None) -> dict[str, Any]:
         }
     except OSError:
         pass
+    try:
+        all_disks = list_disks(psutil_module=psutil).get("disks") or []
+        if all_disks:
+            info["disks"] = all_disks
+    except Exception:  # noqa: BLE001
+        pass
 
     if psutil is not None:
         try:

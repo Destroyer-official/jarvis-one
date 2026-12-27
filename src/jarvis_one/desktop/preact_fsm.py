@@ -13,6 +13,7 @@ automatic fallback to `HyperdriveStreamExecutor` on any predicate mismatch.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -33,6 +34,8 @@ from jarvis_one.platform.paths import REPO_ROOT
 
 from .live_vision_bus import LiveVisionBus, crop_for_vision
 from .privacy_guard import get_foreground_window_info
+
+logger = logging.getLogger("jarvis_one.desktop.preact_fsm")
 from .stream_executor import (
     HyperdriveStreamExecutor,
     StreamRunResult,
@@ -653,19 +656,25 @@ class PreActReplayer:
                 if not ok_pred and state_id == fsm.start_state and snap is None and (
                     "window_title_mismatch" in pred_err or "process_mismatch" in pred_err or "control_missing" in pred_err
                 ):
-                    target_app = str(eval_pred.get("window_title_contains") or eval_pred.get("process_name") or "").strip()
+                    target_title = str(eval_pred.get("window_title_contains") or "").strip()
+                    target_proc = str(eval_pred.get("process_name") or "").strip()
+                    target_app = target_title or target_proc
                     if target_app:
                         try:
-                            from jarvis_one.desktop.stream_executor import focus_matching_window, launch_resolved_app
-                            from jarvis_one.platform.app_resolver import resolve_app
+                            from jarvis_one.desktop.stream_executor import focus_window_native, launch_resolved_app
+                            from jarvis_one.platform.app_resolver import get_app_resolver
 
-                            focused = focus_matching_window(target_app, timeout_s=1.0)
-                            if not focused:
-                                resolved = resolve_app(target_app)
+                            focused = focus_window_native(
+                                title=target_title, process=target_proc, wait_ms=400
+                            )
+                            if not focused.get("ok"):
+                                resolved = get_app_resolver().resolve(target_app)
                                 if resolved is not None:
                                     launch_resolved_app(resolved)
-                                    time.sleep(0.8)
-                                    focus_matching_window(target_app, timeout_s=1.5)
+                                    time.sleep(0.9)
+                                    focus_window_native(
+                                        title=target_title, process=target_proc, wait_ms=3000
+                                    )
                             ok_pred, pred_err, pred_detail = evaluate_predicate(
                                 eval_pred,
                                 uia=self.executor.uia,
@@ -674,8 +683,8 @@ class PreActReplayer:
                                 snapshot=None,
                                 frame_bgr=None,
                             )
-                        except Exception:  # noqa: BLE001
-                            pass
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("preact start_state auto-launch failed for %r: %s", target_app, exc)
             finally:
                 if owns_check_bus and check_bus is not None:
                     check_bus.stop()

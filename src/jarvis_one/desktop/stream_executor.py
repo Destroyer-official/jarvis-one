@@ -23,6 +23,7 @@ import ast
 import ctypes
 import hashlib
 import json
+import logging
 import math
 import os
 import queue
@@ -35,6 +36,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 import httpx
+
+logger = logging.getLogger("jarvis_one.desktop.stream_executor")
 
 from jarvis_one.platform.app_resolver import ResolvedApp, get_app_resolver
 from jarvis_one.platform.warm_workers import check_delete_guard
