@@ -953,6 +953,16 @@ async def _build_repository_evidence(message: str) -> Optional[str]:
                             "start_line": idx,
                             "end_line": idx + 35,
                         })
+                    # Prioritize explicit CamelCase/snake_case symbols named by the user
+                    # (e.g. WorklistOrchestrator) before generic 2-hop helpers like wrappers.
+                    for term in terms[:8]:
+                        if not (re.search(r"[a-z][A-Z]", term) or "_" in term):
+                            continue
+                        for item in graph.search_symbols(term, limit=2):
+                            ikey = (str(item.get("path") or ""), str(item.get("name") or ""), int(item.get("start_line") or 0))
+                            if ikey not in seen:
+                                seen.add(ikey)
+                                hits.append(item)
                     if fn_name:
                         # Follow 2-hop outgoing call edges from the route handler
                         frontier = [fn_name]
@@ -972,14 +982,14 @@ async def _build_repository_evidence(message: str) -> Optional[str]:
                                             seen.add(ikey)
                                             hits.append(item)
                                             next_frontier.append(callee_short)
-                                            if len(hits) >= 6:
+                                            if len(hits) >= 8:
                                                 break
-                                    if len(hits) >= 6:
+                                    if len(hits) >= 8:
                                         break
-                                if len(hits) >= 6:
+                                if len(hits) >= 8:
                                     break
                             frontier = next_frontier
-                            if not frontier or len(hits) >= 6:
+                            if not frontier or len(hits) >= 8:
                                 break
                     break
     for term in terms[:8]:
@@ -988,22 +998,22 @@ async def _build_repository_evidence(message: str) -> Optional[str]:
             if key not in seen:
                 seen.add(key)
                 hits.append(item)
-            if len(hits) >= 6:
+            if len(hits) >= 8:
                 break
-        if len(hits) >= 6:
+        if len(hits) >= 8:
             break
     if not hits:
         return None
     sections = []
-    for item in hits[:3]:
+    for item in hits[:5]:
         snippet = graph.get_code_snippet(
             str(item.get("path") or ""),
             symbol=str(item.get("name") or ""),
             start_line=int(item.get("start_line") or 1),
-            end_line=min(int(item.get("end_line") or 1), int(item.get("start_line") or 1) + 22),
-            max_lines=22,
+            end_line=min(int(item.get("end_line") or 1), int(item.get("start_line") or 1) + 20),
+            max_lines=20,
         )
-        content = str(snippet.get("content") or "").strip()[:650]
+        content = str(snippet.get("content") or "").strip()[:600]
         if content:
             relative = Path(str(item["path"])).resolve().relative_to(REPO_ROOT.resolve())
             sections.append(

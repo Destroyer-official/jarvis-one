@@ -3036,6 +3036,14 @@ class WorklistOrchestrator:
             topic,
             flags=re.IGNORECASE,
         ).strip(" .,:;")
+        topic = re.sub(
+            r"\s+(?:using\s+primary\s+sources?(?:\s+with\s+(?:url\s+)?citations?)?|"
+            r"with\s+(?:url\s+)?citations?(?:\s+and\s+(?:links|urls|sources))?|"
+            r"and\s+cite\s+(?:your\s+)?(?:primary\s+)?sources?)\b.*$",
+            "",
+            topic,
+            flags=re.IGNORECASE,
+        ).strip(" .,:;")
         if len(topic) < 3:
             topic = raw[:400]
         topic = topic[:400]

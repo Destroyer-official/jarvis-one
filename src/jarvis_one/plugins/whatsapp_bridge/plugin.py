@@ -2607,12 +2607,21 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         context_lines = await self._recall_lines(
             text, session_id, top_k=3
         )
-        system = (
-            "You are JARVIS ONE, a concise, intelligent local-first AI assistant replying on WhatsApp. "
-            "Use the conversation history to understand follow-up questions and answer clearly. "
-            "This WhatsApp chat path has NO tool access and cannot trigger actions directly; "
-            "if the user wants a PC action, tell them to send /do <goal> or /run <tool.name> {}."
-        )
+        if self.auto_agent:
+            system = (
+                "You are JARVIS ONE, a concise, intelligent local-first AI assistant replying on WhatsApp. "
+                "Use the conversation history to understand follow-up questions and answer clearly. "
+                "No tool ran for this specific turn; if this is a greeting or question, answer naturally "
+                "in plain text, and if the user asked for a PC action with an unclear target, ask briefly "
+                "for the exact target rather than claiming JARVIS has no PC access."
+            )
+        else:
+            system = (
+                "You are JARVIS ONE, a concise, intelligent local-first AI assistant replying on WhatsApp. "
+                "Use the conversation history to understand follow-up questions and answer clearly. "
+                "This WhatsApp chat path has NO tool access and cannot trigger actions directly; "
+                "if the user wants a PC action, tell them to send /do <goal> or /run <tool.name> {}."
+            )
         if context_lines:
             system += "\n\nRelevant long-term memory:\n" + "\n".join(
                 context_lines
