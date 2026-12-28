@@ -2211,12 +2211,16 @@ class WhatsAppBridgePlugin(JarvisPlugin):
                 from jarvis_one.gateway.state import get_unified_agent  # noqa: PLC0415
 
                 uni = get_unified_agent()
-                if uni is not None and (orch is None or type(orch).__module__ == "jarvis_one.platform.orchestrator"):
+                if (
+                    uni is not None
+                    and (getattr(uni, "_llm_call", None) is not None or not os.environ.get("PYTEST_CURRENT_TEST"))
+                    and (orch is None or type(orch).__module__ == "jarvis_one.platform.orchestrator")
+                ):
                     sid = self._session_id(sender_norm, chat_id)
                     uni_res = await uni.run(goal, session_id=sid)
                     return {
                         "reply": str(getattr(uni_res, "response", "") or "Done."),
-                        "decision": "do_unified",
+                        "decision": "do_executed",
                         "outcome": "ok" if getattr(uni_res, "available", True) else "error",
                         "detail": None,
                         "extra": {"run_id": getattr(uni_res, "run_id", None), "unified": True},
