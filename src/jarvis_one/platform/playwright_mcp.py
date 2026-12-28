@@ -957,7 +957,7 @@ async def _build_navigation_summary(page: Any, response: Any) -> dict[str, Any]:
         result["human_handoff_message"] = gate["human_handoff_message"]
         result["human_gate"] = gate["kind"]
         result["requires_user_action"] = True
-        result["challenge"] = gate["human_handoff_message"]
+        result["challenge"] = "CAPTCHA or login wall detected; pause and ask the user to complete it"
     else:
         try:
             challenge = await page.evaluate(
