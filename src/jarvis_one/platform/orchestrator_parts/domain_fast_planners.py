@@ -240,6 +240,7 @@ async def try_direct_log_aggregation_plan(
         "Rules:\n"
         "- Read the exact input file path(s) as UTF-8.\n"
         "- Compute exact counts/filters/sorted unique values from the actual file contents (never hardcode results).\n"
+        "- Preserve exact requested JSON key names and string prefixes verbatim.\n"
         "- Write valid UTF-8 JSON (indent=2) to the exact output file path, creating parent dirs if needed.\n"
         "- Never delete files or call os.remove/unlink/shutil.rmtree.\n"
         "- Print the resulting JSON and 'OK' at the end.\n"

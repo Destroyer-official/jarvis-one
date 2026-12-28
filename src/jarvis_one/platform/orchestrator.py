@@ -1367,23 +1367,36 @@ class WorklistOrchestrator:
             inv_catalog = {item["name"]: item for item in self.catalog()}
             if "system.apps_installed" in inv_catalog and "system.apps_installed" not in forbidden_tools:
                 app_q = m_inv.group(1).strip()
-                set_plan(thinking=f"Read-only inventory check for {app_q}", source="software-inventory", reply="")
-                return (
-                    "action",
-                    f"Check if {app_q} is installed (read-only)",
-                    [
-                        WorklistStep(
-                            id=1,
-                            title=f"Check installed apps for {app_q}",
-                            tool="system.apps_installed",
-                            arguments={"query": app_q},
-                            safety=str(inv_catalog["system.apps_installed"].get("safety") or "safe"),
+                if app_q.casefold() in {"it", "this", "that", "them", "one"}:
+                    prior_sw = _software_request(goal)
+                    if prior_sw and str(prior_sw.get("target") or "").strip():
+                        app_q = str(prior_sw["target"]).strip()
+                    else:
+                        m_prior = re.search(
+                            r"\b(?:uninstall|remove|delete|close|kill|stop|open|launch|install|update)\s+([A-Za-z][A-Za-z0-9 .+\-]{1,30}?)(?=[,;.]|\s+(?:just|only|please|instead|but|and|if|tell)\b|$)",
+                            goal[: m_inv.start()],
+                            re.I,
                         )
-                    ],
-                    "deterministic",
-                    "inventory",
-                    None,
-                )
+                        if m_prior:
+                            app_q = m_prior.group(1).strip()
+                if app_q.casefold() not in {"it", "this", "that", "them", "one"}:
+                    set_plan(thinking=f"Read-only inventory check for {app_q}", source="software-inventory", reply="")
+                    return (
+                        "action",
+                        f"Check if {app_q} is installed (read-only)",
+                        [
+                            WorklistStep(
+                                id=1,
+                                title=f"Check installed apps for {app_q}",
+                                tool="system.apps_installed",
+                                arguments={"query": app_q},
+                                safety=str(inv_catalog["system.apps_installed"].get("safety") or "safe"),
+                            )
+                        ],
+                        "deterministic",
+                        "inventory",
+                        None,
+                    )
 
         software = _software_request(goal)
         if software:

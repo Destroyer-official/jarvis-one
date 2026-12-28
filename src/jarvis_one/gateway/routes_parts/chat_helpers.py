@@ -158,7 +158,28 @@ def _needs_live_research(message: str) -> bool:
     return False
 
 
+def _is_conceptual_definition_query(message: str) -> bool:
+    """Return True for general conceptual questions without any local repo/file ask."""
+    lowered = " ".join(str(message or "").casefold().split())
+    if not lowered:
+        return False
+    has_local_target = bool(re.search(
+        r"\b(this repo|the repo|this repository|the repository|my repo|local repo|"
+        r"codebase|this project|in the project|in this project|which file|where is|"
+        r"git status|git log|git diff|branch status|current branch|jarvis one)\b",
+        lowered,
+    )) or bool(re.search(r"[a-z]:\\|\.(?:py|js|ts|md|yaml|yml|json)\b", lowered))
+    if has_local_target:
+        return False
+    return bool(re.search(
+        r"\b(what is|what are|kya hota hai|kya hoti hai|kya hote hain|explain|define|meaning of)\b",
+        lowered,
+    ))
+
+
 def _needs_repository_evidence(message: str) -> bool:
+    if _is_conceptual_definition_query(message):
+        return False
     lowered = " ".join(str(message or "").casefold().split())
     cues = (
         "this repository", "this repo", "the repository", "the repo",

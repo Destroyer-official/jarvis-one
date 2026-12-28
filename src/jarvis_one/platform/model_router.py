@@ -87,7 +87,7 @@ class ModelRouter:
     _LIGHTWEIGHT_MODELS = frozenset({"embedder", "reranker"})
     _PROTECTED_RESIDENT_MODELS = frozenset({"gguf-lfm"})
     _MODEL_ALIASES = {"gguf-local": "gguf-brain", "gguf-thinker": "gguf-coder"}
-    _RAM_PRESSURE_PERCENT = 88.0
+    _RAM_PRESSURE_PERCENT = 85.0
 
     def __init__(
         self,

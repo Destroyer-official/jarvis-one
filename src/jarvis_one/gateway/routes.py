@@ -695,7 +695,7 @@ async def _generate_chat(req: ChatRequest, context: str) -> dict[str, Any]:
             str(req.message or "").casefold(),
         ))
         if _hl_hits >= 2:
-            user_content = f"{user_content}\n[Language: reply in Hinglish (natural Roman Hindi + English mix). Do NOT reply in pure English.]"
+            user_content = f"{user_content}\n[Reply in natural Roman Hinglish.]"
         elif len(str(req.message or "").strip()) >= 8 and not re.search(r"\b(?:hindi|bengali|bangla|hinglish|spanish|french|german|translate)\b", str(req.message or "").casefold()):
             user_content = f"{user_content}\n[Language: reply strictly in English.]"
     messages.append({"role": "user", "content": user_content})

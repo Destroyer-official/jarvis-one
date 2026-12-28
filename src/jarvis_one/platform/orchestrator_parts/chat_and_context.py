@@ -170,6 +170,10 @@ async def gather_parallel_context(
         return self._recall_context(session_id, goal)
 
     def _code() -> str:
+        from ...gateway.routes_parts.chat_helpers import _is_conceptual_definition_query
+
+        if _is_conceptual_definition_query(goal):
+            return ""
         cg = getattr(self, "code_graph", None)
         if cg is None:
             return ""
