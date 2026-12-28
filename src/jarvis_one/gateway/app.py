@@ -485,6 +485,8 @@ async def lifespan(app: FastAPI):
     _state["started_at"] = time.time()
 
     try:
+        import asyncio as _asyncio
+        from jarvis_one.platform.flows import FlowRunner
         from jarvis_one.platform.hooks import build_default_hook_engine
         from jarvis_one.platform.unified_agent import UnifiedAgent
         from jarvis_one.platform.universal_tools import UniversalToolSurface
@@ -496,12 +498,25 @@ async def lifespan(app: FastAPI):
             plugin_registry=plugin_registry,
             memory=memory,
         )
-        _state["unified_agent"] = UnifiedAgent(
+        unified_agent = UnifiedAgent(
             tools=tool_surface,
             hooks=hooks,
             memory=memory,
             events=events,
         )
+        _state["unified_agent"] = unified_agent
+        _state["flow_runner"] = FlowRunner(
+            escalate_fn=lambda msg: unified_agent.run(msg, session_id="heartbeat")
+        )
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            async def _prewarm_slot0() -> None:
+                try:
+                    info = await unified_agent.prewarm_kv_slot0()
+                    logger.info("UnifiedAgent KV slot-0 prewarm: %s", info)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("UnifiedAgent KV slot-0 prewarm failed: %s", exc)
+
+            _asyncio.create_task(_prewarm_slot0())
     except Exception as exc:  # noqa: BLE001
         logger.warning("UnifiedAgent init skipped: %s", exc)
 

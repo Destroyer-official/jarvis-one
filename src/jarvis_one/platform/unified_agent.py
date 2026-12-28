@@ -1,13 +1,11 @@
 """Unified zero-hardcoding ReAct + CodeMode agent loop on resident Qwen3.5-4B.
 
-Replaces split-brain hardcoded chat/worklist routing with a single native
-tool-calling loop using:
-  - Frozen session-start prefix (configs/SOUL.md + core user facts) at token 0
-    for llama-server KV prefix caching (cache_n > 0).
-  - Antigravity-style 3-tier lifecycle hooks (Inspect / Decide / Transform).
-  - Minimal 6-tool universal surface (shell, codemode, file_op, discover_tools,
-    forge_skill, memory_op).
-  - Pi-style failed-turn compaction & context compaction (max 8 turns).
+Phase 2 additions:
+  - Startup KV Slot-0 pre-warm (prewarm_kv_slot0) for instant cache_n > 1000.
+  - Pi-style /tree failed-turn branch compaction ([branch_summary: ...]).
+  - LangGraph-style durable WAL SQLite step checkpoints (AgentCheckpointStore)
+    + UnifiedAgent.resume(run_id).
+  - Progressive SSE/WebSocket streaming via stream_cb (tool_start, tool_done, token).
 """
 
 from __future__ import annotations
@@ -15,17 +13,19 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Iterator, Optional
 
 import httpx
 
 from .hooks import HookContext, HookEngine, HookPoint, build_default_hook_engine
-from .paths import CONFIG_DIR
+from .paths import CONFIG_DIR, DATA_DIR
 from .universal_tools import UNIVERSAL_TOOL_SCHEMAS, UniversalToolSurface
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ def _load_soul_markdown(soul_path: Optional[Path] = None) -> str:
         return path.read_text(encoding="utf-8").strip()
     return (
         "You are JARVIS ONE on Shantanu's Windows 11 PC (pwsh 7.7.1, Python). "
-        "Use tools for live checks; reply directly to greetings."
+        "Use codemode for multi-step checks; reply directly to greetings."
     )
 
 
@@ -58,6 +58,29 @@ def _compact_failed_observation(obs: dict[str, Any]) -> str:
         "error": str(obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed")[:240],
     }
     return json.dumps(compact, ensure_ascii=False)
+
+
+def compact_failed_branch(
+    messages: list[dict[str, Any]],
+    *,
+    tool_name: str,
+    reason: str,
+) -> list[dict[str, Any]]:
+    """Pi-style /tree hygiene: collapse failed assistant+tool turn into one compact branch_summary."""
+    one_line = " ".join(str(reason or "failed").splitlines()).strip()[:180]
+    summary_msg = {
+        "role": "user",
+        "content": f"[branch_summary: attempted {tool_name} -> failed: {one_line}]",
+    }
+    # If the last two messages are assistant(tool_calls) + tool(error), replace them
+    if (
+        len(messages) >= 3
+        and messages[-1].get("role") == "tool"
+        and messages[-2].get("role") == "assistant"
+        and messages[-2].get("tool_calls")
+    ):
+        return messages[:-2] + [summary_msg]
+    return messages + [summary_msg]
 
 
 def _compact_history_in_place(messages: list[dict[str, Any]], *, keep_tail: int = 4) -> list[dict[str, Any]]:
@@ -72,6 +95,102 @@ def _compact_history_in_place(messages: list[dict[str, Any]], *, keep_tail: int 
             if len(content) > 220:
                 msg["content"] = content[:180] + "...[compacted]"
     return messages
+
+
+class AgentCheckpointStore:
+    """LangGraph-style durable WAL SQLite step checkpoint store."""
+
+    def __init__(self, db_path: Optional[Path] = None) -> None:
+        self.db_path = Path(db_path) if db_path else (DATA_DIR / "memory" / "agent_checkpoints.sqlite")
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS agent_checkpoints (
+                    run_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    step_idx INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'running',
+                    messages_json TEXT NOT NULL DEFAULT '[]',
+                    steps_json TEXT NOT NULL DEFAULT '[]',
+                    response TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ckpt_session ON agent_checkpoints(session_id, updated_at)"
+            )
+
+    def save(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        step_idx: int,
+        status: str,
+        messages: list[dict[str, Any]],
+        steps: list[dict[str, Any]],
+        response: str = "",
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_checkpoints (run_id, session_id, step_idx, status, messages_json, steps_json, response, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    step_idx=excluded.step_idx,
+                    status=excluded.status,
+                    messages_json=excluded.messages_json,
+                    steps_json=excluded.steps_json,
+                    response=excluded.response,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    run_id,
+                    session_id,
+                    int(step_idx),
+                    status,
+                    json.dumps(messages, ensure_ascii=False, default=str),
+                    json.dumps(steps, ensure_ascii=False, default=str),
+                    response,
+                    _now_iso(),
+                ),
+            )
+
+    def load(self, run_id: str) -> Optional[dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM agent_checkpoints WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "run_id": row["run_id"],
+                "session_id": row["session_id"],
+                "step_idx": int(row["step_idx"]),
+                "status": row["status"],
+                "messages": json.loads(row["messages_json"] or "[]"),
+                "steps": json.loads(row["steps_json"] or "[]"),
+                "response": row["response"] or "",
+                "updated_at": row["updated_at"],
+            }
 
 
 @dataclass
@@ -103,6 +222,7 @@ class UnifiedAgent:
         hooks: Optional[HookEngine] = None,
         memory: Any = None,
         events: Any = None,
+        checkpoints: Optional[AgentCheckpointStore] = None,
         llama_swap_url: str = DEFAULT_LLAMA_SWAP_URL,
         model: str = DEFAULT_MODEL,
         max_turns: int = DEFAULT_MAX_TURNS,
@@ -113,6 +233,7 @@ class UnifiedAgent:
         self.tools = tools or UniversalToolSurface(hooks=self.hooks, memory=memory)
         self.memory = memory
         self.events = events
+        self.checkpoints = checkpoints or AgentCheckpointStore()
         self.llama_swap_url = llama_swap_url.rstrip("/")
         self.model = model
         self.max_turns = max(1, int(max_turns))
@@ -170,6 +291,47 @@ class UnifiedAgent:
         self._session_prefixes[session_id] = prefix
         return prefix
 
+    async def prewarm_kv_slot0(self, session_id: str = "default") -> dict[str, Any]:
+        """Pre-warm shell/python/catalog and prime llama-server KV slot-0 prefix."""
+        t0 = time.perf_counter()
+        warmup_info = await self.tools.warmup()
+        prefix = self._get_or_create_session_prefix(session_id, "prewarm-slot0")
+        messages = [
+            {"role": "system", "content": prefix},
+            {"role": "user", "content": "hi"},
+        ]
+        try:
+            if self._llm_call is not None:
+                data = await self._llm_call(messages, UNIVERSAL_TOOL_SCHEMAS)
+            else:
+                client = self._get_http_client()
+                resp = await client.post(
+                    f"{self.llama_swap_url}/chat/completions",
+                    json={
+                        "model": self.model,
+                        "messages": messages,
+                        "tools": UNIVERSAL_TOOL_SCHEMAS,
+                        "tool_choice": "auto",
+                        "temperature": 0.0,
+                        "max_tokens": 1,
+                        "stream": False,
+                        "cache_prompt": True,
+                        "chat_template_kwargs": {"enable_thinking": False},
+                    },
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            timings = data.get("timings") if isinstance(data, dict) else {}
+            return {
+                "ok": True,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "timings": timings,
+                "warmup": warmup_info,
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("KV slot-0 prewarm skipped: %s", exc)
+            return {"ok": False, "reason": str(exc), "warmup": warmup_info}
+
     async def _call_llm(
         self,
         messages: list[dict[str, Any]],
@@ -212,13 +374,9 @@ class UnifiedAgent:
         stream_cb: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
     ) -> UnifiedRunResult:
         """Execute one user turn through the unified native tool-calling loop."""
-        sent_at = _now_iso()
-        t_start = time.perf_counter()
         run_id = f"uni-{uuid.uuid4().hex[:10]}"
-
         prefix = self._get_or_create_session_prefix(session_id, run_id)
         history = self._session_histories.setdefault(session_id, [])
-        # Keep bounded conversation history while preserving frozen token-0 prefix
         if len(history) > 12:
             history = history[-12:]
             self._session_histories[session_id] = history
@@ -237,16 +395,80 @@ class UnifiedAgent:
         self.hooks.run_inspect(pre_ctx)
         messages = pre_ctx.messages
 
-        steps: list[dict[str, Any]] = []
+        return await self._execute_loop(
+            run_id=run_id,
+            session_id=session_id,
+            user_message=str(message),
+            messages=messages,
+            steps=[],
+            start_turn=0,
+            stream_cb=stream_cb,
+        )
+
+    async def resume(
+        self,
+        run_id: str,
+        *,
+        stream_cb: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
+    ) -> UnifiedRunResult:
+        """Resume an interrupted run from its WAL SQLite checkpoint."""
+        ckpt = self.checkpoints.load(run_id)
+        if ckpt is None:
+            return UnifiedRunResult(
+                run_id=run_id,
+                session_id="default",
+                response=f"Checkpoint not found for run_id={run_id}",
+                available=False,
+                degraded_reason="checkpoint_not_found",
+            )
+        if ckpt["status"] == "completed" and ckpt["response"]:
+            return UnifiedRunResult(
+                run_id=run_id,
+                session_id=ckpt["session_id"],
+                response=ckpt["response"],
+                available=True,
+                steps=ckpt["steps"],
+            )
+        messages = ckpt["messages"]
+        user_msg = ""
+        for m in reversed(messages):
+            if m.get("role") == "user" and not str(m.get("content", "")).startswith("[branch_summary:"):
+                user_msg = str(m.get("content") or "")
+                break
+        return await self._execute_loop(
+            run_id=run_id,
+            session_id=ckpt["session_id"],
+            user_message=user_msg,
+            messages=messages,
+            steps=ckpt["steps"],
+            start_turn=int(ckpt["step_idx"]),
+            stream_cb=stream_cb,
+        )
+
+    async def _execute_loop(
+        self,
+        *,
+        run_id: str,
+        session_id: str,
+        user_message: str,
+        messages: list[dict[str, Any]],
+        steps: list[dict[str, Any]],
+        start_turn: int,
+        stream_cb: Optional[Callable[[dict[str, Any]], Awaitable[None]]],
+    ) -> UnifiedRunResult:
+        sent_at = _now_iso()
+        t_start = time.perf_counter()
         trace: list[dict[str, Any]] = []
         llm_wall_ms = 0.0
         last_cache_n: Optional[int] = None
         last_prompt_n: Optional[int] = None
         last_prompt_ms: Optional[float] = None
         final_text = ""
+        seen_calls: set[tuple[str, str]] = set()
+        dup_streak = 0
 
         try:
-            for turn_idx in range(self.max_turns):
+            for turn_idx in range(start_turn, self.max_turns):
                 total_chars = sum(len(json.dumps(m, default=str)) for m in messages)
                 if total_chars > COMPACTION_CHAR_THRESHOLD:
                     comp_ctx = HookContext(
@@ -275,14 +497,16 @@ class UnifiedAgent:
 
                 if not tool_calls:
                     final_text = content
+                    if stream_cb is not None and final_text:
+                        for i in range(0, len(final_text), 48):
+                            await stream_cb({"type": "token", "text": final_text[i : i + 48]})
                     break
 
-                assistant_msg: dict[str, Any] = {
+                messages.append({
                     "role": "assistant",
                     "content": content or "",
                     "tool_calls": tool_calls,
-                }
-                messages.append(assistant_msg)
+                })
 
                 for tc in tool_calls:
                     tc_id = str(tc.get("id") or f"call_{uuid.uuid4().hex[:8]}")
@@ -300,6 +524,20 @@ class UnifiedAgent:
                         args = {}
 
                     step_id = len(steps) + 1
+                    call_sig = (tool_name, json.dumps(args, sort_keys=True, default=str))
+                    if call_sig in seen_calls:
+                        dup_streak += 1
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "content": '{"note": "Duplicate tool call skipped; synthesize final answer from prior observations or use a different tool/code."}',
+                        })
+                        if dup_streak >= 2:
+                            break
+                        continue
+                    seen_calls.add(call_sig)
+                    dup_streak = 0
+
                     step_t0 = time.perf_counter()
                     self._emit_hud("agent.step", {
                         "run_id": run_id,
@@ -322,6 +560,7 @@ class UnifiedAgent:
                     blocked = bool(obs.get("blocked"))
 
                     if not ok:
+                        err_reason = str(obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed")
                         err_ctx = HookContext(
                             point=HookPoint.TOOL_ERROR_RECOVERY,
                             session_id=session_id,
@@ -329,13 +568,30 @@ class UnifiedAgent:
                             tool_name=tool_name,
                             arguments=args,
                             result=obs,
-                            error=str(obs.get("reason") or obs.get("error") or "failed"),
+                            error=err_reason,
                         )
                         err_ctx = self.hooks.run_transform(err_ctx)
                         self.hooks.run_inspect(err_ctx)
                         obs_str = _compact_failed_observation(obs)
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "content": obs_str,
+                        })
+                        # Pi-style /tree branch compaction when single tool call failed
+                        if len(tool_calls) == 1:
+                            messages = compact_failed_branch(
+                                messages,
+                                tool_name=tool_name,
+                                reason=err_reason,
+                            )
                     else:
                         obs_str = json.dumps(obs, ensure_ascii=False, default=str)
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "content": obs_str,
+                        })
 
                     step_record = {
                         "id": step_id,
@@ -349,10 +605,7 @@ class UnifiedAgent:
                         "reason": obs.get("reason") if blocked else None,
                     }
                     steps.append(step_record)
-                    trace.append({
-                        **step_record,
-                        "output_preview": obs_str[:300],
-                    })
+                    trace.append({**step_record, "output_preview": obs_str[:300]})
                     self._emit_hud("agent.step", {
                         "run_id": run_id,
                         "session_id": session_id,
@@ -364,13 +617,23 @@ class UnifiedAgent:
                     if stream_cb is not None:
                         await stream_cb({"type": "tool_done", **step_record, "output_preview": obs_str[:300]})
 
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc_id,
-                        "content": obs_str,
-                    })
+                if dup_streak >= 2:
+                    llm_t0 = time.perf_counter()
+                    data = await self._call_llm(messages, None)
+                    llm_wall_ms += (time.perf_counter() - llm_t0) * 1000.0
+                    choices = data.get("choices") or []
+                    final_text = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
+                    break
+
+                self.checkpoints.save(
+                    run_id=run_id,
+                    session_id=session_id,
+                    step_idx=turn_idx + 1,
+                    status="running",
+                    messages=messages,
+                    steps=steps,
+                )
             else:
-                # Max turns reached: one synthesis pass without tools
                 llm_t0 = time.perf_counter()
                 data = await self._call_llm(messages, None)
                 llm_wall_ms += (time.perf_counter() - llm_t0) * 1000.0
@@ -378,9 +641,21 @@ class UnifiedAgent:
                 final_text = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
                 if not final_text:
                     final_text = "Completed tool steps, but reached the maximum turn limit before a final summary."
+                if stream_cb is not None and final_text:
+                    for i in range(0, len(final_text), 48):
+                        await stream_cb({"type": "token", "text": final_text[i : i + 48]})
 
         except Exception as exc:  # noqa: BLE001
             logger.exception("UnifiedAgent run failed: %s", exc)
+            self.checkpoints.save(
+                run_id=run_id,
+                session_id=session_id,
+                step_idx=len(steps),
+                status="error",
+                messages=messages,
+                steps=steps,
+                response=str(exc),
+            )
             total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
             return UnifiedRunResult(
                 run_id=run_id,
@@ -397,10 +672,21 @@ class UnifiedAgent:
                 replied_at=_now_iso(),
             )
 
-        # Persist clean user + assistant turn in session history (keeps KV prefix stable)
-        history.append({"role": "user", "content": str(message)})
-        history.append({"role": "assistant", "content": final_text})
-        self._session_histories[session_id] = history[-12:]
+        self.checkpoints.save(
+            run_id=run_id,
+            session_id=session_id,
+            step_idx=len(steps),
+            status="completed",
+            messages=messages,
+            steps=steps,
+            response=final_text,
+        )
+
+        if user_message:
+            history = self._session_histories.setdefault(session_id, [])
+            history.append({"role": "user", "content": user_message})
+            history.append({"role": "assistant", "content": final_text})
+            self._session_histories[session_id] = history[-12:]
 
         post_ctx = HookContext(
             point=HookPoint.POST_TURN,

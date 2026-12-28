@@ -712,7 +712,51 @@ async function sendChat(text) {
       auto_approve_caution: autoCaution,
       approved_dangerous: autoCaution,
     };
-    const data = await api("/api/chat", { method: "POST", body: JSON.stringify(payload) });
+
+    let data = null;
+    if (mode === "auto" && !directChat && typeof fetch === "function") {
+      try {
+        const headers = { "Content-Type": "application/json" };
+        if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+        const resp = await fetch("/api/chat/stream", { method: "POST", headers, body: JSON.stringify(payload) });
+        if (resp.ok && resp.body) {
+          const reader = resp.body.getReader();
+          const decoder = new TextDecoder();
+          let buf = "";
+          let streamedText = "";
+          const badgeBar = node("div", "worklist-box");
+          pending.msg.append(badgeBar);
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            const parts = buf.split("\n\n");
+            buf = parts.pop() || "";
+            for (const part of parts) {
+              if (!part.startsWith("data: ")) continue;
+              try {
+                const ev = JSON.parse(part.slice(6));
+                if (ev.type === "tool_start") {
+                  setLiveStatus(`Running ${ev.tool}…`);
+                  badgeBar.append(node("div", "muted mono", `⏳ Running ${ev.tool}…`));
+                } else if (ev.type === "tool_done") {
+                  const tag = ev.blocked ? "BLOCKED" : (ev.ok ? "Done" : "Error");
+                  badgeBar.append(node("div", "muted mono", `✓ ${ev.tool}: ${tag} (${ev.duration_ms} ms)`));
+                } else if (ev.type === "token") {
+                  streamedText += ev.text || "";
+                  pending.bodySlot.textContent = streamedText;
+                } else if (ev.type === "done") {
+                  data = ev;
+                }
+              } catch {}
+            }
+          }
+        }
+      } catch {}
+    }
+    if (!data) {
+      data = await api("/api/chat", { method: "POST", body: JSON.stringify(payload) });
+    }
     pending.msg.remove();
     const elapsed = Math.round(performance.now() - t0);
     if (data.run_id) state.activeRunId = data.run_id;

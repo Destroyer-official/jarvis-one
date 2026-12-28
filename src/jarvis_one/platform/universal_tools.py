@@ -40,28 +40,28 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
-            "name": "shell",
-            "description": "Run a Windows pwsh 7.7.1 command.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "PowerShell command"}
-                },
-                "required": ["command"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "codemode",
-            "description": "Run Python with jarvis.call(tool_name, **kwargs) bridge for plugins, browser, desktop, memory, or multi-step tasks.",
+            "description": "Run Python with jarvis.call(tool_name, **kwargs) bridge for multi-step tasks, metrics, WAN speed, GPU, memory, or plugins in 1 turn.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "code": {"type": "string", "description": "Python code"}
                 },
                 "required": ["code"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "shell",
+            "description": "Run a single quick Windows pwsh 7.7.1 command.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "PowerShell command"}
+                },
+                "required": ["command"],
             },
         },
     },
@@ -166,6 +166,22 @@ class UniversalToolSurface:
         self._bridge_port: int = 0
         self._bridge_token: str = secrets.token_hex(16)
         self._bridge_lock = threading.Lock()
+        self._tool_catalog_cache: Optional[list[dict[str, str]]] = None
+
+    async def warmup(self) -> dict[str, Any]:
+        """Pre-warm shell/python workers and build the in-memory discover_tools catalog."""
+        await asyncio.gather(
+            asyncio.to_thread(self.shell_worker.execute, "$null = 1", cwd=str(REPO_ROOT)),
+            asyncio.to_thread(self.python_worker.execute, "pass", cwd=str(REPO_ROOT)),
+            self._build_tool_catalog(force=True),
+            return_exceptions=True,
+        )
+        return {
+            "ok": True,
+            "catalog_count": len(self._tool_catalog_cache or []),
+            "shell_runs": self.shell_worker.runs,
+            "python_runs": self.python_worker.runs,
+        }
 
     def close(self) -> None:
         if self._bridge_server is not None:
@@ -442,10 +458,11 @@ class UniversalToolSurface:
 
         return {"ok": False, "error": f"unsupported file_op action: {action}"}
 
-    async def _exec_discover_tools(self, query: str = "") -> dict[str, Any]:
-        q = query.strip().lower()
-        matches: list[dict[str, str]] = []
+    async def _build_tool_catalog(self, *, force: bool = False) -> list[dict[str, str]]:
+        if self._tool_catalog_cache is not None and not force:
+            return self._tool_catalog_cache
 
+        catalog: list[dict[str, str]] = []
         if self.plugin_registry is not None:
             try:
                 await self.plugin_registry.ensure_setup()
@@ -454,18 +471,15 @@ class UniversalToolSurface:
             tools_map = getattr(self.plugin_registry, "_tools", {}) or {}
             for name, spec in sorted(tools_map.items()):
                 desc = str(getattr(spec, "description", "") or "")
-                hay = f"{name} {desc}".lower()
-                if q and q not in hay:
-                    continue
                 sig_parts = []
                 try:
-                    for pname, param in inspect.signature(spec.handler).parameters.items():
+                    for pname in inspect.signature(spec.handler).parameters:
                         if pname in {"self", "approved"}:
                             continue
                         sig_parts.append(pname)
                 except (TypeError, ValueError):
                     pass
-                matches.append({
+                catalog.append({
                     "name": name,
                     "signature": f"{name}({', '.join(sig_parts[:5])})",
                     "description": desc[:100],
@@ -484,14 +498,25 @@ class UniversalToolSurface:
                     continue
                 sname = str(meta.get("name") or d.name)
                 sdesc = str(meta.get("description") or "")
-                if q and q not in f"{sname} {sdesc}".lower():
-                    continue
-                matches.append({
+                catalog.append({
                     "name": f"skill.{sname}",
                     "signature": f"skill.{sname}(**kwargs)",
                     "description": sdesc[:100],
                 })
 
+        self._tool_catalog_cache = catalog
+        return catalog
+
+    async def _exec_discover_tools(self, query: str = "") -> dict[str, Any]:
+        catalog = await self._build_tool_catalog(force=False)
+        q = query.strip().lower()
+        if not q:
+            matches = catalog
+        else:
+            matches = [
+                item for item in catalog
+                if q in f"{item['name']} {item['description']}".lower()
+            ]
         return {
             "ok": True,
             "query": query,
@@ -530,6 +555,7 @@ class UniversalToolSurface:
             "safety_scan": "passed",
         }
         (target_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        self._tool_catalog_cache = None
         return {"ok": True, "name": clean, "sha256": digest, "path": str(target_dir / "skill.py")}
 
     def _exec_memory_op(self, *, action: str, query_or_fact: str, session_id: str) -> dict[str, Any]:

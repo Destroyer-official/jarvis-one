@@ -1286,7 +1286,7 @@ async def chat(req: ChatRequest, request: Request):
 
 @router.post("/api/chat/stream")
 async def chat_stream(req: ChatRequest):
-    """Stream the assistant response as SSE (generated once, then chunked)."""
+    """Stream tool badges and response tokens via SSE."""
     policy_response = _unverifiable_absence_response(req.message)
     if policy_response is not None:
         async def policy_event_generator():
@@ -1295,6 +1295,34 @@ async def chat_stream(req: ChatRequest):
             yield f"data: {json.dumps({'type': 'done', 'memories_used': 0, 'backend': req.backend, 'available': True, 'degraded_reason': None})}\n\n"
 
         return StreamingResponse(policy_event_generator(), media_type="text/event-stream")
+
+    mode = str(req.mode or "chat").strip().lower()
+    unified_agent = get_unified_agent()
+    if mode == "auto" and not req.direct_chat and unified_agent is not None:
+        async def unified_event_generator():
+            queue: asyncio.Queue[Optional[dict[str, Any]]] = asyncio.Queue()
+
+            async def _cb(ev: dict[str, Any]) -> None:
+                await queue.put(ev)
+
+            yield f"data: {json.dumps({'type': 'start', 'session_id': req.session_id, 'backend': unified_agent.model, 'available': True})}\n\n"
+
+            async def _runner():
+                try:
+                    return await unified_agent.run(req.message, session_id=req.session_id, stream_cb=_cb)
+                finally:
+                    await queue.put(None)
+
+            task = asyncio.create_task(_runner())
+            while True:
+                ev = await queue.get()
+                if ev is None:
+                    break
+                yield f"data: {json.dumps(ev, default=str)}\n\n"
+            res = await task
+            yield f"data: {json.dumps({'type': 'done', 'run_id': res.run_id, 'backend': res.backend, 'model': res.model, 'available': res.available, 'steps': res.steps, 'timings': res.timings, 'response': res.response})}\n\n"
+
+        return StreamingResponse(unified_event_generator(), media_type="text/event-stream")
 
     memory = get_memory()
 
@@ -1328,6 +1356,46 @@ async def chat_stream(req: ChatRequest):
         yield f"data: {json.dumps({'type': 'done', 'memories_used': len(memories), 'backend': result['backend'], 'available': result['available'], 'degraded_reason': result['degraded_reason']})}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@router.post("/api/agent/resume/{run_id}")
+async def unified_agent_resume(run_id: str):
+    """Resume or inspect a durable UnifiedAgent run from its WAL SQLite checkpoint."""
+    uni = get_unified_agent()
+    if uni is None:
+        raise HTTPException(status_code=503, detail="UnifiedAgent not initialized")
+    res = await uni.resume(run_id)
+    return {
+        "run_id": res.run_id,
+        "session_id": res.session_id,
+        "response": res.response,
+        "available": res.available,
+        "degraded_reason": res.degraded_reason,
+        "steps": res.steps,
+        "timings": res.timings,
+    }
+
+
+@router.post("/api/flows/run/{flow_name}")
+async def run_deterministic_flow(flow_name: str, escalate: bool = False):
+    """Execute a deterministic zero-LLM HEARTBEAT.md Flow."""
+    runner = _state.get("flow_runner")
+    if runner is None:
+        from jarvis_one.platform.flows import FlowRunner
+
+        runner = FlowRunner()
+    res = await runner.run_flow(flow_name, escalate=escalate)
+    return {
+        "name": res.name,
+        "ok": res.ok,
+        "anomaly": res.anomaly,
+        "detail": res.detail,
+        "duration_ms": res.duration_ms,
+        "llm_calls": res.llm_calls,
+        "escalated": res.escalated,
+        "escalation_response": res.escalation_response,
+        "data": res.data,
+    }
 
 
 @router.post("/api/agent/run")
