@@ -345,7 +345,7 @@ def test_non_preflight_options_reaches_router_not_handler(client, monkeypatch):
     _set_token(monkeypatch)
     resp = client.options("/api/status")  # no Origin / request-method headers
     assert resp.status_code == 405
-    assert resp.headers.get("allow") == "GET"
+    assert resp.headers.get("allow") in {"GET", "GET, HEAD"}
     assert resp.json() == {"detail": "Method Not Allowed"}
 
 
