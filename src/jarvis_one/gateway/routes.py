@@ -1332,7 +1332,7 @@ async def chat_stream(req: ChatRequest):
                     break
                 yield f"data: {json.dumps(ev, default=str)}\n\n"
             res = await task
-            yield f"data: {json.dumps({'type': 'done', 'run_id': res.run_id, 'backend': res.backend, 'model': res.model, 'available': res.available, 'thinking': res.thinking, 'steps': res.steps, 'timings': res.timings, 'response': res.response})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'run_id': res.run_id, 'backend': res.backend, 'model': res.model, 'available': res.available, 'thinking': res.thinking, 'steps': res.steps, 'trace': res.trace, 'timings': res.timings, 'response': res.response})}\n\n"
 
         return StreamingResponse(unified_event_generator(), media_type="text/event-stream")
 

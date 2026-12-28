@@ -663,6 +663,20 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); box-sha
 .step-row.failed { border-color: rgba(239, 68, 68, 0.45); }
 .step-row.running { border-color: var(--accent); box-shadow: 0 0 10px rgba(56, 232, 255, 0.16); }
 .step-row.awaiting_approval { border-color: var(--warn); }
+.step-row.blocked { border-color: rgba(245, 158, 11, 0.55); }
+.step-row.error { border-color: rgba(239, 68, 68, 0.55); }
+.thinking-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  background: rgba(245, 158, 11, 0.05);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.thinking-box .think-line { color: #fde68a; margin-bottom: 2px; }
 .step-row-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .step-row details { margin-top: 4px; }
 .step-row summary { cursor: pointer; color: var(--muted); font-size: 9px; }

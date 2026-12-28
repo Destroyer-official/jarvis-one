@@ -410,11 +410,13 @@ function buildStepRow(step) {
   row.append(head);
 
   const det = node("details");
-  if (step.status === "failed" || step.error) det.open = true;
-  det.append(node("summary", "", step.error ? "Error, arguments & output" : "Inspect arguments & output"));
+  if (step.status === "failed" || step.status === "error" || step.status === "blocked" || step.error) det.open = true;
+  det.append(node("summary", "", step.error || step.reason ? "Error / Block, arguments & output" : `Inspect arguments & output${step.duration_ms ? ` (${step.duration_ms} ms)` : ""}`));
   const body = { arguments: step.arguments || {} };
   if (step.error) body.error = step.error;
+  if (step.reason) body.reason = step.reason;
   if (step.result !== undefined && step.result !== null) body.result = step.result;
+  else if (step.output_preview) body.output_preview = step.output_preview;
   det.append(node("pre", "", prettyJson(body)));
   row.append(det);
   return row;
@@ -656,8 +658,9 @@ function addChatBubble(role, text, meta = {}) {
   head.append(node("strong", "", role === "user" ? "YOU" : "JARVIS ONE"));
   const tags = node("span", "msg-tags");
   if (meta.backend) tags.append(node("span", "badge hot", meta.backend));
-  if (meta.model) tags.append(node("span", "badge", meta.model));
+  if (meta.model && meta.model !== meta.backend) tags.append(node("span", "badge", meta.model));
   if (meta.duration_ms) tags.append(node("span", "badge ok", fmtMs(meta.duration_ms)));
+  if (meta.cache_n !== undefined && meta.cache_n !== null) tags.append(node("span", "badge", `KV ${meta.cache_n}`));
   if (meta.sent_at) tags.append(node("span", "muted", fmtTime(meta.sent_at)));
   head.append(tags);
   msg.append(head);
@@ -668,7 +671,8 @@ function addChatBubble(role, text, meta = {}) {
 
   if (meta.thinking) {
     const td = node("details", "thought-details");
-    td.append(node("summary", "", "AI Thinking / Reasoning"));
+    td.open = true;
+    td.append(node("summary", "", "AI Thinking & Live Reasoning"));
     td.append(node("pre", "", meta.thinking));
     msg.append(td);
   }
@@ -692,6 +696,8 @@ async function sendChat(text) {
   const mode = $("#mode-select")?.value || "auto";
   const backend = $("#backend-select")?.value || null;
   const directChat = Boolean($("#direct-chat-toggle")?.checked);
+  const planOnly = Boolean($("#plan-only-toggle")?.checked);
+  const effort = $("#effort-select")?.value || "fast";
   const autoCaution = Boolean($("#auto-caution-toggle")?.checked);
   const t0 = performance.now();
   const sentAt = new Date().toISOString();
@@ -708,6 +714,8 @@ async function sendChat(text) {
       message,
       mode,
       direct_chat: directChat,
+      plan_only: planOnly,
+      effort,
       backend: backend || undefined,
       auto_approve_caution: autoCaution,
       approved_dangerous: autoCaution,
@@ -728,6 +736,8 @@ async function sendChat(text) {
           const thinkBox = node("div", "thinking-box mono");
           const badgeBar = node("div", "worklist-box");
           pending.msg.append(thinkBox, badgeBar);
+          const transcript = $("#transcript");
+          const liveRows = new Map();
           while (true) {
             const { value, done } = await reader.read();
             if (done) break;
@@ -743,18 +753,25 @@ async function sendChat(text) {
                   if (tText) {
                     liveThinking.push(tText);
                     setLiveStatus(tText.slice(0, 70));
-                    thinkBox.append(node("div", "muted", `💭 ${tText}`));
+                    thinkBox.append(node("div", "think-line", `💭 ${tText}`));
                     setCoreState("thinking", "THINKING", `TURN ${ev.turn || 1}`, "CHANNEL: WEB", `MODEL: ${(backend || "AUTO").toUpperCase()}`, tText, { in: "done", route: "done", think: "active" });
                   }
                 } else if (ev.type === "tool_start") {
-                  const argsPreview = ev.arguments ? JSON.stringify(ev.arguments).slice(0, 90) : "";
+                  const argsPreview = ev.arguments ? JSON.stringify(ev.arguments).slice(0, 100) : "";
                   setLiveStatus(`Running ${ev.tool}…`);
-                  badgeBar.append(node("div", "muted mono", `⏳ Running ${ev.tool}(${argsPreview})…`));
+                  const row = node("div", "step-row running");
+                  row.append(node("div", "step-row-head mono", `⏳ Running ${ev.tool}(${argsPreview})…`));
+                  liveRows.set(ev.step || `${ev.tool}-${liveRows.size}`, row);
+                  badgeBar.append(row);
                   setCoreState("thinking", "EXECUTING", ev.tool.toUpperCase(), "CHANNEL: WEB", `MODEL: ${(backend || "AUTO").toUpperCase()}`, `${ev.tool} ${argsPreview}`, { in: "done", route: "done", think: "done", exec: "active" });
                 } else if (ev.type === "tool_done") {
-                  const tag = ev.blocked ? "BLOCKED" : (ev.ok ? "Done" : "Error");
-                  const prev = ev.output_preview ? ` — ${String(ev.output_preview).slice(0, 120)}` : "";
-                  badgeBar.append(node("div", "muted mono", `✓ ${ev.tool}: ${tag} (${ev.duration_ms} ms)${prev}`));
+                  const tag = ev.blocked ? "BLOCKED" : (ev.ok ? "DONE" : "ERROR");
+                  const prev = ev.output_preview ? `\n${String(ev.output_preview).slice(0, 180)}` : "";
+                  const row = liveRows.get(ev.step) || node("div", "step-row");
+                  row.className = `step-row ${ev.blocked ? "blocked" : (ev.ok ? "done" : "error")}`;
+                  row.replaceChildren(node("div", "step-row-head mono", `✓ ${ev.tool}: ${tag} (${ev.duration_ms} ms)`));
+                  if (prev) row.append(node("pre", "", prev.trim()));
+                  if (!row.parentNode) badgeBar.append(row);
                 } else if (ev.type === "token") {
                   streamedText += ev.text || "";
                   pending.bodySlot.textContent = streamedText;
@@ -762,6 +779,7 @@ async function sendChat(text) {
                 } else if (ev.type === "done") {
                   data = ev;
                 }
+                if (transcript) transcript.scrollTop = transcript.scrollHeight;
               } catch {}
             }
           }
@@ -778,8 +796,9 @@ async function sendChat(text) {
       backend: data.backend,
       model: data.model,
       duration_ms: elapsed,
+      cache_n: data.timings?.llm_cache_n,
       sent_at: data.replied_at || new Date().toISOString(),
-      steps: data.steps || [],
+      steps: (Array.isArray(data.trace) && data.trace.length ? data.trace : data.steps) || [],
       thinking: data.thinking || liveThinking.join("\n"),
       degraded_reason: data.degraded_reason || "",
       error: data.available === false,
