@@ -87,11 +87,12 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "discover_tools",
-            "description": "Search available plugin, browser, desktop, MCP, and skill tools by keyword.",
+            "description": "Search plugins, MCPs, SKILL.md skills, web macros, and GUI FSMs (query), or inspect exact usage/schema (name).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Keyword filter (empty = list all)"}
+                    "query": {"type": "string", "description": "Keyword filter (empty = summary/list)"},
+                    "name": {"type": "string", "description": "Exact tool/skill/macro name for full SKILL.md or schema"},
                 },
             },
         },
@@ -161,12 +162,14 @@ class UniversalToolSurface:
         self.plugin_registry = plugin_registry
         self.memory = memory
         self.skills_dir = Path(skills_dir) if skills_dir else (REPO_ROOT / "skills" / "learned")
+        self.web_macros_dir = REPO_ROOT / "skills" / "web_macros"
+        self.gui_fsm_dir = REPO_ROOT / "skills" / "gui_fsm"
         self._event_loop = event_loop
         self._bridge_server: Optional[_BridgeTCPServer] = None
         self._bridge_port: int = 0
         self._bridge_token: str = secrets.token_hex(16)
         self._bridge_lock = threading.Lock()
-        self._tool_catalog_cache: Optional[list[dict[str, str]]] = None
+        self._tool_catalog_cache: Optional[list[dict[str, Any]]] = None
 
     async def warmup(self) -> dict[str, Any]:
         """Pre-warm shell/python workers and build the in-memory discover_tools catalog."""
@@ -243,6 +246,8 @@ class UniversalToolSurface:
             tool_name=tool_name,
             arguments=dict(kwargs),
         )
+        if tool_name.startswith(("browser_", "mcp.playwright.", "web_macro.")):
+            ctx.metadata["untrusted_web"] = True
         decision, ctx = self.hooks.run_pre_tool_call(ctx)
         if not decision.allow:
             return {"ok": False, "blocked": True, "reason": decision.reason, "code": decision.code}
@@ -252,8 +257,30 @@ class UniversalToolSurface:
                 action = "recall" if tool_name.endswith("recall") else "save"
                 q = str(ctx.arguments.get("query") or ctx.arguments.get("fact") or ctx.arguments.get("query_or_fact") or "")
                 res = self._exec_memory_op(action=action, query_or_fact=q, session_id=session_id)
-            elif self._run_learned_skill_if_exists(tool_name, ctx.arguments) is not None:
-                res = self._run_learned_skill_if_exists(tool_name, ctx.arguments)
+            elif tool_name.startswith("browser_") or tool_name.startswith("mcp.playwright."):
+                from .playwright_mcp import handle_browser_tool
+
+                pw_name = tool_name.removeprefix("mcp.playwright.")
+                coro = handle_browser_tool(pw_name, ctx.arguments)
+                if self._event_loop is not None and self._event_loop.is_running():
+                    fut = asyncio.run_coroutine_threadsafe(coro, self._event_loop)
+                    res = fut.result(timeout=60.0)
+                else:
+                    res = asyncio.run(coro)
+            elif tool_name.startswith("gui_fsm."):
+                slug = tool_name.removeprefix("gui_fsm.")
+                fsm_path = self.gui_fsm_dir / f"{slug}.json"
+                if not fsm_path.is_file():
+                    return {"ok": False, "error": f"gui_fsm not found: {slug}"}
+                res = json.loads(fsm_path.read_text(encoding="utf-8"))
+            elif tool_name.startswith("web_macro."):
+                slug = tool_name.removeprefix("web_macro.")
+                macro_path = self.web_macros_dir / f"{slug}.json"
+                if not macro_path.is_file():
+                    return {"ok": False, "error": f"web_macro not found: {slug}"}
+                res = json.loads(macro_path.read_text(encoding="utf-8"))
+            elif (skill_res := self._run_learned_skill_if_exists(tool_name, ctx.arguments)) is not None:
+                res = skill_res
             elif self.plugin_registry is not None:
                 coro = self.plugin_registry.run_tool(tool_name, **ctx.arguments)
                 if self._event_loop is not None and self._event_loop.is_running():
@@ -349,7 +376,10 @@ class UniversalToolSurface:
                     run_id=run_id or "universal",
                 )
             elif tool_name == "discover_tools":
-                res = await self._exec_discover_tools(str(args.get("query") or ""))
+                res = await self._exec_discover_tools(
+                    query=str(args.get("query") or ""),
+                    name=str(args.get("name") or ""),
+                )
             elif tool_name == "forge_skill":
                 res = await asyncio.to_thread(
                     self._exec_forge_skill,
@@ -458,11 +488,13 @@ class UniversalToolSurface:
 
         return {"ok": False, "error": f"unsupported file_op action: {action}"}
 
-    async def _build_tool_catalog(self, *, force: bool = False) -> list[dict[str, str]]:
+    async def _build_tool_catalog(self, *, force: bool = False) -> list[dict[str, Any]]:
         if self._tool_catalog_cache is not None and not force:
             return self._tool_catalog_cache
 
-        catalog: list[dict[str, str]] = []
+        catalog: list[dict[str, Any]] = []
+
+        # 1. Plugins
         if self.plugin_registry is not None:
             try:
                 await self.plugin_registry.ensure_setup()
@@ -480,48 +512,154 @@ class UniversalToolSurface:
                 except (TypeError, ValueError):
                     pass
                 catalog.append({
+                    "kind": "plugin",
                     "name": name,
                     "signature": f"{name}({', '.join(sig_parts[:5])})",
                     "description": desc[:100],
+                    "params": sig_parts,
                 })
 
+        # 2. MCP Tools (Playwright 22 tools, Brain MCP, codebase-memory-mcp)
+        try:
+            from .playwright_mcp import _TOOLS as _PW_TOOLS
+
+            for t in _PW_TOOLS:
+                schema = getattr(t, "inputSchema", None) or getattr(t, "input_schema", None) or {}
+                props = list((schema.get("properties") or {}).keys()) if isinstance(schema, dict) else []
+                catalog.append({
+                    "kind": "mcp",
+                    "name": f"mcp.playwright.{t.name}",
+                    "signature": f"{t.name}({', '.join(props[:5])})",
+                    "description": str(getattr(t, "description", "") or "")[:100],
+                    "schema": schema,
+                })
+        except Exception:  # noqa: BLE001
+            pass
+
+        for mcp_name, mcp_sig, mcp_desc in (
+            ("mcp.brain.recall", "mcp.brain.recall(query)", "Recall cross-session facts from Brain MCP"),
+            ("mcp.brain.remember", "mcp.brain.remember(user_input, assistant_response)", "Save turn to Brain MCP"),
+            ("mcp.codebase_memory.search_graph", "mcp.codebase_memory.search_graph(name_pattern)", "Search indexed codebase symbols"),
+            ("mcp.codebase_memory.trace_call_path", "mcp.codebase_memory.trace_call_path(function_name)", "Trace callers/callees in codebase"),
+        ):
+            catalog.append({"kind": "mcp", "name": mcp_name, "signature": mcp_sig, "description": mcp_desc})
+
+        # 3. Agentic Skills (skills/learned/*/SKILL.md and/or skill.py)
         if self.skills_dir.is_dir():
             for d in sorted(self.skills_dir.iterdir()):
                 if not d.is_dir():
                     continue
+                skill_md = d / "SKILL.md"
                 manifest_p = d / "manifest.json"
-                if not manifest_p.is_file():
-                    continue
+                sdesc = ""
+                if manifest_p.is_file():
+                    try:
+                        meta = json.loads(manifest_p.read_text(encoding="utf-8"))
+                        sdesc = str(meta.get("description") or "")
+                    except Exception:
+                        pass
+                if not sdesc and skill_md.is_file():
+                    for ln in skill_md.read_text(encoding="utf-8", errors="replace").splitlines():
+                        ln_s = ln.strip().lstrip("#").strip()
+                        if ln_s and not ln_s.startswith("---"):
+                            sdesc = ln_s[:100]
+                            break
+                if skill_md.is_file() or manifest_p.is_file():
+                    catalog.append({
+                        "kind": "skill",
+                        "name": f"skill.{d.name}",
+                        "signature": f"skill.{d.name}(**kwargs)",
+                        "description": sdesc[:100],
+                        "skill_md_path": str(skill_md) if skill_md.is_file() else "",
+                    })
+
+        # 4. 0-LLM Web Macros (skills/web_macros/)
+        if self.web_macros_dir.is_dir():
+            for p in sorted(self.web_macros_dir.iterdir()):
+                if p.suffix.lower() in {".json", ".py"} and p.is_file():
+                    catalog.append({
+                        "kind": "web_macro",
+                        "name": f"web_macro.{p.stem}",
+                        "signature": f"web_macro.{p.stem}()",
+                        "description": f"0-LLM saved Web Macro ({p.name})",
+                        "path": str(p),
+                    })
+
+        # 5. 0-LLM PreAct GUI FSMs (skills/gui_fsm/)
+        if self.gui_fsm_dir.is_dir():
+            for p in sorted(self.gui_fsm_dir.glob("*.json")):
+                desc = f"0-LLM PreAct GUI FSM ({p.stem})"
+                slots: list[str] = []
                 try:
-                    meta = json.loads(manifest_p.read_text(encoding="utf-8"))
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    desc = str(data.get("goal_pattern") or data.get("name") or desc)[:100]
+                    slots = list(data.get("slot_names") or [])
                 except Exception:
-                    continue
-                sname = str(meta.get("name") or d.name)
-                sdesc = str(meta.get("description") or "")
+                    pass
                 catalog.append({
-                    "name": f"skill.{sname}",
-                    "signature": f"skill.{sname}(**kwargs)",
-                    "description": sdesc[:100],
+                    "kind": "gui_fsm",
+                    "name": f"gui_fsm.{p.stem}",
+                    "signature": f"gui_fsm.{p.stem}({', '.join(slots)})",
+                    "description": desc,
+                    "path": str(p),
                 })
 
         self._tool_catalog_cache = catalog
         return catalog
 
-    async def _exec_discover_tools(self, query: str = "") -> dict[str, Any]:
+    async def _exec_discover_tools(self, query: str = "", name: str = "") -> dict[str, Any]:
         catalog = await self._build_tool_catalog(force=False)
+        target_name = name.strip().lower()
+        if target_name:
+            hit = next(
+                (
+                    item for item in catalog
+                    if item["name"].lower() == target_name
+                    or item["name"].lower().endswith(f".{target_name}")
+                    or target_name in item["name"].lower()
+                ),
+                None,
+            )
+            if hit is None:
+                return {"ok": False, "error": f"tool/skill not found: {name}"}
+            detail: dict[str, Any] = {
+                "ok": True,
+                "kind": hit["kind"],
+                "name": hit["name"],
+                "signature": hit["signature"],
+                "description": hit["description"],
+                "usage": f"jarvis.call({hit['name']!r}, ...)",
+            }
+            if hit.get("schema"):
+                detail["schema"] = hit["schema"]
+            if hit.get("params"):
+                detail["params"] = hit["params"]
+            if hit.get("skill_md_path") and Path(hit["skill_md_path"]).is_file():
+                detail["skill_md"] = Path(hit["skill_md_path"]).read_text(encoding="utf-8", errors="replace")[:950]
+            return detail
+
         q = query.strip().lower()
+        by_layer: dict[str, int] = {}
+        for item in catalog:
+            by_layer[item["kind"]] = by_layer.get(item["kind"], 0) + 1
+
         if not q:
             matches = catalog
         else:
             matches = [
                 item for item in catalog
-                if q in f"{item['name']} {item['description']}".lower()
+                if q in f"{item['kind']} {item['name']} {item['description']}".lower()
             ]
+        compact = [
+            {"kind": m["kind"], "name": m["name"], "signature": m["signature"], "description": m["description"]}
+            for m in matches[:25]
+        ]
         return {
             "ok": True,
             "query": query,
+            "by_layer": by_layer,
             "count": len(matches),
-            "tools": matches[:25],
+            "tools": compact,
         }
 
     def _exec_forge_skill(self, *, name: str, description: str, code: str) -> dict[str, Any]:
@@ -555,8 +693,18 @@ class UniversalToolSurface:
             "safety_scan": "passed",
         }
         (target_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        (target_dir / "SKILL.md").write_text(
+            f"# {clean}\n\n{manifest['description']}\n\n## Usage\n```python\njarvis.call('skill.{clean}', ...)\n```\n",
+            encoding="utf-8",
+        )
         self._tool_catalog_cache = None
-        return {"ok": True, "name": clean, "sha256": digest, "path": str(target_dir / "skill.py")}
+        return {
+            "ok": True,
+            "name": clean,
+            "sha256": digest,
+            "path": str(target_dir / "skill.py"),
+            "invoke": f"jarvis.call('skill.{clean}', ...)",
+        }
 
     def _exec_memory_op(self, *, action: str, query_or_fact: str, session_id: str) -> dict[str, Any]:
         if self.memory is None:
@@ -566,11 +714,20 @@ class UniversalToolSurface:
         if act == "recall":
             recall_kwargs: dict[str, Any] = {"cross_session": True, "top_k": 5}
             try:
-                if "rerank" in inspect.signature(self.memory.recall).parameters:
+                sig_params = inspect.signature(self.memory.recall).parameters
+                if "rerank" in sig_params:
                     recall_kwargs["rerank"] = False
+                if "tier" in sig_params:
+                    # Fast SQLite core/episodic lookup first (< 50 ms)
+                    fast_items = self.memory.recall(session_id, text, tier="core", **recall_kwargs)
+                    if fast_items:
+                        items = fast_items
+                    else:
+                        items = self.memory.recall(session_id, text, **recall_kwargs)
+                else:
+                    items = self.memory.recall(session_id, text, **recall_kwargs)
             except (TypeError, ValueError):
-                pass
-            items = self.memory.recall(session_id, text, **recall_kwargs)
+                items = self.memory.recall(session_id, text, **recall_kwargs)
             out = [
                 getattr(it, "summary", None) or getattr(it, "content", str(it))
                 for it in (items or [])

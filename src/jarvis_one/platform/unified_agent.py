@@ -255,7 +255,7 @@ class UnifiedAgent:
 
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
-            self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=10.0))
+            self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0))
         return self._http_client
 
     def clear_session(self, session_id: str) -> None:

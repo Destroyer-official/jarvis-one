@@ -2206,6 +2206,23 @@ class WhatsAppBridgePlugin(JarvisPlugin):
         fallback_chat_on_chat_intent: bool = False,
     ) -> Optional[dict[str, Any]]:
         orch = self._get_orchestrator()
+        if not is_group and not str(goal).strip().startswith("/"):
+            try:
+                from jarvis_one.gateway.state import get_unified_agent  # noqa: PLC0415
+
+                uni = get_unified_agent()
+                if uni is not None and (orch is None or type(orch).__module__ == "jarvis_one.platform.orchestrator"):
+                    sid = self._session_id(sender_norm, chat_id)
+                    uni_res = await uni.run(goal, session_id=sid)
+                    return {
+                        "reply": str(getattr(uni_res, "response", "") or "Done."),
+                        "decision": "do_unified",
+                        "outcome": "ok" if getattr(uni_res, "available", True) else "error",
+                        "detail": None,
+                        "extra": {"run_id": getattr(uni_res, "run_id", None), "unified": True},
+                    }
+            except Exception:  # noqa: BLE001
+                pass
         if orch is None:
             if fallback_chat_on_chat_intent:
                 return None

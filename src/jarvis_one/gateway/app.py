@@ -672,6 +672,7 @@ async def lifespan(app: FastAPI):
         goal_worker = GoalQueueWorker(
             goal_queue,
             orchestrator=orchestrator,
+            unified_agent=_state.get("unified_agent"),
             events=events,
             notify_fn=_notify_hud,
         )

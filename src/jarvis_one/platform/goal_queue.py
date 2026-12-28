@@ -213,6 +213,7 @@ class GoalQueueWorker:
         queue: DurableGoalQueue,
         *,
         orchestrator: Any = None,
+        unified_agent: Any = None,
         events: Any = None,
         poll_seconds: float = 3.0,
         notify_fn: Optional[Callable[[dict[str, Any]], Any]] = None,
@@ -223,6 +224,7 @@ class GoalQueueWorker:
     ) -> None:
         self.queue = queue
         self.orchestrator = orchestrator
+        self.unified_agent = unified_agent
         self.events = events
         self.poll_seconds = max(0.2, float(poll_seconds))
         self.notify_fn = notify_fn
@@ -282,30 +284,46 @@ class GoalQueueWorker:
         if item is None:
             return None
         gid = item["goal_id"]
-        if self.orchestrator is None:
+        if self.unified_agent is None and self.orchestrator is None:
             self.queue.fail(gid, "orchestrator unavailable", retry=False)
             updated = self.queue.get(gid)
             if updated:
                 await self._dispatch_notifications(updated)
             return updated
         try:
-            self.queue.update_progress(gid, "Executing via WorklistOrchestrator")
-            run = await self.orchestrator.run(
-                item["goal"],
-                session_id=item["session_id"],
-                auto_approve_caution=True,
-            )
-            payload = run.to_dict() if hasattr(run, "to_dict") else {"final_answer": str(run)}
-            run_id = str(payload.get("run_id") or "")
-            if payload.get("status") == "failed":
-                errs = "; ".join(str(e) for e in (payload.get("errors") or [])) or "run failed"
-                self.queue.fail(gid, errs, retry=True)
+            if self.unified_agent is not None and not str(item["goal"]).strip().startswith("/"):
+                self.queue.update_progress(gid, "Executing via UnifiedAgent")
+                uni_res = await self.unified_agent.run(
+                    item["goal"],
+                    session_id=item["session_id"],
+                )
+                run_id = str(getattr(uni_res, "run_id", "") or "")
+                if not getattr(uni_res, "available", True):
+                    self.queue.fail(gid, str(getattr(uni_res, "degraded_reason", "run failed") or "run failed"), retry=True)
+                else:
+                    self.queue.complete(gid, {
+                        "run_id": run_id,
+                        "status": "completed",
+                        "final_answer": str(getattr(uni_res, "response", "") or "")[:1500],
+                    }, run_id=run_id)
             else:
-                self.queue.complete(gid, {
-                    "run_id": run_id,
-                    "status": payload.get("status"),
-                    "final_answer": str(payload.get("final_answer") or "")[:1500],
-                }, run_id=run_id)
+                self.queue.update_progress(gid, "Executing via WorklistOrchestrator")
+                run = await self.orchestrator.run(
+                    item["goal"],
+                    session_id=item["session_id"],
+                    auto_approve_caution=True,
+                )
+                payload = run.to_dict() if hasattr(run, "to_dict") else {"final_answer": str(run)}
+                run_id = str(payload.get("run_id") or "")
+                if payload.get("status") == "failed":
+                    errs = "; ".join(str(e) for e in (payload.get("errors") or [])) or "run failed"
+                    self.queue.fail(gid, errs, retry=True)
+                else:
+                    self.queue.complete(gid, {
+                        "run_id": run_id,
+                        "status": payload.get("status"),
+                        "final_answer": str(payload.get("final_answer") or "")[:1500],
+                    }, run_id=run_id)
         except Exception as exc:  # noqa: BLE001
             self.queue.fail(gid, f"{type(exc).__name__}: {exc}", retry=True)
 
