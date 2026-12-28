@@ -1,0 +1,17 @@
+# JARVIS ONE — Autonomous Cron & Trigger Jobs (IST / Asia/Kolkata)
+jobs:
+  - id: system_health_watch
+    schedule: "*/15 * * * *"
+    flow: service_health
+    prompt: "Check service health and report only if an anomaly is found."
+    enabled: true
+    budget_s: 20
+    notify: ["hud"]
+
+  - id: resource_guard_watch
+    schedule: "*/10 * * * *"
+    flow: resource_watch
+    prompt: "Check RAM and disk usage and alert only if threshold exceeded."
+    enabled: true
+    budget_s: 20
+    notify: ["hud"]

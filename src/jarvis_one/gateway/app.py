@@ -486,11 +486,13 @@ async def lifespan(app: FastAPI):
 
     try:
         import asyncio as _asyncio
+        from jarvis_one.platform.cron_engine import CronEngine, PeakShiftLock
         from jarvis_one.platform.flows import FlowRunner
         from jarvis_one.platform.hooks import build_default_hook_engine
         from jarvis_one.platform.unified_agent import UnifiedAgent
         from jarvis_one.platform.universal_tools import UniversalToolSurface
 
+        peak_shift = PeakShiftLock()
         hooks = build_default_hook_engine(events=events)
         tool_surface = UniversalToolSurface(
             hooks=hooks,
@@ -503,12 +505,49 @@ async def lifespan(app: FastAPI):
             hooks=hooks,
             memory=memory,
             events=events,
+            peak_shift=peak_shift,
         )
-        _state["unified_agent"] = unified_agent
-        _state["flow_runner"] = FlowRunner(
+        flow_runner = FlowRunner(
             escalate_fn=lambda msg: unified_agent.run(msg, session_id="heartbeat")
         )
+
+        async def _cron_notify(record: dict[str, Any]) -> None:
+            channels = record.get("notify") or ["hud"]
+            if "hud" in channels:
+                try:
+                    await manager.broadcast("hud:owner", {"type": "cron_event", **record})
+                except Exception:
+                    pass
+                try:
+                    _state.setdefault("proactive_alerts", []).append({
+                        "title": f"Cron: {record.get('job_id')}",
+                        "message": record.get("summary", ""),
+                        "status": record.get("status"),
+                        "run_id": record.get("run_id"),
+                    })
+                except Exception:
+                    pass
+            if "whatsapp" in channels:
+                try:
+                    wa_send = plugin_registry.tools.get("whatsapp.send") if hasattr(plugin_registry, "tools") else None
+                    if wa_send is not None and callable(wa_send.handler):
+                        await wa_send.handler(message=f"[CRON {record.get('job_id')}] {record.get('summary', '')}")
+                except Exception:
+                    pass
+
+        cron_engine = CronEngine(
+            flow_runner=flow_runner,
+            unified_agent=unified_agent,
+            peak_shift=peak_shift,
+            notify_cb=_cron_notify,
+        )
+        tool_surface.cron_engine = cron_engine
+        _state["unified_agent"] = unified_agent
+        _state["flow_runner"] = flow_runner
+        _state["cron_engine"] = cron_engine
         if not os.environ.get("PYTEST_CURRENT_TEST"):
+            cron_engine.start()
+
             async def _prewarm_slot0() -> None:
                 try:
                     info = await unified_agent.prewarm_kv_slot0()

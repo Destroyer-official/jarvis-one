@@ -421,6 +421,44 @@ def decide_ssrf_guard(ctx: HookContext) -> HookDecision:
     return HookDecision(allow=True)
 
 
+def decide_plan_only_guard(ctx: HookContext) -> HookDecision:
+    """Block mutating actions when plan_only=True is active."""
+    if not ctx.metadata.get("plan_only"):
+        return HookDecision(allow=True)
+    tool = ctx.tool_name
+    args = ctx.arguments or {}
+    if tool in {"forge_skill", "cron.add", "cron.toggle", "cron.delete"}:
+        return HookDecision(
+            allow=False,
+            reason=f"plan_only_guard: {tool} is blocked in read-only Plan mode.",
+            code="plan_only_blocked",
+        )
+    if tool == "file_op" and str(args.get("action") or "").lower() != "read":
+        return HookDecision(
+            allow=False,
+            reason="plan_only_guard: file_op write/edit/delete is blocked in read-only Plan mode.",
+            code="plan_only_blocked",
+        )
+    if tool == "memory_op" and str(args.get("action") or "").lower() == "save":
+        return HookDecision(
+            allow=False,
+            reason="plan_only_guard: memory_op(save) is blocked in read-only Plan mode.",
+            code="plan_only_blocked",
+        )
+    if tool in {"shell", "codemode"}:
+        payload = str(args.get("command") or args.get("code") or "")
+        if re.search(
+            r"(?i)\b(remove-item|set-content|out-file|add-content|write_text|write_bytes|unlink|rmtree|mkdir|touch)\b",
+            payload,
+        ):
+            return HookDecision(
+                allow=False,
+                reason="plan_only_guard: mutating shell/Python operations are blocked in read-only Plan mode.",
+                code="plan_only_blocked",
+            )
+    return HookDecision(allow=True)
+
+
 # ── Built-in Transform Filters ───────────────────────────────────────────────
 
 
@@ -485,6 +523,7 @@ def build_default_hook_engine(
     engine = HookEngine()
 
     # Decide gates (blocking)
+    engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_plan_only_guard, name="plan_only_guard", priority=5)
     engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_fixtures_guard, name="fixtures_guard", priority=10)
     engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_smart_delete_guard, name="smart_delete_guard", priority=20)
     engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_ssrf_guard, name="ssrf_guard", priority=30)

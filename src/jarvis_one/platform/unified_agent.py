@@ -284,6 +284,7 @@ class UnifiedAgent:
         memory: Any = None,
         events: Any = None,
         checkpoints: Optional[AgentCheckpointStore] = None,
+        peak_shift: Any = None,
         llama_swap_url: str = DEFAULT_LLAMA_SWAP_URL,
         model: str = DEFAULT_MODEL,
         max_turns: int = DEFAULT_MAX_TURNS,
@@ -295,6 +296,7 @@ class UnifiedAgent:
         self.memory = memory
         self.events = events
         self.checkpoints = checkpoints or AgentCheckpointStore()
+        self.peak_shift = peak_shift
         self.llama_swap_url = llama_swap_url.rstrip("/")
         self.model = model
         self.max_turns = max(1, int(max_turns))
@@ -324,27 +326,15 @@ class UnifiedAgent:
             return self._canonical_prefix
 
         soul = _load_soul_markdown(self.soul_path)
-        facts_block = "\n\n## Core User Identity\n- User: Shantanu (Windows 11 PC, pwsh 7.7.1, Python)"
-        if self.memory is not None:
-            try:
-                items = self.memory.recall(
-                    "default",
-                    "Shantanu core user profile preferences",
-                    cross_session=True,
-                    top_k=3,
-                    rerank=False,
-                )
-                lines = []
-                for it in items or []:
-                    txt = str(getattr(it, "summary", None) or getattr(it, "content", "") or "").strip()
-                    if txt and "shantanu" not in txt.lower()[:20]:
-                        lines.append(f"- {txt[:120]}")
-                if lines:
-                    facts_block += "\n" + "\n".join(lines[:3])
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("Frozen session facts recall skipped: %s", exc)
+        user_p = CONFIG_DIR / "USER.md"
+        mem_p = CONFIG_DIR / "MEMORY.md"
+        user_txt = user_p.read_text(encoding="utf-8").strip()[:1375] if user_p.is_file() else "## Core User Identity\n- User: Shantanu (Windows 11 PC, pwsh 7.7.1, Python)"
+        mem_txt = mem_p.read_text(encoding="utf-8").strip()[:2200] if mem_p.is_file() else ""
+        parts = [soul, user_txt]
+        if mem_txt:
+            parts.append(mem_txt)
 
-        prefix = f"{soul}{facts_block}"
+        prefix = "\n\n".join(parts)
         ctx = HookContext(
             point=HookPoint.SESSION_START,
             session_id=session_id,
@@ -403,6 +393,8 @@ class UnifiedAgent:
         self,
         messages: list[dict[str, Any]],
         tools: Optional[list[dict[str, Any]]],
+        *,
+        max_tokens: int = 1536,
     ) -> dict[str, Any]:
         sanitized = _sanitize_messages_for_llm(messages)
         if self._llm_call is not None:
@@ -412,7 +404,7 @@ class UnifiedAgent:
             "model": self.model,
             "messages": sanitized,
             "temperature": 0.25,
-            "max_tokens": 1536,
+            "max_tokens": int(max_tokens),
             "stream": False,
             "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": False},
@@ -450,39 +442,58 @@ class UnifiedAgent:
         message: str,
         *,
         session_id: str = "default",
+        plan_only: bool = False,
+        effort: str = "fast",
         stream_cb: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
     ) -> UnifiedRunResult:
         """Execute one user turn through the unified native tool-calling loop."""
-        run_id = f"uni-{uuid.uuid4().hex[:10]}"
-        prefix = self._get_or_create_session_prefix(session_id, run_id)
-        history = self._session_histories.setdefault(session_id, [])
-        if len(history) > 12:
-            history = history[-12:]
-            self._session_histories[session_id] = history
+        is_fg = not str(session_id or "").startswith("cron:")
+        if is_fg and self.peak_shift is not None:
+            self.peak_shift.enter()
+        try:
+            run_id = f"uni-{uuid.uuid4().hex[:10]}"
+            prefix = self._get_or_create_session_prefix(session_id, run_id)
+            history = self._session_histories.setdefault(session_id, [])
+            if len(history) > 12:
+                history = history[-12:]
+                self._session_histories[session_id] = history
 
-        messages: list[dict[str, Any]] = [{"role": "system", "content": prefix}]
-        messages.extend(history)
-        messages.append({"role": "user", "content": str(message)})
+            messages: list[dict[str, Any]] = [{"role": "system", "content": prefix}]
+            messages.extend(history)
+            user_content = str(message)
+            if plan_only:
+                user_content = "[READ-ONLY PLAN MODE: inspect and plan only; do not mutate files or state.]\n" + user_content
+            messages.append({"role": "user", "content": user_content})
 
-        pre_ctx = HookContext(
-            point=HookPoint.PRE_TURN,
-            session_id=session_id,
-            run_id=run_id,
-            messages=messages,
-        )
-        pre_ctx = self.hooks.run_transform(pre_ctx)
-        self.hooks.run_inspect(pre_ctx)
-        messages = pre_ctx.messages
+            pre_ctx = HookContext(
+                point=HookPoint.PRE_TURN,
+                session_id=session_id,
+                run_id=run_id,
+                messages=messages,
+            )
+            pre_ctx = self.hooks.run_transform(pre_ctx)
+            self.hooks.run_inspect(pre_ctx)
+            messages = pre_ctx.messages
 
-        return await self._execute_loop(
-            run_id=run_id,
-            session_id=session_id,
-            user_message=str(message),
-            messages=messages,
-            steps=[],
-            start_turn=0,
-            stream_cb=stream_cb,
-        )
+            eff = str(effort or "fast").strip().lower()
+            turn_cap = self.max_turns if eff == "deep" else min(5, self.max_turns)
+            tok_cap = 2048 if eff == "deep" else 1536
+
+            return await self._execute_loop(
+                run_id=run_id,
+                session_id=session_id,
+                user_message=str(message),
+                messages=messages,
+                steps=[],
+                start_turn=0,
+                max_turns=turn_cap,
+                max_tokens=tok_cap,
+                plan_only=bool(plan_only),
+                stream_cb=stream_cb,
+            )
+        finally:
+            if is_fg and self.peak_shift is not None:
+                self.peak_shift.exit()
 
     async def resume(
         self,
@@ -533,6 +544,9 @@ class UnifiedAgent:
         messages: list[dict[str, Any]],
         steps: list[dict[str, Any]],
         start_turn: int,
+        max_turns: Optional[int] = None,
+        max_tokens: int = 1536,
+        plan_only: bool = False,
         stream_cb: Optional[Callable[[dict[str, Any]], Awaitable[None]]],
     ) -> UnifiedRunResult:
         sent_at = _now_iso()
@@ -546,9 +560,10 @@ class UnifiedAgent:
         seen_calls: set[tuple[str, str]] = set()
         dup_streak = 0
         thinking_lines: list[str] = []
+        effective_max_turns = max_turns or self.max_turns
 
         try:
-            for turn_idx in range(start_turn, self.max_turns):
+            for turn_idx in range(start_turn, effective_max_turns):
                 total_chars = sum(len(json.dumps(m, default=str)) for m in messages)
                 if total_chars > COMPACTION_CHAR_THRESHOLD:
                     comp_ctx = HookContext(
@@ -566,7 +581,7 @@ class UnifiedAgent:
                     await stream_cb({"type": "thinking", "turn": turn_idx + 1, "text": turn_think})
 
                 llm_t0 = time.perf_counter()
-                data = await self._call_llm(messages, UNIVERSAL_TOOL_SCHEMAS)
+                data = await self._call_llm(messages, UNIVERSAL_TOOL_SCHEMAS, max_tokens=max_tokens)
                 llm_wall_ms += (time.perf_counter() - llm_t0) * 1000.0
 
                 timings = data.get("timings") if isinstance(data, dict) else None
@@ -674,6 +689,7 @@ class UnifiedAgent:
                         args,
                         session_id=session_id,
                         run_id=run_id,
+                        plan_only=plan_only,
                     )
                     step_ms = round((time.perf_counter() - step_t0) * 1000.0, 2)
                     ok = bool(obs.get("ok", True)) and not bool(obs.get("blocked"))

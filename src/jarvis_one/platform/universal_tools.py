@@ -11,7 +11,9 @@ Exposes ONLY 6 compact tool schemas (<= 700 tokens total) to the unified loop:
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import difflib
 import hashlib
 import inspect
 import json
@@ -35,6 +37,82 @@ from .warm_workers import WarmPythonWorker, WarmShellWorker
 logger = logging.getLogger(__name__)
 
 _SKILL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,48}$")
+_WMIC_RE = re.compile(r"(?i)\b(wmic|get-wmiobject)\b")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+_MEM_INJECTION_RE = re.compile(
+    r"(?i)(?:ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+system\s+prompt|"
+    r"</?system>|override\s+(?:all\s+)?instructions|you\s+are\s+now\s+dan)"
+)
+_MEM_SECRET_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
+    r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}|JARVIS_GATEWAY_TOKEN\s*=)"
+)
+
+
+def scan_memory_write(text: str) -> tuple[bool, str]:
+    """Hermes-style deterministic write-path security scanner for memory_op(save)."""
+    raw = str(text or "")
+    if _ZERO_WIDTH_RE.search(raw):
+        return False, "memory_write_blocked: hidden/zero-width Unicode characters are forbidden"
+    if _MEM_INJECTION_RE.search(raw):
+        return False, "memory_write_blocked: prompt-injection pattern detected"
+    if _MEM_SECRET_RE.search(raw):
+        return False, "memory_write_blocked: credential/secret pattern detected"
+    return True, ""
+
+
+def validate_codemode_ast(
+    code: str,
+    known_tools: Optional[set[str]] = None,
+) -> tuple[bool, str, str]:
+    """EMNLP 2026 AST pre-execution validator + escaped-newline auto-repair (< 2ms)."""
+    text = str(code or "")
+    if not text.strip():
+        return False, text, "codemode code must not be empty"
+
+    # Auto-repair literal escaped \n multiline strings (arXiv:2608.06370 failure mode)
+    if "\n" not in text and "\\n" in text:
+        candidate = text.replace("\\n", "\n").replace("\\t", "\t")
+        try:
+            ast.parse(candidate)
+            text = candidate
+        except SyntaxError:
+            pass
+
+    if _WMIC_RE.search(text):
+        return (
+            False,
+            text,
+            "Windows 11 removed wmic/Get-WmiObject; use Get-CimInstance or Get-Counter '\\GPU Engine(*)\\Utilization Percentage'.",
+        )
+
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        return False, text, f"AST SyntaxError at line {exc.lineno}: {exc.msg}"
+
+    if known_tools:
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "call"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "jarvis"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                tname = node.args[0].value.strip()
+                if tname not in known_tools and not tname.startswith(("memory.", "cron.")):
+                    # Also allow bare browser_* if mcp.playwright.browser_* is in catalog
+                    if f"mcp.playwright.{tname}" in known_tools:
+                        continue
+                    suggestions = difflib.get_close_matches(tname, sorted(known_tools), n=3, cutoff=0.45)
+                    hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else " Run discover_tools() to see valid names."
+                    return False, text, f"Unknown jarvis.call tool {tname!r}.{hint}"
+
+    return True, text, ""
 
 UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -167,6 +245,7 @@ class UniversalToolSurface:
         undo_journal: Optional[UndoJournal] = None,
         plugin_registry: Any = None,
         memory: Any = None,
+        cron_engine: Any = None,
         skills_dir: Optional[Path] = None,
         event_loop: Optional[asyncio.AbstractEventLoop] = None,
     ) -> None:
@@ -176,6 +255,7 @@ class UniversalToolSurface:
         self.undo_journal = undo_journal or UndoJournal()
         self.plugin_registry = plugin_registry
         self.memory = memory
+        self.cron_engine = cron_engine
         self.skills_dir = Path(skills_dir) if skills_dir else (REPO_ROOT / "skills" / "learned")
         self.web_macros_dir = REPO_ROOT / "skills" / "web_macros"
         self.gui_fsm_dir = REPO_ROOT / "skills" / "gui_fsm"
@@ -272,6 +352,8 @@ class UniversalToolSurface:
                 action = "recall" if tool_name.endswith("recall") else "save"
                 q = str(ctx.arguments.get("query") or ctx.arguments.get("fact") or ctx.arguments.get("query_or_fact") or "")
                 res = self._exec_memory_op(action=action, query_or_fact=q, session_id=session_id)
+            elif tool_name.startswith("cron."):
+                res = self._dispatch_cron_tool(tool_name, ctx.arguments)
             elif tool_name.startswith("browser_") or tool_name.startswith("mcp.playwright."):
                 from .playwright_mcp import handle_browser_tool
 
@@ -337,6 +419,7 @@ class UniversalToolSurface:
         *,
         session_id: str = "default",
         run_id: str = "",
+        plan_only: bool = False,
     ) -> dict[str, Any]:
         """Execute one of the 6 universal tools with full Inspect/Decide/Transform hooks."""
         if self._event_loop is None:
@@ -351,6 +434,7 @@ class UniversalToolSurface:
             run_id=run_id,
             tool_name=tool_name,
             arguments=dict(arguments or {}),
+            metadata={"plan_only": bool(plan_only)},
         )
         decision, ctx = self.hooks.run_pre_tool_call(ctx)
         if not decision.allow:
@@ -374,12 +458,19 @@ class UniversalToolSurface:
                     cwd=str(REPO_ROOT),
                 )
             elif tool_name == "codemode":
-                res = await asyncio.to_thread(
-                    self._exec_codemode,
-                    str(args.get("code") or ""),
-                    session_id=session_id,
-                    run_id=run_id,
-                )
+                raw_code = str(args.get("code") or "")
+                catalog = await self._build_tool_catalog(force=False)
+                known = {item["name"] for item in catalog}
+                ok_ast, repaired_code, ast_err = validate_codemode_ast(raw_code, known_tools=known)
+                if not ok_ast:
+                    res = {"ok": False, "error": ast_err}
+                else:
+                    res = await asyncio.to_thread(
+                        self._exec_codemode,
+                        repaired_code,
+                        session_id=session_id,
+                        run_id=run_id,
+                    )
             elif tool_name == "file_op":
                 res = await asyncio.to_thread(
                     self._exec_file_op,
@@ -561,8 +652,13 @@ class UniversalToolSurface:
             ("mcp.brain.remember", "mcp.brain.remember(user_input, assistant_response)", "Save turn to Brain MCP"),
             ("mcp.codebase_memory.search_graph", "mcp.codebase_memory.search_graph(name_pattern)", "Search indexed codebase symbols"),
             ("mcp.codebase_memory.trace_call_path", "mcp.codebase_memory.trace_call_path(function_name)", "Trace callers/callees in codebase"),
+            ("cron.list", "cron.list()", "List autonomous cron jobs"),
+            ("cron.add", "cron.add(job_id, schedule, prompt, flow='', notify=['hud'])", "Create or update a recurring cron job"),
+            ("cron.toggle", "cron.toggle(job_id, enabled=True)", "Enable or disable a cron job"),
+            ("cron.delete", "cron.delete(job_id)", "Delete a cron job"),
+            ("cron.run_now", "cron.run_now(job_id)", "Trigger a cron job immediately in an isolated session"),
         ):
-            catalog.append({"kind": "mcp", "name": mcp_name, "signature": mcp_sig, "description": mcp_desc})
+            catalog.append({"kind": "mcp" if mcp_name.startswith("mcp.") else "plugin", "name": mcp_name, "signature": mcp_sig, "description": mcp_desc})
 
         # 3. Agentic Skills (skills/learned/*/SKILL.md and/or skill.py)
         if self.skills_dir.is_dir():
@@ -754,6 +850,9 @@ class UniversalToolSurface:
             ]
             return {"ok": True, "action": "recall", "count": len(out), "memories": out}
         if act == "save":
+            safe_ok, safe_reason = scan_memory_write(text)
+            if not safe_ok:
+                return {"ok": False, "blocked": True, "error": safe_reason, "reason": safe_reason}
             self.memory.remember(
                 session_id=session_id,
                 user_input=text,
@@ -762,6 +861,36 @@ class UniversalToolSurface:
             )
             return {"ok": True, "action": "save", "saved": text}
         return {"ok": False, "error": f"unsupported memory_op action: {action}"}
+
+    def _dispatch_cron_tool(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if self.cron_engine is None:
+            return {"ok": False, "error": "cron_engine unavailable"}
+        act = tool_name.removeprefix("cron.")
+        if act == "list":
+            return {"ok": True, "jobs": self.cron_engine.list_jobs()}
+        if act == "add":
+            return self.cron_engine.add_job(
+                job_id=str(args.get("job_id") or args.get("id") or ""),
+                schedule=str(args.get("schedule") or "*/15 * * * *"),
+                prompt=str(args.get("prompt") or ""),
+                flow=str(args.get("flow") or ""),
+                notify=args.get("notify") or ["hud"],
+                enabled=bool(args.get("enabled", True)),
+                budget_s=int(args.get("budget_s") or 20),
+            )
+        if act == "toggle":
+            return self.cron_engine.toggle_job(
+                str(args.get("job_id") or args.get("id") or ""),
+                enabled=bool(args.get("enabled", True)),
+            )
+        if act == "delete":
+            return self.cron_engine.delete_job(str(args.get("job_id") or args.get("id") or ""))
+        if act == "run_now":
+            coro = self.cron_engine.trigger_job(str(args.get("job_id") or args.get("id") or ""))
+            if self._event_loop is not None and self._event_loop.is_running():
+                return asyncio.run_coroutine_threadsafe(coro, self._event_loop).result(timeout=45.0)
+            return asyncio.run(coro)
+        return {"ok": False, "error": f"unknown cron tool: {tool_name}"}
 
     async def _exec_web_search(self, *, query: str, max_results: int = 5) -> dict[str, Any]:
         q = str(query or "").strip()

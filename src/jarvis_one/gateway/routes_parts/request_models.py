@@ -13,6 +13,8 @@ class ChatRequest(BaseModel):
     backend: Optional[str] = None
     mode: str = "chat"  # chat | auto | agent
     direct_chat: bool = False
+    plan_only: bool = False
+    effort: str = "fast"  # fast | deep
     auto_approve_caution: bool = True
     approved_dangerous: bool = True
     temperature: float = Field(0.7, ge=0.0, le=2.0)

@@ -845,7 +845,12 @@ async def chat(req: ChatRequest, request: Request):
         and not is_mocked_test_double
     ):
         uni_res = await _run_with_cancel_and_deadline(
-            unified_agent.run(req.message, session_id=req.session_id),
+            unified_agent.run(
+                req.message,
+                session_id=req.session_id,
+                plan_only=req.plan_only,
+                effort=req.effort,
+            ),
             request,
             timeout_s=180.0,
             label="/api/chat unified",
@@ -1310,7 +1315,13 @@ async def chat_stream(req: ChatRequest):
 
             async def _runner():
                 try:
-                    return await unified_agent.run(req.message, session_id=req.session_id, stream_cb=_cb)
+                    return await unified_agent.run(
+                        req.message,
+                        session_id=req.session_id,
+                        plan_only=req.plan_only,
+                        effort=req.effort,
+                        stream_cb=_cb,
+                    )
                 finally:
                     await queue.put(None)
 
@@ -1397,6 +1408,54 @@ async def run_deterministic_flow(flow_name: str, escalate: bool = False):
         "escalation_response": res.escalation_response,
         "data": res.data,
     }
+
+
+@router.get("/api/crons")
+async def list_cron_jobs():
+    eng = _state.get("cron_engine")
+    if eng is None:
+        return {"ok": True, "jobs": [], "runs": []}
+    return {"ok": True, "jobs": eng.list_jobs(), "runs": eng.list_runs(limit=20)}
+
+
+@router.post("/api/crons")
+async def create_cron_job(payload: dict[str, Any]):
+    eng = _state.get("cron_engine")
+    if eng is None:
+        raise HTTPException(status_code=503, detail="CronEngine not initialized")
+    return eng.add_job(
+        job_id=str(payload.get("job_id") or payload.get("id") or ""),
+        schedule=str(payload.get("schedule") or "*/15 * * * *"),
+        prompt=str(payload.get("prompt") or ""),
+        flow=str(payload.get("flow") or ""),
+        notify=payload.get("notify") or ["hud"],
+        enabled=bool(payload.get("enabled", True)),
+        budget_s=int(payload.get("budget_s") or 20),
+    )
+
+
+@router.post("/api/crons/trigger/{job_id}")
+async def trigger_cron_job(job_id: str, respect_peak_shift: bool = True):
+    eng = _state.get("cron_engine")
+    if eng is None:
+        raise HTTPException(status_code=503, detail="CronEngine not initialized")
+    return await eng.trigger_job(job_id, trigger_type="webhook", respect_peak_shift=respect_peak_shift)
+
+
+@router.post("/api/crons/{job_id}/toggle")
+async def toggle_cron_job(job_id: str, enabled: bool = True):
+    eng = _state.get("cron_engine")
+    if eng is None:
+        raise HTTPException(status_code=503, detail="CronEngine not initialized")
+    return eng.toggle_job(job_id, enabled=enabled)
+
+
+@router.delete("/api/crons/{job_id}")
+async def delete_cron_job(job_id: str):
+    eng = _state.get("cron_engine")
+    if eng is None:
+        raise HTTPException(status_code=503, detail="CronEngine not initialized")
+    return eng.delete_job(job_id)
 
 
 @router.post("/api/agent/run")
