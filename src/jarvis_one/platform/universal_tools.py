@@ -128,6 +128,21 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "Search the live web for current prices, news, or docs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "max_results": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
 ]
 
 
@@ -393,6 +408,11 @@ class UniversalToolSurface:
                     action=str(args.get("action") or "recall"),
                     query_or_fact=str(args.get("query_or_fact") or ""),
                     session_id=session_id,
+                )
+            elif tool_name == "web_search":
+                res = await self._exec_web_search(
+                    query=str(args.get("query") or ""),
+                    max_results=int(args.get("max_results") or 5),
                 )
             else:
                 res = {"ok": False, "error": f"unknown universal tool: {tool_name}"}
@@ -742,3 +762,27 @@ class UniversalToolSurface:
             )
             return {"ok": True, "action": "save", "saved": text}
         return {"ok": False, "error": f"unsupported memory_op action: {action}"}
+
+    async def _exec_web_search(self, *, query: str, max_results: int = 5) -> dict[str, Any]:
+        q = str(query or "").strip()
+        if not q:
+            return {"ok": False, "error": "web_search query must not be empty"}
+        limit = max(1, min(10, int(max_results or 5)))
+        try:
+            from .research_swarm import ParallelSearchRouter
+
+            swarm = ParallelSearchRouter()
+            hits = await swarm.search_lane_c(q, "general", limit=limit)
+            if not hits:
+                hits = await swarm.search_lane_a(q, "general", limit=limit)
+            results = [
+                {
+                    "title": str(getattr(h, "title", "") or "")[:120],
+                    "url": str(getattr(h, "url", "") or ""),
+                    "snippet": str(getattr(h, "snippet", "") or "")[:220],
+                }
+                for h in (hits or [])[:limit]
+            ]
+            return {"ok": True, "query": q, "count": len(results), "stdout": json.dumps(results, ensure_ascii=False)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "query": q, "error": str(exc)}

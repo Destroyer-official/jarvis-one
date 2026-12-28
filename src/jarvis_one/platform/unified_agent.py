@@ -203,6 +203,56 @@ class AgentCheckpointStore:
             }
 
 
+def _sanitize_messages_for_llm(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure only index 0 has role=system and all tool_calls arguments are valid JSON objects."""
+    clean: list[dict[str, Any]] = []
+    for idx, m in enumerate(messages):
+        item = dict(m)
+        if idx > 0 and item.get("role") == "system":
+            item["role"] = "user"
+        if isinstance(item.get("tool_calls"), list):
+            fixed_tcs: list[dict[str, Any]] = []
+            for tc in item["tool_calls"]:
+                tc_copy = dict(tc)
+                fn = dict(tc_copy.get("function") or {})
+                raw_args = fn.get("arguments")
+                if isinstance(raw_args, dict):
+                    fn["arguments"] = json.dumps(raw_args, ensure_ascii=False)
+                elif isinstance(raw_args, str):
+                    try:
+                        parsed = json.loads(raw_args) if raw_args.strip() else {}
+                        fn["arguments"] = json.dumps(parsed if isinstance(parsed, dict) else {}, ensure_ascii=False)
+                    except json.JSONDecodeError:
+                        fn["arguments"] = "{}"
+                else:
+                    fn["arguments"] = "{}"
+                tc_copy["function"] = fn
+                fixed_tcs.append(tc_copy)
+            item["tool_calls"] = fixed_tcs
+        clean.append(item)
+    return clean
+
+
+def _parse_tool_call_args(raw_args: Any) -> tuple[dict[str, Any], bool]:
+    """Parse tool call arguments strictly as a JSON object; reject truncated/non-object payloads."""
+    if isinstance(raw_args, dict):
+        return raw_args, True
+    if isinstance(raw_args, str):
+        stripped = raw_args.strip()
+        if not stripped:
+            return {}, True
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                return parsed, True
+            return {}, False
+        except json.JSONDecodeError:
+            return {}, False
+    if raw_args is None:
+        return {}, True
+    return {}, False
+
+
 @dataclass
 class UnifiedRunResult:
     run_id: str
@@ -212,6 +262,7 @@ class UnifiedRunResult:
     model: str = DEFAULT_MODEL
     available: bool = True
     degraded_reason: Optional[str] = None
+    thinking: str = ""
     steps: list[dict[str, Any]] = field(default_factory=list)
     trace: list[dict[str, Any]] = field(default_factory=list)
     timings: dict[str, Any] = field(default_factory=dict)
@@ -249,6 +300,7 @@ class UnifiedAgent:
         self.max_turns = max(1, int(max_turns))
         self.soul_path = soul_path
         self._llm_call = llm_call
+        self._canonical_prefix: Optional[str] = None
         self._session_prefixes: dict[str, str] = {}
         self._session_histories: dict[str, list[dict[str, Any]]] = {}
         self._http_client: Optional[httpx.AsyncClient] = None
@@ -263,17 +315,20 @@ class UnifiedAgent:
         self._session_histories.pop(session_id, None)
 
     def _get_or_create_session_prefix(self, session_id: str, run_id: str) -> str:
-        """Build & freeze SOUL.md + core user facts once per session at token 0."""
+        """Build & freeze canonical SOUL.md + core user facts once at token 0 for KV cache reuse."""
         cached = self._session_prefixes.get(session_id)
         if cached is not None:
             return cached
+        if self._canonical_prefix is not None:
+            self._session_prefixes[session_id] = self._canonical_prefix
+            return self._canonical_prefix
 
         soul = _load_soul_markdown(self.soul_path)
-        facts_block = ""
+        facts_block = "\n\n## Core User Identity\n- User: Shantanu (Windows 11 PC, pwsh 7.7.1, Python)"
         if self.memory is not None:
             try:
                 items = self.memory.recall(
-                    session_id,
+                    "default",
                     "Shantanu core user profile preferences",
                     cross_session=True,
                     top_k=3,
@@ -282,10 +337,10 @@ class UnifiedAgent:
                 lines = []
                 for it in items or []:
                     txt = str(getattr(it, "summary", None) or getattr(it, "content", "") or "").strip()
-                    if txt:
+                    if txt and "shantanu" not in txt.lower()[:20]:
                         lines.append(f"- {txt[:120]}")
                 if lines:
-                    facts_block = "\n\n## Core User Facts\n" + "\n".join(lines[:3])
+                    facts_block += "\n" + "\n".join(lines[:3])
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Frozen session facts recall skipped: %s", exc)
 
@@ -299,6 +354,7 @@ class UnifiedAgent:
         ctx = self.hooks.run_transform(ctx)
         self.hooks.run_inspect(ctx)
         prefix = str(ctx.metadata.get("prefix") or prefix)
+        self._canonical_prefix = prefix
         self._session_prefixes[session_id] = prefix
         return prefix
 
@@ -348,14 +404,15 @@ class UnifiedAgent:
         messages: list[dict[str, Any]],
         tools: Optional[list[dict[str, Any]]],
     ) -> dict[str, Any]:
+        sanitized = _sanitize_messages_for_llm(messages)
         if self._llm_call is not None:
-            return await self._llm_call(messages, tools)
+            return await self._llm_call(sanitized, tools)
 
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": sanitized,
             "temperature": 0.25,
-            "max_tokens": 768,
+            "max_tokens": 1536,
             "stream": False,
             "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": False},
@@ -367,6 +424,17 @@ class UnifiedAgent:
         client = self._get_http_client()
         url = f"{self.llama_swap_url}/chat/completions"
         resp = await client.post(url, json=payload)
+        if resp.status_code == 500 and len(sanitized) > 2:
+            # 1-retry sanitizer: prune malformed intermediate tool turns and retry once cleanly
+            pruned = [sanitized[0]]
+            for m in sanitized[-2:]:
+                if m.get("role") == "user":
+                    pruned.append(m)
+            if len(pruned) == 1:
+                pruned.append({"role": "user", "content": "Please continue and summarize the answer."})
+            retry_payload = dict(payload)
+            retry_payload["messages"] = pruned
+            resp = await client.post(url, json=retry_payload)
         resp.raise_for_status()
         return resp.json()
 
@@ -477,6 +545,7 @@ class UnifiedAgent:
         final_text = ""
         seen_calls: set[tuple[str, str]] = set()
         dup_streak = 0
+        thinking_lines: list[str] = []
 
         try:
             for turn_idx in range(start_turn, self.max_turns):
@@ -490,6 +559,11 @@ class UnifiedAgent:
                     )
                     comp_ctx = self.hooks.run_transform(comp_ctx)
                     messages = _compact_history_in_place(comp_ctx.messages)
+
+                turn_think = f"Turn {turn_idx + 1}: reasoning with {self.model}..."
+                thinking_lines.append(turn_think)
+                if stream_cb is not None:
+                    await stream_cb({"type": "thinking", "turn": turn_idx + 1, "text": turn_think})
 
                 llm_t0 = time.perf_counter()
                 data = await self._call_llm(messages, UNIVERSAL_TOOL_SCHEMAS)
@@ -513,28 +587,63 @@ class UnifiedAgent:
                             await stream_cb({"type": "token", "text": final_text[i : i + 48]})
                     break
 
+                if content:
+                    thinking_lines.append(content[:300])
+                    if stream_cb is not None:
+                        await stream_cb({"type": "thinking", "turn": turn_idx + 1, "text": content[:300]})
+
+                sanitized_tcs: list[dict[str, Any]] = []
+                parsed_tcs: list[tuple[str, str, dict[str, Any], bool]] = []
+                for tc in tool_calls:
+                    tc_id = str(tc.get("id") or f"call_{uuid.uuid4().hex[:8]}")
+                    fn = dict(tc.get("function") or {})
+                    tool_name = str(fn.get("name") or "").strip()
+                    args, args_valid = _parse_tool_call_args(fn.get("arguments"))
+                    fn["arguments"] = json.dumps(args, ensure_ascii=False)
+                    sanitized_tcs.append({
+                        "id": tc_id,
+                        "type": str(tc.get("type") or "function"),
+                        "function": fn,
+                    })
+                    parsed_tcs.append((tc_id, tool_name, args, args_valid))
+
                 messages.append({
                     "role": "assistant",
                     "content": content or "",
-                    "tool_calls": tool_calls,
+                    "tool_calls": sanitized_tcs,
                 })
 
-                for tc in tool_calls:
-                    tc_id = str(tc.get("id") or f"call_{uuid.uuid4().hex[:8]}")
-                    fn = tc.get("function") or {}
-                    tool_name = str(fn.get("name") or "").strip()
-                    raw_args = fn.get("arguments")
-                    if isinstance(raw_args, str):
-                        try:
-                            args = json.loads(raw_args) if raw_args.strip() else {}
-                        except json.JSONDecodeError:
-                            args = {"_raw": raw_args}
-                    elif isinstance(raw_args, dict):
-                        args = raw_args
-                    else:
-                        args = {}
-
+                for tc_id, tool_name, args, args_valid in parsed_tcs:
                     step_id = len(steps) + 1
+                    if not args_valid:
+                        trunc_err = (
+                            "Tool call JSON was truncated; write a concise script <= 20 lines "
+                            "or use web_search / discover_tools."
+                        )
+                        thinking_lines.append(f"Step {step_id} ({tool_name}): truncated tool-call JSON rejected")
+                        step_record = {
+                            "id": step_id,
+                            "turn": turn_idx + 1,
+                            "tool": tool_name,
+                            "arguments": {},
+                            "status": "error",
+                            "ok": False,
+                            "blocked": False,
+                            "duration_ms": 0.0,
+                            "reason": trunc_err,
+                        }
+                        steps.append(step_record)
+                        trace.append({**step_record, "output_preview": trunc_err})
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "content": json.dumps({"ok": False, "error": trunc_err}),
+                        })
+                        if len(parsed_tcs) == 1:
+                            messages = compact_failed_branch(messages, tool_name=tool_name, reason=trunc_err)
+                        if stream_cb is not None:
+                            await stream_cb({"type": "tool_done", **step_record, "output_preview": trunc_err})
+                        continue
                     call_sig = (tool_name, json.dumps(args, sort_keys=True, default=str))
                     if call_sig in seen_calls:
                         dup_streak += 1
@@ -716,6 +825,7 @@ class UnifiedAgent:
             backend=self.model,
             model=self.model,
             available=True,
+            thinking="\n".join(thinking_lines),
             steps=steps,
             trace=trace,
             timings={

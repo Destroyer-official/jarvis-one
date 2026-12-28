@@ -714,6 +714,7 @@ async function sendChat(text) {
     };
 
     let data = null;
+    const liveThinking = [];
     if (mode === "auto" && !directChat && typeof fetch === "function") {
       try {
         const headers = { "Content-Type": "application/json" };
@@ -724,8 +725,9 @@ async function sendChat(text) {
           const decoder = new TextDecoder();
           let buf = "";
           let streamedText = "";
+          const thinkBox = node("div", "thinking-box mono");
           const badgeBar = node("div", "worklist-box");
-          pending.msg.append(badgeBar);
+          pending.msg.append(thinkBox, badgeBar);
           while (true) {
             const { value, done } = await reader.read();
             if (done) break;
@@ -736,15 +738,27 @@ async function sendChat(text) {
               if (!part.startsWith("data: ")) continue;
               try {
                 const ev = JSON.parse(part.slice(6));
-                if (ev.type === "tool_start") {
+                if (ev.type === "thinking") {
+                  const tText = String(ev.text || "").trim();
+                  if (tText) {
+                    liveThinking.push(tText);
+                    setLiveStatus(tText.slice(0, 70));
+                    thinkBox.append(node("div", "muted", `💭 ${tText}`));
+                    setCoreState("thinking", "THINKING", `TURN ${ev.turn || 1}`, "CHANNEL: WEB", `MODEL: ${(backend || "AUTO").toUpperCase()}`, tText, { in: "done", route: "done", think: "active" });
+                  }
+                } else if (ev.type === "tool_start") {
+                  const argsPreview = ev.arguments ? JSON.stringify(ev.arguments).slice(0, 90) : "";
                   setLiveStatus(`Running ${ev.tool}…`);
-                  badgeBar.append(node("div", "muted mono", `⏳ Running ${ev.tool}…`));
+                  badgeBar.append(node("div", "muted mono", `⏳ Running ${ev.tool}(${argsPreview})…`));
+                  setCoreState("thinking", "EXECUTING", ev.tool.toUpperCase(), "CHANNEL: WEB", `MODEL: ${(backend || "AUTO").toUpperCase()}`, `${ev.tool} ${argsPreview}`, { in: "done", route: "done", think: "done", exec: "active" });
                 } else if (ev.type === "tool_done") {
                   const tag = ev.blocked ? "BLOCKED" : (ev.ok ? "Done" : "Error");
-                  badgeBar.append(node("div", "muted mono", `✓ ${ev.tool}: ${tag} (${ev.duration_ms} ms)`));
+                  const prev = ev.output_preview ? ` — ${String(ev.output_preview).slice(0, 120)}` : "";
+                  badgeBar.append(node("div", "muted mono", `✓ ${ev.tool}: ${tag} (${ev.duration_ms} ms)${prev}`));
                 } else if (ev.type === "token") {
                   streamedText += ev.text || "";
                   pending.bodySlot.textContent = streamedText;
+                  setCoreState("thinking", "STREAMING", "RESPONDING", "CHANNEL: WEB", `MODEL: ${(backend || "AUTO").toUpperCase()}`, streamedText.slice(-140), { in: "done", route: "done", think: "done", exec: "done", out: "active" });
                 } else if (ev.type === "done") {
                   data = ev;
                 }
@@ -766,7 +780,7 @@ async function sendChat(text) {
       duration_ms: elapsed,
       sent_at: data.replied_at || new Date().toISOString(),
       steps: data.steps || [],
-      thinking: data.thinking || "",
+      thinking: data.thinking || liveThinking.join("\n"),
       degraded_reason: data.degraded_reason || "",
       error: data.available === false,
     });

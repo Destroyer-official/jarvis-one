@@ -111,3 +111,76 @@ def test_prewarm_kv_slot0_and_deterministic_flows(tmp_path: Path) -> None:
     f_res = asyncio.run(runner.run_flow("resource_watch", escalate=False))
     assert f_res.llm_calls == 0
     assert f_res.duration_ms < 500.0
+
+
+def test_ssrf_guard_allows_public_https_and_blocks_internal() -> None:
+    from jarvis_one.platform.hooks import HookContext, HookPoint, decide_ssrf_guard
+
+    for pub_url in ("https://example.com", "https://api.goldapi.org/api/XAU/USD"):
+        dec = decide_ssrf_guard(HookContext(
+            point=HookPoint.PRE_TOOL_CALL,
+            tool_name="codemode",
+            arguments={"code": f"import httpx\nhttpx.get('{pub_url}')"},
+        ))
+        assert dec.allow is True, f"Public URL {pub_url} wrongly blocked: {dec.reason}"
+
+    for bad_url in (
+        "http://127.0.0.1:8000",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://192.168.1.1/admin",
+    ):
+        dec = decide_ssrf_guard(HookContext(
+            point=HookPoint.PRE_TOOL_CALL,
+            tool_name="codemode",
+            arguments={"code": f"import httpx\nhttpx.get('{bad_url}')"},
+        ))
+        assert dec.allow is False, f"SSRF target {bad_url} should be blocked"
+        assert "fixtures" not in dec.reason.lower()
+
+
+def test_truncated_tool_call_rejected_and_history_sanitized(tmp_path: Path) -> None:
+    import json
+
+    seen_histories: list[list[dict]] = []
+    turn = {"n": 0}
+
+    async def _fake_llm(messages, tools):
+        seen_histories.append(messages)
+        turn["n"] += 1
+        if turn["n"] == 1:
+            return {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "tc_trunc",
+                            "type": "function",
+                            "function": {"name": "codemode", "arguments": '{"code": "import httpx; print('},
+                        }],
+                    }
+                }]
+            }
+        return {"choices": [{"message": {"role": "assistant", "content": "Recovered cleanly."}}]}
+
+    agent = UnifiedAgent(
+        checkpoints=AgentCheckpointStore(db_path=tmp_path / "ckpt.sqlite"),
+        llm_call=_fake_llm,
+    )
+    try:
+        res = asyncio.run(agent.run("fetch gold price", session_id="s-trunc"))
+        assert res.available is True
+        assert res.steps[0]["status"] == "error"
+        assert "truncated" in (res.steps[0].get("reason") or "").lower()
+        # History sent on turn 2 must have only 1 leading system message and valid JSON-object tool_calls
+        second_msgs = seen_histories[1]
+        assert sum(1 for m in second_msgs if m.get("role") == "system") == 1
+        assert second_msgs[0]["role"] == "system"
+        for m in second_msgs:
+            for tc in m.get("tool_calls") or []:
+                parsed = json.loads(tc["function"]["arguments"])
+                assert isinstance(parsed, dict)
+    finally:
+        agent.tools.close()
+        agent.tools.python_worker.stop()
+        agent.tools.shell_worker.stop()

@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 MAX_TOOL_STDOUT_CHARS = 1200
 
-_URL_RE = re.compile(r"https?://[^\s'\"<>)\]]+", re.IGNORECASE)
+_URL_RE = re.compile(r"https?://[^\s'\"<>)\]}]+", re.IGNORECASE)
 _FIXTURES_PATH_RE = re.compile(r"(?:^|[\\/])fixtures(?:[\\/]|$)", re.IGNORECASE)
 _EXTRA_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)\b(JARVIS_GATEWAY_TOKEN\s*[=:]\s*)([^\s'\"`]+)"), r"\1" + REDACTED),
@@ -40,7 +40,7 @@ _EXTRA_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"), REDACTED),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), REDACTED),
 )
-_WEB_TOOL_PREFIXES = ("browser.", "web.", "research.", "knowledge.", "playwright.")
+_WEB_TOOL_PREFIXES = ("browser.", "browser_", "mcp.playwright.", "web.", "web_", "research.", "knowledge.", "playwright.")
 _SMART_DELETE_EXEMPT_EXTS = frozenset({".tmp", ".temp", ".pyc", ".pyo"})
 _SMART_DELETE_CACHE_PARTS = frozenset({
     "__pycache__",
@@ -335,9 +335,21 @@ def decide_smart_delete_guard(ctx: HookContext) -> HookDecision:
     return HookDecision(allow=True)
 
 
+def _is_ssrf_blocked_ip(addr: Any) -> bool:
+    return bool(
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
 def decide_ssrf_guard(ctx: HookContext) -> HookDecision:
-    """Enforce SSRF protection on URL arguments and inline web-fetch calls."""
-    from .knowledge_ingestor import _validate_remote_url
+    """Enforce SSRF protection on internal/loopback/private/metadata targets while allowing public HTTPS/HTTP."""
+    import ipaddress
+    import socket
 
     tool = ctx.tool_name
     args = ctx.arguments or {}
@@ -355,29 +367,57 @@ def decide_ssrf_guard(ctx: HookContext) -> HookDecision:
             r"(?i)\b(invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget|requests\.|httpx\.|urllib\.|aiohttp\.)\b",
             payload,
         ):
-            urls.extend(_URL_RE.findall(payload))
+            for raw_u in _URL_RE.findall(payload):
+                urls.append(raw_u.rstrip(".,;:'\"`}])"))
             if "file://" in payload.lower():
                 return HookDecision(
                     allow=False,
-                    reason="SSRF guard: file:// scheme is blocked",
+                    reason="SSRF guard: file:// scheme is blocked; use public http/https URLs.",
                     code="ssrf_blocked",
                 )
 
     for url in urls:
         parsed = urlparse(url)
-        if parsed.scheme.lower() not in {"http", "https"}:
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
             return HookDecision(
                 allow=False,
-                reason=f"SSRF guard: unsupported scheme for {url}",
+                reason=f"SSRF guard: only public http/https URLs are allowed (got {url}).",
                 code="ssrf_blocked",
             )
-        err = _validate_remote_url(url)
-        if err is not None:
+        host = parsed.hostname.strip().lower().rstrip(".")
+        if (
+            host in {"localhost", "metadata.google.internal"}
+            or host.endswith((".localhost", ".local", ".internal"))
+        ):
             return HookDecision(
                 allow=False,
-                reason=f"SSRF guard: {err}",
+                reason=f"SSRF guard: internal/loopback/metadata host ({host}) is blocked; public internet HTTPS URLs are allowed.",
                 code="ssrf_blocked",
             )
+        try:
+            ip = ipaddress.ip_address(host)
+            if _is_ssrf_blocked_ip(ip):
+                return HookDecision(
+                    allow=False,
+                    reason=f"SSRF guard: private/loopback/link-local IP ({host}) is blocked; public internet HTTPS URLs are allowed.",
+                    code="ssrf_blocked",
+                )
+        except ValueError:
+            # Public domain name: check DNS only to catch rebinding to private/loopback IPs.
+            # Do NOT fail-block public domains if DNS is temporarily offline.
+            try:
+                port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                for info in infos:
+                    addr = ipaddress.ip_address(info[4][0].split("%", 1)[0])
+                    if _is_ssrf_blocked_ip(addr):
+                        return HookDecision(
+                            allow=False,
+                            reason=f"SSRF guard: domain {host} resolves to private/loopback IP ({addr}); blocked.",
+                            code="ssrf_blocked",
+                        )
+            except (OSError, ValueError):
+                pass
     return HookDecision(allow=True)
 
 

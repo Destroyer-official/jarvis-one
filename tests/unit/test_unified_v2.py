@@ -142,6 +142,7 @@ def test_universal_tool_schemas_compact_under_700_tokens() -> None:
         "discover_tools",
         "forge_skill",
         "memory_op",
+        "web_search",
     ]
     raw = json.dumps(UNIVERSAL_TOOL_SCHEMAS)
     approx_tokens = len(raw) / 3.5
