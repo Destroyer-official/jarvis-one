@@ -81,9 +81,10 @@ plugins:
     poll_seconds: 10
     history_size: 120
     notify_on_breach: true
+    notify_cooldown_seconds: 1800
     thresholds:
-      cpu_percent: 90
-      memory_percent: 90
+      cpu_percent: 95
+      memory_percent: 95
       disk_percent: 95
   system_watcher:
     enabled: false

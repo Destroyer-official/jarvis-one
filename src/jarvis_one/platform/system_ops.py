@@ -837,12 +837,14 @@ def notify(
     try:
         if system_name == "Windows":
             script = (
+                "$ErrorActionPreference = 'Stop'; "
                 "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null; "
                 "$template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
                 "[Windows.UI.Notifications.ToastTemplateType]::ToastText02); "
-                "$texts = $template.GetElementsByTagName('text'); "
-                f"$texts[0].AppendChild($template.CreateTextNode({_ps_quote(title)})) > $null; "
-                f"$texts[1].AppendChild($template.CreateTextNode({_ps_quote(message)})) > $null; "
+                "$t0 = $template.SelectSingleNode(\"//text[@id='1']\"); "
+                "$t1 = $template.SelectSingleNode(\"//text[@id='2']\"); "
+                f"$t0.AppendChild($template.CreateTextNode({_ps_quote(title)})) > $null; "
+                f"$t1.AppendChild($template.CreateTextNode({_ps_quote(message)})) > $null; "
                 "$toast = [Windows.UI.Notifications.ToastNotification]::new($template); "
                 "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('JARVIS ONE').Show($toast)"
             )

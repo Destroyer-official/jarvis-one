@@ -179,6 +179,28 @@ def test_clipboard_roundtrip_linux_fake(monkeypatch):
     assert read["text"] == "pasted text"
 
 
+def test_notify_windows_avoids_live_nodelist_bug():
+    captured = {}
+
+    def fake_runner(argv, **kwargs):
+        captured["argv"] = argv
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    result = system_ops.notify(
+        "JARVIS ONE system alert",
+        "memory_percent is at 96% (threshold 95%)",
+        system_name="Windows",
+        runner=fake_runner,
+    )
+    assert result["available"] is True
+    script = captured["argv"][-1]
+    assert "$ErrorActionPreference = 'Stop'" in script
+    assert "GetElementsByTagName('text')" not in script
+    assert "SelectSingleNode(\"//text[@id='1']\")" in script
+    assert "SelectSingleNode(\"//text[@id='2']\")" in script
+    assert "memory_percent is at 96% (threshold 95%)" in script
+
+
 def test_notify_darwin_escapes_quotes():
     captured = {}
 

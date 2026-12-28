@@ -156,7 +156,8 @@ class SystemMonitorPlugin(JarvisPlugin):
                         continue
                     self._last_notify[metric] = now
                     try:
-                        self.notify_fn(
+                        await asyncio.to_thread(
+                            self.notify_fn,
                             "JARVIS ONE system alert",
                             f"{metric} is at {breach['value']}% (threshold {breach['threshold']}%)",
                         )
@@ -182,6 +183,7 @@ class SystemMonitorPlugin(JarvisPlugin):
             "poll_seconds": self.poll_seconds,
             "thresholds": dict(self.thresholds),
             "notify_on_breach": self.notify_on_breach,
+            "notify_cooldown_seconds": self.notify_cooldown_seconds,
             "samples": len(self.history),
             "last_sample": last,
             "current_breaches": (last or {}).get("breaches", []),
