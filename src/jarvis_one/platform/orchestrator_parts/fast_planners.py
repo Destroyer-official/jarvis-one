@@ -249,12 +249,34 @@ def try_fast_plan(
         real_target = Path.home() / folder_key.capitalize() / fname
         return _make("system.mkdir", f"Create folder {fname} on {folder_key.capitalize()}", {"path": str(real_target)})
 
+    # Explicit read/print PowerShell command -> persistent pwsh 7.x worker (safety guard still enforced in tool)
+    ps_m = re.fullmatch(
+        r"(?:please\s+)?run\s+(?:powershell|pwsh)(?:\s+command)?\s+to\s+(?:print|output|show|get|echo)\s+([^\r\n;]+)",
+        raw_clean,
+        re.IGNORECASE,
+    )
+    if (
+        ps_m
+        and "system.shell" in by_name
+        and not re.search(r"\b(?:remove-item|del|rm|rmdir|erase|format|stop-process|taskkill|set-content|out-file|invoke-webrequest|iwr|iex|invoke-expression)\b", ps_m.group(1), re.I)
+    ):
+        expr = ps_m.group(1).strip()
+        cmd = expr if expr.lower().startswith(("get-", "write-", "select-", "measure-", "test-")) else f"Write-Output ({expr})"
+        return _make("system.shell", f"Run PowerShell: {expr[:48]}", {"command": cmd})
+
     # Screenshot
     if re.fullmatch(r"(?:please\s+)?(?:take\s+a\s+|capture\s+)?screenshot(?:\s+of\s+(?:my|the)\s+screen)?", text):
         return _make("automation.screenshot", "Take screenshot")
 
     if re.search(r"\b(create|write|run|execute|screenshot)\b", text):
         return None
+
+    # General installed apps inventory (handles "list the installed apps on my PC", etc.)
+    if re.fullmatch(
+        r"(?:please\s+)?(?:list|show|get|check|what\s+are)\s+(?:all\s+)?(?:the\s+)?(?:my\s+)?installed\s+(?:apps|applications|programs|software)(?:\s+(?:on|in)\s+(?:my|this)\s+(?:pc|computer|system|machine|laptop))?",
+        text,
+    ):
+        return _make("system.apps_installed", "List installed applications", {})
 
     if re.fullmatch(r"(?:check\s+|show\s+|get\s+)?windows\s+defender\s+status(?:\s+honestly)?", text):
         return _make("system.defender_status", "Check Windows Defender status")

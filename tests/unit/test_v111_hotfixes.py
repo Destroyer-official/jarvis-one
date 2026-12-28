@@ -74,3 +74,33 @@ def test_t15_codeact_prompt_preserves_json_keys_and_prefixes():
     src = Path(__file__).resolve().parents[2] / "src" / "jarvis_one" / "platform" / "orchestrator_parts" / "domain_fast_planners.py"
     text = src.read_text(encoding="utf-8")
     assert "Preserve exact requested JSON key names and string prefixes verbatim." in text
+    assert 'codeact_backend = "gguf-local" if use_4b else "gguf-coder"' in text
+
+
+def test_bilingual_routes_to_qwen_4b_first():
+    assert ModelRouter._CATEGORY_BACKEND_PREFERENCE["bilingual"][0] == "gguf-local"
+
+
+def test_t11_t12_deterministic_fast_plans():
+    from jarvis_one.platform.orchestrator_parts.fast_planners import try_fast_plan
+
+    by_name = {
+        "system.apps_installed": {"name": "system.apps_installed", "safety": "safe"},
+        "system.shell": {"name": "system.shell", "safety": "caution"},
+    }
+    res_apps = try_fast_plan("list the installed apps on my PC", by_name)
+    assert res_apps is not None and res_apps[1][0].tool == "system.apps_installed"
+
+    res_ps = try_fast_plan("run PowerShell to print $PSVersionTable.PSVersion.ToString()", by_name)
+    assert res_ps is not None and res_ps[1][0].tool == "system.shell"
+    assert "$PSVersionTable.PSVersion.ToString()" in res_ps[1][0].arguments["command"]
+
+    # Destructive commands must NEVER match the read/print PowerShell fast-path
+    assert try_fast_plan("run PowerShell to print Remove-Item foo.txt", by_name) is None
+
+
+def test_t20_repo_evidence_prioritizes_snake_case_symbols():
+    out = asyncio.run(routes._build_repository_evidence("Which file implements single_tool_fast_return in JARVIS ONE?"))
+    assert out is not None
+    assert "single_tool_fast_return" in out
+    assert "synthesis_and_verify.py" in out

@@ -75,7 +75,7 @@ class ModelRouter:
         "summary": ("gguf-lfm", "gguf-local", "gguf-fast", "gguf-brain"),
         "rewrite": ("gguf-lfm", "gguf-local", "gguf-fast", "gguf-brain"),
         "explain": ("gguf-lfm", "gguf-local", "gguf-fast", "gguf-brain"),
-        "bilingual": ("gguf-lfm", "gguf-local", "gguf-brain"),
+        "bilingual": ("gguf-local", "gguf-lfm", "gguf-brain"),
         "web_synthesis": ("gguf-lfm", "gguf-local", "gguf-brain"),
         "compress": ("gguf-lfm", "gguf-fast", "gguf-local"),
         "simple": ("gguf-lfm", "gguf-local", "gguf-fast", "gguf-brain"),

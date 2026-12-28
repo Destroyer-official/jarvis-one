@@ -503,8 +503,15 @@ async def _build_repository_evidence(message: str) -> Optional[str]:
     await asyncio.to_thread(graph.index_directory, REPO_ROOT / "src", max_files=800)
     terms = [
         term for term in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", message)
-        if term.casefold() not in {"this", "that", "with", "from", "which", "where", "repository", "codebase"}
+        if term.casefold() not in {
+            "this", "that", "with", "from", "which", "where", "what", "when", "does",
+            "file", "files", "code", "implements", "implemented", "define", "defines",
+            "defined", "located", "repository", "repo", "codebase", "jarvis", "one",
+        }
     ]
+    # Prioritize explicit snake_case / CamelCase identifiers before generic English words
+    # so symbols like single_tool_fast_return are never crowded out of the 8-hit budget.
+    terms.sort(key=lambda t: (0 if ("_" in t or re.search(r"[a-z][A-Z]", t)) else 1, -len(t)))
     hits: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int]] = set()
     route_paths = re.findall(r"(/api/[A-Za-z0-9_./-]+)", message)

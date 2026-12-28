@@ -247,6 +247,9 @@ async def try_direct_log_aggregation_plan(
         "Output ONLY a single ```python ... ``` block with no extra prose.\n"
         f"{sample_block}\nRequest:\n{goal}"
     )
+    use_4b = bool(re.search(r"\bjson\s+keys?\b|\bschema\b|\bsorted\s+unique\b", goal, re.I))
+    codeact_backend = "gguf-local" if use_4b else "gguf-coder"
+    codeact_hint = "chat" if use_4b else "coding"
     try:
         res = await asyncio.wait_for(
             generate_fn(
@@ -254,9 +257,9 @@ async def try_direct_log_aggregation_plan(
                 system="You are a precise Python CodeAct specialist. Output ONLY one fenced ```python``` block.",
                 temperature=0.0,
                 max_tokens=1024,
-                backend="gguf-coder",
+                backend=codeact_backend,
                 fallback=True,
-                task_hint="coding",
+                task_hint=codeact_hint,
             ),
             timeout=90.0,
         )
