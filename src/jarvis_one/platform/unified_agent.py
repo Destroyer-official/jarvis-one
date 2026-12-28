@@ -823,6 +823,23 @@ class UnifiedAgent:
             history.append({"role": "user", "content": user_message})
             history.append({"role": "assistant", "content": final_text})
             self._session_histories[session_id] = history[-12:]
+            if self.memory is not None and hasattr(self.memory, "remember"):
+                remember_kwargs = {
+                    "session_id": session_id,
+                    "user_input": user_message,
+                    "assistant_response": final_text,
+                    "metadata": {
+                        "source": "unified_agent",
+                        "run_id": run_id,
+                        "backend": self.model,
+                        "thinking": "\n".join(thinking_lines),
+                        "steps": steps,
+                    },
+                }
+                try:
+                    asyncio.create_task(asyncio.to_thread(self.memory.remember, **remember_kwargs))
+                except Exception:  # noqa: BLE001
+                    pass
 
         post_ctx = HookContext(
             point=HookPoint.POST_TURN,

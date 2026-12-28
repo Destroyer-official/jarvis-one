@@ -2622,8 +2622,31 @@ async function loadAutonomyPanels() {
   }
 }
 
+async function loadChatHistory() {
+  try {
+    const data = await api(`/api/memory/history?session_id=${encodeURIComponent(state.sessionId)}&limit=30`);
+    const turns = Array.isArray(data?.turns) ? data.turns : [];
+    if (!turns.length) return;
+    for (const t of turns) {
+      if (t.user_input) {
+        addChatBubble("user", t.user_input, { sent_at: t.timestamp });
+      }
+      if (t.assistant_response) {
+        const meta = t.metadata || {};
+        addChatBubble("assistant", t.assistant_response, {
+          backend: meta.backend,
+          thinking: meta.thinking || "",
+          steps: Array.isArray(meta.steps) ? meta.steps : [],
+          sent_at: t.timestamp,
+        });
+      }
+    }
+  } catch {}
+}
+
 async function bootData() {
   await Promise.allSettled([
+    loadChatHistory(),
     loadModels(),
     loadSystemTelemetry(),
     loadEventsRecent(),
