@@ -6,9 +6,25 @@ import asyncio
 import json
 import os
 import re
-from typing import Mapping, Optional, Sequence
+import time
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .models import WorklistStep
+
+DEFAULT_PREFLIGHT_BUDGET_S = 0.30
+
+
+def _resolve_preflight_budget_s(override: Optional[float] = None) -> float:
+    """Resolve the per-turn parallel pre-flight soft cap in seconds."""
+    if override is not None:
+        return max(0.01, float(override))
+    raw = os.getenv("JARVIS_PREFLIGHT_BUDGET_S", "").strip()
+    if raw:
+        try:
+            return max(0.01, float(raw))
+        except ValueError:
+            pass
+    return DEFAULT_PREFLIGHT_BUDGET_S
 
 
 def try_early_tier0_reflex(
@@ -136,72 +152,138 @@ async def gather_parallel_context(
     self,
     session_id: str,
     goal: str,
-) -> dict[str, str]:
-    """Gather memory, code, system, and file context concurrently for non-reflex prompts."""
+    *,
+    preflight_timeout_s: Optional[float] = None,
+) -> dict[str, Any]:
+    """Gather memory, code, system, file, and ambient context concurrently with a soft cap.
+
+    Each read-only gatherer runs in a worker thread bounded by ``asyncio.wait_for``
+    using ``preflight_timeout_s`` (default ``0.30s``, configurable via
+    ``JARVIS_PREFLIGHT_BUDGET_S``). One slow or failing gatherer never stalls the
+    first token: partial fast results are returned cleanly alongside exact
+    ``preflight_ms`` and per-source status (``ok`` / ``timeout`` / ``error``).
+    """
+    budget_s = _resolve_preflight_budget_s(preflight_timeout_s)
+    t_start = time.perf_counter()
 
     def _recall() -> str:
-        try:
-            return self._recall_context(session_id, goal)
-        except Exception:  # noqa: BLE001
-            return ""
+        return self._recall_context(session_id, goal)
 
     def _code() -> str:
-        try:
-            cg = getattr(self, "code_graph", None)
-            if cg is None:
-                return ""
-            hits = cg.search_graph(goal, limit=8)
-            return "\n".join(
-                str(hit.get("qualname") or hit.get("name") or "")
-                for hit in hits
-                if isinstance(hit, Mapping)
-            )
-        except Exception:  # noqa: BLE001
+        cg = getattr(self, "code_graph", None)
+        if cg is None:
             return ""
+        hits = cg.search_graph(goal, limit=8)
+        return "\n".join(
+            str(hit.get("qualname") or hit.get("name") or "")
+            for hit in hits
+            if isinstance(hit, Mapping)
+        )
 
     def _system_manifest() -> str:
-        try:
-            from ..system_manifest import SystemManifest
+        from ..system_manifest import SystemManifest
 
-            snapshot = SystemManifest().snapshot()
-            sections = snapshot.get("sections") if isinstance(snapshot, Mapping) else None
-            if not isinstance(sections, Mapping):
-                return ""
-            return json.dumps(sections, default=str)[:2200]
-        except Exception:  # noqa: BLE001
+        snapshot = SystemManifest().snapshot()
+        sections = snapshot.get("sections") if isinstance(snapshot, Mapping) else None
+        if not isinstance(sections, Mapping):
             return ""
+        return json.dumps(sections, default=str)[:2200]
 
     def _everything() -> str:
-        try:
-            if not re.search(
-                r"\b(file|folder|path|directory|where is|find|locate|search)\b",
-                goal,
-                re.I,
-            ):
-                return ""
-            cg = getattr(self, "code_graph", None)
-            if cg is None or not hasattr(cg, "search_graph"):
-                return ""
-            explicit = " ".join(path.name for path in self._explicit_paths(goal)[:8])
-            query = explicit or goal[:120]
-            hits = cg.search_graph(query, limit=8)
-            return "\n".join(
-                str(hit.get("path") or hit.get("qualname") or "")
-                for hit in hits
-                if isinstance(hit, Mapping)
-            )
-        except Exception:  # noqa: BLE001
+        if not re.search(
+            r"\b(file|folder|path|directory|where is|find|locate|search)\b",
+            goal,
+            re.I,
+        ):
             return ""
+        explicit = " ".join(path.name for path in self._explicit_paths(goal)[:8])
+        query = explicit or goal[:120]
+        cg = getattr(self, "code_graph", None)
+        try:
+            from ..code_graph import detect_pc_search_backends, pc_search
 
-    recall, code, manifest, everything = await asyncio.gather(
-        asyncio.to_thread(_recall),
-        asyncio.to_thread(_code),
-        asyncio.to_thread(_system_manifest),
-        asyncio.to_thread(_everything),
+            if detect_pc_search_backends().get("everything_cli"):
+                res = pc_search(query, folder=".", limit=8, code_graph=cg, full_pc_access=True)
+                rows = [
+                    str(item.get("path") or item.get("name") or "")
+                    for item in (res.get("files") or [])
+                    if isinstance(item, Mapping)
+                ]
+                if rows:
+                    return "\n".join(r for r in rows if r)
+        except Exception:  # noqa: BLE001
+            # Re-raise only if no CodeGraph fallback exists so status reflects the failure truthfully.
+            if cg is None or not hasattr(cg, "search_graph"):
+                raise
+        if cg is None or not hasattr(cg, "search_graph"):
+            return ""
+        hits = cg.search_graph(query, limit=8)
+        return "\n".join(
+            str(hit.get("path") or hit.get("qualname") or "")
+            for hit in hits
+            if isinstance(hit, Mapping)
+        )
+
+    def _ambient() -> str:
+        amb = getattr(self, "ambient", None)
+        if amb is None:
+            return ""
+        from ..ambient_context import is_deictic_prompt
+
+        if not is_deictic_prompt(goal):
+            return ""
+        return str(amb.format_brief() or "")[:400]
+
+    sources: tuple[tuple[str, Callable[[], str]], ...] = (
+        ("brain_recall", _recall),
+        ("code_graph", _code),
+        ("system_manifest", _system_manifest),
+        ("everything", _everything),
+        ("ambient_context", _ambient),
     )
+
+    async def _run_bounded(name: str, fn: Callable[[], str]) -> tuple[str, str, str, float]:
+        t_src = time.perf_counter()
+        try:
+            val = await asyncio.wait_for(asyncio.to_thread(fn), timeout=budget_s)
+            return name, str(val or ""), "ok", round((time.perf_counter() - t_src) * 1000.0, 2)
+        except (asyncio.TimeoutError, TimeoutError):
+            return name, "", "timeout", round((time.perf_counter() - t_src) * 1000.0, 2)
+        except Exception:  # noqa: BLE001
+            return name, "", "error", round((time.perf_counter() - t_src) * 1000.0, 2)
+
+    raw_results = await asyncio.gather(
+        *(_run_bounded(name, fn) for name, fn in sources),
+        return_exceptions=True,
+    )
+
+    values: dict[str, str] = {name: "" for name, _ in sources}
+    source_status: dict[str, str] = {}
+    source_ms: dict[str, float] = {}
+    for (name, _), item in zip(sources, raw_results):
+        if isinstance(item, BaseException):
+            source_status[name] = (
+                "timeout" if isinstance(item, (asyncio.TimeoutError, TimeoutError)) else "error"
+            )
+            source_ms[name] = round(budget_s * 1000.0, 2)
+            values[name] = ""
+        else:
+            r_name, r_val, r_status, r_ms = item
+            values[r_name] = r_val
+            source_status[r_name] = r_status
+            source_ms[r_name] = r_ms
+
+    preflight_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+    timings: dict[str, Any] = {
+        "preflight_ms": preflight_ms,
+        "budget_ms": round(budget_s * 1000.0, 2),
+        "sources": source_status,
+        "source_ms": source_ms,
+    }
+    self._last_preflight_timings = timings
     return {
-        "brain_recall": str(recall or ""),
-        "code_graph": str(code or ""),
-        "system_manifest": str(manifest or ""),
-        "everything": str(everything or ""),
+        **values,
+        "preflight_ms": preflight_ms,
+        "preflight_sources": source_status,
+        "preflight_timings": timings,
     }

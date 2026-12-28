@@ -1,9 +1,18 @@
 """Local stdio MCP server for real browser automation via Playwright.
 
-Exposes clean browser automation tools (`browser_open`, `browser_extract`,
-`browser_click`, `browser_type`, `browser_screenshot`, `browser_close`) over the
-Model Context Protocol (`stdio` transport) using locally installed Chromium /
-Chrome / Edge — no Node `npx` dependency required.
+Exposes token-lean, Ring-3-safe browser automation tools over the Model Context
+Protocol (``stdio`` transport) using locally installed Chromium / Chrome / Edge
+— no Node ``npx`` dependency required.
+
+Session modes:
+* ``isolated`` (default): ephemeral in-memory context; full browser closes on
+  idle/shutdown and sweeps orphan child PIDs if shutdown hangs.
+* ``persistent`` (``--user-data-dir`` / ``JARVIS_PLAYWRIGHT_USER_DATA_DIR``):
+  preserves cookies and sessions on disk; full browser closes cleanly on idle.
+* ``cdp_attach`` (``--cdp-endpoint`` / ``JARVIS_PLAYWRIGHT_CDP_ENDPOINT``):
+  attaches to an already-running browser via ``chromium.connect_over_cdp``.
+  Shutdown ONLY disconnects Playwright (``pw.stop()``) — never calls
+  ``browser.close()`` or sweeps the user's browser PIDs.
 """
 
 from __future__ import annotations
@@ -11,22 +20,224 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import signal
 import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from urllib.parse import urlparse
-
-from jarvis_one.platform.paths import DATA_DIR, REPO_ROOT
+from jarvis_one.desktop.browser_profiles import (
+    BROWSER_SESSION_MODES,
+    validate_cdp_endpoint,
+)
+from jarvis_one.platform.injection_guard import wrap_untrusted_reference
+from jarvis_one.platform.paths import DATA_DIR
 
 DEFAULT_IDLE_TIMEOUT_SECONDS = 120.0
 CLOSE_TIMEOUT_SECONDS = 5.0
+SNAPSHOT_MAX_TOKENS = 800
+SNAPSHOT_MAX_CHARS = SNAPSHOT_MAX_TOKENS * 4  # 3,200 chars (~800 tokens)
+DEFAULT_SNAPSHOT_MAX_ITEMS = 80
+PLAYWRIGHT_PIN = "playwright>=1.40,<2"
+
+_REF_TOKEN_RE = re.compile(r"^\s*\[?\s*(?:ref\s*=\s*)?(e\d+)\s*\]?\s*$", re.IGNORECASE)
+_TRUTHY_VALUES = frozenset({"true", "1", "yes", "on", "checked"})
+
+_HUMAN_GATE_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    (
+        "cloudflare_turnstile",
+        "Cloudflare challenge or Turnstile verification detected",
+        re.compile(
+            r"(?:cf-turnstile|challenges\.cloudflare\.com|challenge-platform|"
+            r"attention required!\s*\|\s*cloudflare|ddos protection by cloudflare|"
+            r"checking your browser before accessing|just a moment\.\.\.)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "recaptcha",
+        "reCAPTCHA verification detected",
+        re.compile(r"(?:g-recaptcha|recaptcha|i['’]?m not a robot|i am not a robot)", re.IGNORECASE),
+    ),
+    (
+        "hcaptcha",
+        "hCaptcha verification detected",
+        re.compile(r"(?:h-captcha|hcaptcha|complete the captcha)", re.IGNORECASE),
+    ),
+    (
+        "captcha",
+        "CAPTCHA or human verification challenge detected",
+        re.compile(
+            r"(?:verify you are human|human verification|security challenge|"
+            r"security check required|solve the captcha|enter the captcha)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "2fa_otp",
+        "Two-factor authentication / OTP verification detected",
+        re.compile(
+            r"(?:two-factor authentication|two-step verification|2-step verification|"
+            r"\b2fa\b.*(?:code|verify|verification|authenticate)|"
+            r"enter (?:your |the )?(?:verification|security|one-time|6-digit|otp) code|"
+            r"one-time password|one-time passcode|authenticator app|"
+            r"verify your identity with (?:a code|your phone|an authenticator))",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_COLLECT_ARIA_ELEMENTS_JS = """(opts) => {
+  const interactiveOnly = Boolean(opts && opts.interactive_only);
+  const INTERACTIVE_TAGS = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary']);
+  const INTERACTIVE_ROLES = new Set([
+    'button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'option',
+    'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox',
+    'menuitemradio', 'slider', 'spinbutton', 'treeitem'
+  ]);
+  const LANDMARK_ROLES = new Set([
+    'heading', 'img', 'region', 'article', 'main', 'navigation', 'dialog',
+    'alert', 'alertdialog', 'status', 'banner', 'contentinfo', 'list', 'table'
+  ]);
+  const inferRole = (el) => {
+    const explicit = (el.getAttribute('role') || '').trim().toLowerCase();
+    if (explicit) return explicit;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'a' && el.hasAttribute('href')) return 'link';
+    if (tag === 'button' || tag === 'summary') return 'button';
+    if (tag === 'select') return el.multiple ? 'listbox' : 'combobox';
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'input') {
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      if (t === 'button' || t === 'submit' || t === 'reset' || t === 'image') return 'button';
+      if (t === 'checkbox') return 'checkbox';
+      if (t === 'radio') return 'radio';
+      if (t === 'search') return 'searchbox';
+      if (t === 'range') return 'slider';
+      if (t === 'number') return 'spinbutton';
+      if (t === 'file') return 'file_input';
+      if (t === 'hidden') return '';
+      return 'textbox';
+    }
+    if (/^h[1-6]$/.test(tag)) return 'heading';
+    if (tag === 'img') return 'img';
+    if (tag === 'nav') return 'navigation';
+    if (tag === 'main') return 'main';
+    if (tag === 'dialog') return 'dialog';
+    if (tag === 'article') return 'article';
+    if (tag === 'table') return 'table';
+    return '';
+  };
+  const isVisible = (el) => {
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    if (parseFloat(style.opacity || '1') === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const getLabel = (el) => {
+    const ariaLabel = el.getAttribute('aria-label');
+    if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const parts = labelledBy.split(/\\s+/).map(id => {
+        const ref = document.getElementById(id);
+        return ref ? (ref.innerText || ref.textContent || '').trim() : '';
+      }).filter(Boolean);
+      if (parts.length) return parts.join(' ');
+    }
+    if (el.id) {
+      try {
+        const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (lbl && lbl.innerText) return lbl.innerText.trim();
+      } catch (_) {}
+    }
+    const parentLabel = el.closest('label');
+    if (parentLabel && parentLabel.innerText) return parentLabel.innerText.trim();
+    const alt = el.getAttribute('alt');
+    if (alt && alt.trim()) return alt.trim();
+    const title = el.getAttribute('title');
+    if (title && title.trim()) return title.trim();
+    const placeholder = el.getAttribute('placeholder');
+    if (placeholder && placeholder.trim()) return placeholder.trim();
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'input' || tag === 'textarea') {
+      const t = (el.getAttribute('type') || '').toLowerCase();
+      if (t === 'button' || t === 'submit' || t === 'reset') {
+        return (el.value || '').trim();
+      }
+      return (el.getAttribute('name') || '').trim();
+    }
+    return (el.innerText || el.textContent || '').trim();
+  };
+  const buildSelector = (el) => {
+    if (el.id) {
+      try { return `#${CSS.escape(el.id)}`; } catch (_) {}
+    }
+    const testId = el.getAttribute('data-testid');
+    if (testId) return `[data-testid=${JSON.stringify(testId)}]`;
+    const nameAttr = el.getAttribute('name');
+    const tag = el.tagName.toLowerCase();
+    if (nameAttr) return `${tag}[name=${JSON.stringify(nameAttr)}]`;
+    const parts = [];
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 5) {
+      let part = cur.tagName.toLowerCase();
+      const parent = cur.parentElement;
+      if (parent) {
+        const siblings = Array.from(parent.children).filter(s => s.tagName === cur.tagName);
+        if (siblings.length > 1) {
+          part += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
+        }
+      }
+      parts.unshift(part);
+      cur = parent;
+      depth += 1;
+    }
+    return parts.join(' > ');
+  };
+
+  const results = [];
+  const all = document.querySelectorAll('a, button, input, select, textarea, summary, [role], h1, h2, h3, h4, img, nav, main, dialog, article, table');
+  for (const el of all) {
+    if (!isVisible(el)) continue;
+    const tag = el.tagName.toLowerCase();
+    const role = inferRole(el);
+    if (!role) continue;
+    const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+    const interactive = INTERACTIVE_TAGS.has(tag) || INTERACTIVE_ROLES.has(role) || role === 'file_input';
+    if (interactiveOnly && !interactive) continue;
+    if (!interactive && !LANDMARK_ROLES.has(role)) continue;
+    const name = getLabel(el).replace(/\\s+/g, ' ').slice(0, 120);
+    const entry = {
+      role: role,
+      name: name,
+      tag: tag,
+      type: type,
+      interactive: interactive,
+      selector: buildSelector(el),
+      href: tag === 'a' ? (el.getAttribute('href') || '').slice(0, 100) : '',
+      value: (tag === 'input' || tag === 'textarea' || tag === 'select') && type !== 'password'
+        ? String(el.value || '').slice(0, 60)
+        : '',
+      checked: typeof el.checked === 'boolean' && (type === 'checkbox' || type === 'radio')
+        ? el.checked
+        : null,
+      disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+      expanded: el.getAttribute('aria-expanded'),
+      selected: el.getAttribute('aria-selected'),
+    };
+    results.push(entry);
+  }
+  return results;
+}"""
 
 _STATE: dict[str, Any] = {
     "pw": None,
@@ -38,8 +249,27 @@ _STATE: dict[str, Any] = {
     "last_activity": 0.0,
     "reaper_task": None,
     "child_pids": set(),
+    "mode": None,
+    "user_data_dir": "",
+    "cdp_endpoint": "",
+    "refs": {},
+    "snapshot_elements": [],
+    "last_dialog": None,
+    "dialog_policy": {"accept": True, "prompt_text": None},
+    "dialog_handler_attached": False,
 }
-PLAYWRIGHT_PIN = "playwright>=1.40,<2"
+
+
+def _clear_refs() -> None:
+    _STATE["refs"] = {}
+    _STATE["snapshot_elements"] = []
+
+
+def _get_cdp_endpoint() -> Optional[str]:
+    env_cdp = os.environ.get("JARVIS_PLAYWRIGHT_CDP_ENDPOINT", "").strip()
+    if env_cdp:
+        return env_cdp
+    return str(_STATE.get("cdp_endpoint") or "").strip() or None
 
 
 def _get_user_data_dir() -> Optional[str]:
@@ -47,6 +277,17 @@ def _get_user_data_dir() -> Optional[str]:
     if env_dir:
         return env_dir
     return str(_STATE.get("user_data_dir") or "").strip() or None
+
+
+def _get_session_mode() -> str:
+    explicit = str(_STATE.get("mode") or "").strip().lower()
+    if explicit in BROWSER_SESSION_MODES:
+        return explicit
+    if _get_cdp_endpoint():
+        return "cdp_attach"
+    if _get_user_data_dir():
+        return "persistent"
+    return "isolated"
 
 
 def _get_idle_timeout_seconds(override: Optional[float] = None) -> float:
@@ -70,10 +311,7 @@ def _touch_activity() -> float:
 
 
 def _has_active_browser() -> bool:
-    return any(
-        _STATE.get(key) is not None
-        for key in ("browser", "context", "page", "pw")
-    )
+    return any(_STATE.get(key) is not None for key in ("browser", "context", "page", "pw"))
 
 
 def _snapshot_child_pids() -> set[int]:
@@ -204,11 +442,7 @@ def ensure_idle_reaper(
     except RuntimeError:
         return None
     existing = _STATE.get("reaper_task")
-    if (
-        isinstance(existing, asyncio.Task)
-        and not existing.done()
-        and existing.get_loop() is loop
-    ):
+    if isinstance(existing, asyncio.Task) and not existing.done() and existing.get_loop() is loop:
         return existing
     task = loop.create_task(_idle_reaper_loop(idle_timeout=idle_timeout, check_interval=check_interval))
     _STATE["reaper_task"] = task
@@ -225,13 +459,245 @@ def _validate_browser_url(url: str) -> Optional[str]:
     return None
 
 
+def detect_human_gate(url: str = "", title: str = "", text: str = "") -> Optional[dict[str, Any]]:
+    """Detect CAPTCHA, Cloudflare/Turnstile, or 2FA/OTP gates for human handoff.
+
+    Never attempts to solve or bypass any gate. Returns ``None`` when no gate
+    is detected, otherwise a structured dict with ``status: "awaiting_human_browser"``
+    and a user-facing ``human_handoff_message``.
+    """
+    combined = "\n".join(str(part or "") for part in (url, title, text[:6000]))
+    if not combined.strip():
+        return None
+    display_url = str(url or "").strip() or "current page"
+    for kind, reason, pattern in _HUMAN_GATE_PATTERNS:
+        if pattern.search(combined):
+            return {
+                "kind": kind,
+                "reason": reason,
+                "status": "awaiting_human_browser",
+                "human_handoff_message": f"Manual CAPTCHA/2FA needed on {display_url} — complete it and resume",
+            }
+    return None
+
+
+def _normalize_ref(ref: str) -> Optional[str]:
+    match = _REF_TOKEN_RE.match(str(ref or ""))
+    return match.group(1).lower() if match else None
+
+
+def _format_ref_line(entry: dict[str, Any]) -> str:
+    ref = str(entry.get("ref") or "")
+    role = str(entry.get("role") or entry.get("tag") or "element")
+    name = str(entry.get("name") or "").replace("\n", " ").replace('"', "'").strip()
+    if len(name) > 80:
+        name = name[:77] + "..."
+    parts = [f"[ref={ref}]", role]
+    if name:
+        parts.append(f'"{name}"')
+    flags: list[str] = []
+    if entry.get("checked") is True:
+        flags.append("checked")
+    if entry.get("disabled") is True:
+        flags.append("disabled")
+    if str(entry.get("expanded") or "").lower() == "true":
+        flags.append("expanded")
+    if str(entry.get("selected") or "").lower() == "true":
+        flags.append("selected")
+    if flags:
+        parts.append(f"[{','.join(flags)}]")
+    val = str(entry.get("value") or "").replace("\n", " ").strip()
+    if val and role in {"textbox", "searchbox", "combobox", "spinbutton", "slider"}:
+        short_val = val[:30] + "..." if len(val) > 30 else val
+        parts.append(f"val={short_val!r}")
+    return " ".join(parts)
+
+
+def _format_wrapped_refs(
+    lines: list[str],
+    *,
+    source: str,
+    max_chars: int = SNAPSHOT_MAX_CHARS,
+) -> tuple[str, int, bool]:
+    """Wrap formatted ref lines inside ``<untrusted_reference_data>`` hard-capped to ``max_chars``."""
+    safe_source = source or "browser"
+    empty_wrapped = wrap_untrusted_reference("", source=safe_source)
+    # +2 accounts for newlines around non-empty body.
+    overhead = len(empty_wrapped) + 2
+    budget = max(0, max_chars - overhead)
+
+    chosen: list[str] = []
+    used = 0
+    truncated = False
+    for line in lines:
+        extra = len(line) if not chosen else len(line) + 1
+        if used + extra > budget:
+            if not chosen and budget > 3:
+                chosen.append(line[: budget - 3] + "...")
+                truncated = True
+            else:
+                truncated = True
+            break
+        chosen.append(line)
+        used += extra
+
+    body = "\n".join(chosen)
+    wrapped = wrap_untrusted_reference(body, source=safe_source)
+    if len(wrapped) > max_chars:
+        # Defensive clamp in case sanitization changed length slightly.
+        excess = len(wrapped) - max_chars
+        trimmed_body = body[: max(0, len(body) - excess - 3)].rstrip()
+        if trimmed_body and len(trimmed_body) < len(body):
+            trimmed_body = f"{trimmed_body}..."
+        wrapped = wrap_untrusted_reference(trimmed_body, source=safe_source)
+        truncated = True
+    return wrapped, len(chosen), truncated
+
+
+def _register_elements(elements: list[dict[str, Any]], page: Any) -> list[dict[str, Any]]:
+    refs: dict[str, dict[str, Any]] = {}
+    registered: list[dict[str, Any]] = []
+    for idx, raw in enumerate(elements, start=1):
+        ref_id = f"e{idx}"
+        entry = dict(raw)
+        entry["ref"] = ref_id
+        locator = None
+        selector = str(entry.get("selector") or "").strip()
+        role = str(entry.get("role") or "").strip()
+        name = str(entry.get("name") or "").strip()
+        if selector and hasattr(page, "locator"):
+            try:
+                loc_group = page.locator(selector)
+                locator = getattr(loc_group, "first", loc_group)
+            except Exception:  # noqa: BLE001
+                locator = None
+        elif role and name and hasattr(page, "get_by_role"):
+            try:
+                loc_group = page.get_by_role(role, name=name)
+                locator = getattr(loc_group, "first", loc_group)
+            except Exception:  # noqa: BLE001
+                locator = None
+        entry["locator"] = locator
+        refs[ref_id] = entry
+        registered.append(entry)
+    _STATE["refs"] = refs
+    _STATE["snapshot_elements"] = registered
+    return registered
+
+
+async def _collect_page_elements(page: Any, *, interactive_only: bool) -> list[dict[str, Any]]:
+    raw = await page.evaluate(_COLLECT_ARIA_ELEMENTS_JS, {"interactive_only": bool(interactive_only)})
+    if not isinstance(raw, list):
+        return []
+    return [dict(item) for item in raw if isinstance(item, dict)]
+
+
+def _resolve_target_locator(
+    page: Any,
+    *,
+    ref: Any = None,
+    selector: Any = None,
+) -> tuple[Any, Optional[dict[str, Any]], Optional[str]]:
+    raw_ref = str(ref or "").strip()
+    raw_selector = str(selector or "").strip()
+    if raw_ref:
+        ref_id = _normalize_ref(raw_ref)
+        if not ref_id:
+            return None, None, f"invalid ref format: {raw_ref!r} (expected e.g. 'e1')"
+        refs = _STATE.get("refs") or {}
+        entry = refs.get(ref_id)
+        if entry is None:
+            return None, None, f"unknown ref {ref_id!r}; call browser_snapshot or browser_find first"
+        loc = entry.get("locator")
+        if loc is not None:
+            return loc, entry, None
+        entry_selector = str(entry.get("selector") or "").strip()
+        if entry_selector:
+            loc_group = page.locator(entry_selector)
+            return getattr(loc_group, "first", loc_group), entry, None
+        role = str(entry.get("role") or "").strip()
+        name = str(entry.get("name") or "").strip()
+        if role and hasattr(page, "get_by_role"):
+            kwargs = {"name": name} if name else {}
+            loc_group = page.get_by_role(role, **kwargs)
+            return getattr(loc_group, "first", loc_group), entry, None
+        return None, entry, f"ref {ref_id!r} has no resolvable locator"
+    if raw_selector:
+        loc_group = page.locator(raw_selector)
+        return getattr(loc_group, "first", loc_group), None, None
+    return None, None, "ref or selector is required"
+
+
+def _ensure_dialog_handler(page: Any) -> None:
+    if _STATE.get("dialog_handler_attached"):
+        return
+    if not hasattr(page, "on"):
+        return
+
+    async def _on_dialog(dialog: Any) -> None:
+        policy = dict(_STATE.get("dialog_policy") or {"accept": True, "prompt_text": None})
+        accept = bool(policy.get("accept", True))
+        prompt_text = policy.get("prompt_text")
+        info = {
+            "type": str(getattr(dialog, "type", "") or ""),
+            "message": str(getattr(dialog, "message", "") or ""),
+            "default_value": str(getattr(dialog, "default_value", "") or ""),
+            "accepted": accept,
+            "prompt_text": prompt_text,
+            "timestamp": time.time(),
+        }
+        _STATE["last_dialog"] = info
+        try:
+            if accept:
+                if prompt_text is not None:
+                    await dialog.accept(str(prompt_text))
+                else:
+                    await dialog.accept()
+            else:
+                await dialog.dismiss()
+        except Exception:  # noqa: BLE001
+            pass
+
+    page.on("dialog", _on_dialog)
+    _STATE["dialog_handler_attached"] = True
+
+
+def _resolve_download_path(dest_path: str, suggested_filename: str) -> tuple[Optional[Path], Optional[str]]:
+    downloads_dir = (DATA_DIR / "downloads").resolve()
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+    raw = str(dest_path or "").strip()
+    if not raw:
+        safe_name = Path(suggested_filename or "download.bin").name or "download.bin"
+        if safe_name in {".", ".."}:
+            safe_name = "download.bin"
+        target = (downloads_dir / safe_name).resolve()
+        try:
+            target.relative_to(downloads_dir)
+        except ValueError:
+            return None, f"invalid download filename: {suggested_filename!r}"
+        return target, None
+
+    cand = Path(raw)
+    if cand.is_absolute():
+        target = cand.resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target, None
+    target = (downloads_dir / cand).resolve()
+    try:
+        target.relative_to(downloads_dir)
+    except ValueError:
+        return None, f"relative download dest_path must reside inside {downloads_dir}"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target, None
+
+
 async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing: bool = True) -> tuple[Any, Optional[str]]:
     existing = _STATE.get("page")
     if existing is not None:
         try:
             is_closed = existing.is_closed() if hasattr(existing, "is_closed") else False
             if not is_closed:
-                if resize_existing:
+                if resize_existing and hasattr(existing, "set_viewport_size"):
                     await existing.set_viewport_size({"width": width, "height": height})
                 return existing, None
         except Exception:  # noqa: BLE001
@@ -242,14 +708,49 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
     except Exception as exc:  # noqa: BLE001
         return None, f"playwright package unavailable: {exc}"
 
-    before_pids = _snapshot_child_pids()
+    mode = _get_session_mode()
+    cdp_endpoint = _get_cdp_endpoint()
     user_data_dir = _get_user_data_dir()
+
+    if mode == "cdp_attach":
+        if not cdp_endpoint:
+            return None, "cdp_attach mode requires JARVIS_PLAYWRIGHT_CDP_ENDPOINT or --cdp-endpoint"
+        try:
+            validated_endpoint = validate_cdp_endpoint(cdp_endpoint)
+        except ValueError as exc:
+            return None, str(exc)
+        try:
+            pw = await async_playwright().start()
+            browser = await pw.chromium.connect_over_cdp(validated_endpoint)
+            contexts = list(getattr(browser, "contexts", None) or [])
+            context = contexts[0] if contexts else await browser.new_context(viewport={"width": width, "height": height})
+            pages = list(getattr(context, "pages", None) or [])
+            page = pages[0] if pages else await context.new_page()
+            _STATE["pw"] = pw
+            _STATE["browser"] = browser
+            _STATE["context"] = context
+            _STATE["page"] = page
+            _STATE["tabs"] = pages if pages else [page]
+            _STATE["active_tab"] = 0
+            _STATE["mode"] = "cdp_attach"
+            _STATE["cdp_endpoint"] = validated_endpoint
+            # Never track or sweep user browser PIDs in cdp_attach mode.
+            _STATE["child_pids"] = set()
+            _STATE["dialog_handler_attached"] = False
+            _clear_refs()
+            _touch_activity()
+            ensure_idle_reaper()
+            return page, None
+        except Exception as exc:  # noqa: BLE001
+            return None, f"could not attach to CDP endpoint {validated_endpoint}: {exc}"
+
+    before_pids = _snapshot_child_pids()
     try:
         pw = await async_playwright().start()
         browser = None
         context = None
         last_err: Optional[Exception] = None
-        if user_data_dir:
+        if mode == "persistent" and user_data_dir:
             Path(user_data_dir).mkdir(parents=True, exist_ok=True)
             for channel in ("chrome", "msedge", None):
                 try:
@@ -275,6 +776,7 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
                         _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw))
                 return None, f"could not launch persistent Chromium context: {last_err}"
             page = context.pages[0] if getattr(context, "pages", None) else await context.new_page()
+            resolved_mode = "persistent"
         else:
             for channel in ("chrome", "msedge", None):
                 try:
@@ -297,7 +799,6 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
                         _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw))
                 return None, f"could not launch Chromium/Chrome/Edge: {last_err}"
             try:
-                context = None
                 if hasattr(browser, "new_context"):
                     context = await browser.new_context(viewport={"width": width, "height": height})
                     page = await context.new_page()
@@ -315,6 +816,7 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
                     if cleanup_failed:
                         _sweep_orphan_pids((_snapshot_child_pids() - before_pids) | _extract_object_pids(pw, browser))
                 return None, f"could not open browser page: {exc}"
+            resolved_mode = "isolated"
         after_pids = _snapshot_child_pids()
         tracked = set(_STATE.get("child_pids") or ())
         tracked.update(after_pids - before_pids)
@@ -325,7 +827,10 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
         _STATE["page"] = page
         _STATE["tabs"] = [page]
         _STATE["active_tab"] = 0
+        _STATE["mode"] = resolved_mode
         _STATE["child_pids"] = tracked
+        _STATE["dialog_handler_attached"] = False
+        _clear_refs()
         _touch_activity()
         ensure_idle_reaper()
         return page, None
@@ -334,13 +839,16 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
 
 
 async def _close_browser(close_timeout: float = CLOSE_TIMEOUT_SECONDS) -> dict[str, Any]:
+    mode = _get_session_mode()
     page = _STATE.pop("page", None)
     browser = _STATE.pop("browser", None)
     context = _STATE.pop("context", None)
     pw = _STATE.pop("pw", None)
-    tracked_pids = set(_STATE.get("child_pids") or ())
-    tracked_pids.update(_extract_object_pids(pw, browser, context, page))
     reaper_task = _STATE.get("reaper_task")
+    tracked_pids = set(_STATE.get("child_pids") or ())
+    if mode != "cdp_attach":
+        tracked_pids.update(_extract_object_pids(pw, browser, context, page))
+
     _STATE.update({
         "pw": None,
         "browser": None,
@@ -350,7 +858,33 @@ async def _close_browser(close_timeout: float = CLOSE_TIMEOUT_SECONDS) -> dict[s
         "active_tab": 0,
         "reaper_task": reaper_task,
         "child_pids": set(),
+        "refs": {},
+        "snapshot_elements": [],
+        "last_dialog": None,
+        "dialog_handler_attached": False,
     })
+
+    # CRITICAL: In cdp_attach mode, ONLY disconnect Playwright (pw.stop()).
+    # NEVER call browser.close(), context.close(), page.close(), or sweep PIDs.
+    if mode == "cdp_attach":
+        timed_out = False
+        if pw is not None:
+            stop_fn = getattr(pw, "stop", None)
+            if stop_fn is not None:
+                try:
+                    await asyncio.wait_for(stop_fn(), timeout=close_timeout)
+                except asyncio.TimeoutError:
+                    timed_out = True
+                except Exception:  # noqa: BLE001
+                    pass
+        return {
+            "ok": True,
+            "closed": True,
+            "disconnected": True,
+            "mode": "cdp_attach",
+            "timed_out": timed_out,
+            "swept_pids": [],
+        }
 
     close_failed = False
     timed_out = False
@@ -380,12 +914,92 @@ async def _close_browser(close_timeout: float = CLOSE_TIMEOUT_SECONDS) -> dict[s
     }
 
 
-async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    _touch_activity()
-    if name == "browser_close":
-        return await _close_browser()
-    ensure_idle_reaper()
-    if name == "browser_new_tab":
+async def _do_navigate(page: Any, url: str, args: dict[str, Any]) -> tuple[Optional[Any], Optional[dict[str, Any]]]:
+    url_err = _validate_browser_url(url)
+    if url_err:
+        return None, {"ok": False, "error": url_err}
+    wait_until = str(args.get("wait_until") or "domcontentloaded")
+    try:
+        timeout_ms = max(250, min(int(args.get("timeout_ms") or 25_000), 300_000))
+    except (TypeError, ValueError):
+        return None, {"ok": False, "error": "timeout_ms must be an integer"}
+    try:
+        _clear_refs()
+        response = await page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+        return response, None
+    except Exception as exc:  # noqa: BLE001
+        await _close_browser()
+        return None, {
+            "ok": False,
+            "error": f"page navigation failed: {type(exc).__name__}: {exc}",
+            "timeout": "TimeoutError" in type(exc).__name__,
+        }
+
+
+async def _build_navigation_summary(page: Any, response: Any) -> dict[str, Any]:
+    title = await page.title()
+    text = await page.inner_text("body")
+    raw_status = getattr(response, "status", None) if response is not None else None
+    status_code = raw_status() if callable(raw_status) else raw_status
+    result: dict[str, Any] = {
+        "ok": True,
+        "url": page.url,
+        "title": title,
+        "excerpt": str(text or "").strip()[:2500],
+        "status_code": status_code,
+    }
+    if status_code in {403, 404, 429}:
+        result["ok"] = False
+        result["error"] = f"HTTP {status_code} returned by target page"
+    gate = detect_human_gate(str(page.url or ""), str(title or ""), str(text or ""))
+    if gate is not None:
+        result["status"] = gate["status"]
+        result["human_handoff_message"] = gate["human_handoff_message"]
+        result["human_gate"] = gate["kind"]
+        result["requires_user_action"] = True
+        result["challenge"] = gate["human_handoff_message"]
+    else:
+        try:
+            challenge = await page.evaluate(
+                """() => {
+                    const pw = document.querySelector('input[type=password]');
+                    const html = (document.documentElement?.innerText || '').toLowerCase();
+                    const challenge = /captcha|verify you are human|security challenge|sign in|log in/.test(html);
+                    return {password_field: !!pw, captcha_text: challenge};
+                }"""
+            )
+        except Exception:  # noqa: BLE001
+            challenge = {}
+        if challenge and (challenge.get("password_field") or challenge.get("captcha_text")):
+            result["requires_user_action"] = True
+            result["challenge"] = "CAPTCHA or login wall detected; pause and ask the user to complete it"
+    return result
+
+
+async def _handle_tabs(args: dict[str, Any]) -> dict[str, Any]:
+    action = str(args.get("action") or "list").strip().lower()
+    if action == "list":
+        tabs = list(_STATE.get("tabs") or [])
+        active = int(_STATE.get("active_tab") or 0)
+        entries: list[dict[str, Any]] = []
+        for idx, tab in enumerate(tabs):
+            if getattr(tab, "is_closed", lambda: False)():
+                continue
+            title = ""
+            try:
+                if hasattr(tab, "title"):
+                    title = str(await tab.title() or "")
+            except Exception:  # noqa: BLE001
+                title = ""
+            entries.append({
+                "index": idx,
+                "url": str(getattr(tab, "url", "") or ""),
+                "title": title,
+                "active": idx == active,
+            })
+        return {"ok": True, "action": "list", "tabs": entries, "count": len(entries), "active_tab": active}
+
+    if action == "new":
         page, err = await _ensure_page(
             width=max(320, min(int(args.get("width") or 1280), 3840)),
             height=max(240, min(int(args.get("height") or 800), 2160)),
@@ -403,14 +1017,27 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         _STATE["tabs"] = tabs
         _STATE["active_tab"] = len(tabs) - 1
         _STATE["page"] = tab
+        _STATE["dialog_handler_attached"] = False
+        _clear_refs()
         url = str(args.get("url") or "").strip()
         if url:
             url_err = _validate_browser_url(url)
             if url_err:
                 return {"ok": False, "error": url_err}
-            response = await tab.goto(url, wait_until=str(args.get("wait_until") or "domcontentloaded"), timeout=max(250, min(int(args.get("timeout_ms") or 25000), 300000)))
-        return {"ok": True, "tab": len(tabs) - 1, "tabs": len(tabs), "url": tab.url if hasattr(tab, "url") else url}
-    if name == "browser_select_tab":
+            await tab.goto(
+                url,
+                wait_until=str(args.get("wait_until") or "domcontentloaded"),
+                timeout=max(250, min(int(args.get("timeout_ms") or 25_000), 300_000)),
+            )
+        return {
+            "ok": True,
+            "action": "new",
+            "tab": len(tabs) - 1,
+            "tabs": len(tabs),
+            "url": getattr(tab, "url", url),
+        }
+
+    if action == "select":
         try:
             index = int(args.get("index"))
         except (TypeError, ValueError):
@@ -423,9 +1050,108 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
             return {"ok": False, "error": f"tab is closed: {index}"}
         _STATE["active_tab"] = index
         _STATE["page"] = tab
-        return {"ok": True, "tab": index, "tabs": len(tabs), "url": tab.url, "title": await tab.title()}
+        _STATE["dialog_handler_attached"] = False
+        _clear_refs()
+        title = ""
+        try:
+            title = str(await tab.title() or "")
+        except Exception:  # noqa: BLE001
+            title = ""
+        return {
+            "ok": True,
+            "action": "select",
+            "tab": index,
+            "tabs": len(tabs),
+            "url": str(getattr(tab, "url", "") or ""),
+            "title": title,
+        }
 
-    has_explicit_vp = ("width" in args and args.get("width") is not None) or ("height" in args and args.get("height") is not None)
+    if action == "close":
+        tabs = list(_STATE.get("tabs") or [])
+        if not tabs:
+            return {"ok": False, "error": "no open tabs"}
+        raw_index = args.get("index")
+        if raw_index is None:
+            index = int(_STATE.get("active_tab") or 0)
+        else:
+            try:
+                index = int(raw_index)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "index must be an integer"}
+        if index < 0 or index >= len(tabs):
+            return {"ok": False, "error": f"tab index out of range: {index}"}
+        tab = tabs.pop(index)
+        try:
+            if hasattr(tab, "close") and not getattr(tab, "is_closed", lambda: False)():
+                await tab.close()
+        except Exception:  # noqa: BLE001
+            pass
+        _clear_refs()
+        _STATE["tabs"] = tabs
+        _STATE["dialog_handler_attached"] = False
+        if tabs:
+            new_active = min(max(0, int(_STATE.get("active_tab") or 0)), len(tabs) - 1)
+            if index < int(_STATE.get("active_tab") or 0):
+                new_active = max(0, int(_STATE.get("active_tab") or 0) - 1)
+            _STATE["active_tab"] = new_active
+            _STATE["page"] = tabs[new_active]
+        else:
+            _STATE["active_tab"] = 0
+            _STATE["page"] = None
+        return {
+            "ok": True,
+            "action": "close",
+            "closed_index": index,
+            "tabs": len(tabs),
+            "active_tab": _STATE["active_tab"] if tabs else None,
+        }
+
+    return {"ok": False, "error": f"unsupported browser_tabs action: {action!r} (expected list|new|select|close)"}
+
+
+async def _vision_ground_xy(page: Any, query: str) -> tuple[Optional[tuple[float, float]], Optional[str]]:
+    """Optional fallback grounding helper using vision_grounder when coordinates are omitted."""
+    try:
+        import numpy as np  # noqa: PLC0415
+        from PIL import Image  # noqa: PLC0415
+        import io  # noqa: PLC0415
+        from jarvis_one.desktop.vision_grounder import GroundCascade  # noqa: PLC0415
+    except Exception as exc:  # noqa: BLE001
+        return None, f"vision grounding unavailable: {exc}"
+    try:
+        png = await page.screenshot()
+        img = Image.open(io.BytesIO(png)).convert("RGB")
+        arr = np.asarray(img)
+        h, w = arr.shape[:2]
+        cascade = GroundCascade()
+        res = cascade.ground(arr, query)
+        if not getattr(res, "ok", False) or getattr(res, "point_norm", None) is None:
+            return None, f"vision grounding could not locate {query!r}"
+        nx, ny = res.point_norm
+        return (float(nx) * w, float(ny) * h), None
+    except Exception as exc:  # noqa: BLE001
+        return None, f"vision grounding failed: {exc}"
+
+
+async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    _touch_activity()
+    if name == "browser_close":
+        return await _close_browser()
+    ensure_idle_reaper()
+    if name == "browser_new_tab":
+        res = await _handle_tabs({**args, "action": "new"})
+        res.pop("action", None)
+        return res
+    if name == "browser_select_tab":
+        res = await _handle_tabs({**args, "action": "select"})
+        res.pop("action", None)
+        return res
+    if name == "browser_tabs":
+        return await _handle_tabs(args)
+
+    has_explicit_vp = ("width" in args and args.get("width") is not None) or (
+        "height" in args and args.get("height") is not None
+    )
     try:
         width = max(320, min(int(args.get("width") or 1280), 3840))
         height = max(240, min(int(args.get("height") or 800), 2160))
@@ -435,54 +1161,142 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
     if page is None:
         return {"ok": False, "available": False, "error": err or "browser unavailable"}
 
+    response = None
     url = str(args.get("url") or "").strip()
-    if url:
-        url_err = _validate_browser_url(url)
-        if url_err:
-            return {"ok": False, "error": url_err}
+    if url and name != "browser_download":
+        response, nav_err = await _do_navigate(page, url, args)
+        if nav_err is not None:
+            return nav_err
+
+    if name in {"browser_open", "browser_navigate"}:
+        if not url:
+            return {"ok": False, "error": "url is required"}
+        return await _build_navigation_summary(page, response)
+
+    if name == "browser_back":
         wait_until = str(args.get("wait_until") or "domcontentloaded")
         try:
-            timeout_ms = max(250, min(int(args.get("timeout_ms") or 25_000), 300_000))
+            timeout_ms = max(250, min(int(args.get("timeout_ms") or 15_000), 300_000))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "timeout_ms must be an integer"}
+        _clear_refs()
+        back_resp = await page.go_back(wait_until=wait_until, timeout=timeout_ms)
+        return await _build_navigation_summary(page, back_resp)
+
+    if name == "browser_wait_for":
+        selector = str(args.get("selector") or "").strip()
+        text = str(args.get("text") or "").strip()
+        if not selector and not text:
+            return {"ok": False, "error": "selector or text is required"}
+        try:
+            timeout_ms = max(50, min(int(args.get("timeout_ms") or 5000), 300_000))
         except (TypeError, ValueError):
             return {"ok": False, "error": "timeout_ms must be an integer"}
         try:
-            response = await page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+            if selector:
+                if hasattr(page, "wait_for_selector"):
+                    await page.wait_for_selector(selector, timeout=timeout_ms)
+                else:
+                    await page.locator(selector).first.wait_for(timeout=timeout_ms)
+            if text:
+                await page.get_by_text(text, exact=False).first.wait_for(timeout=timeout_ms)
         except Exception as exc:  # noqa: BLE001
-            await _close_browser()
-            return {"ok": False, "error": f"page navigation failed: {type(exc).__name__}: {exc}", "timeout": "TimeoutError" in type(exc).__name__}
+            return {
+                "ok": False,
+                "error": f"wait_for timed out or failed: {type(exc).__name__}: {exc}",
+                "selector": selector or None,
+                "text": text or None,
+            }
+        return {"ok": True, "url": str(getattr(page, "url", "") or ""), "selector": selector or None, "text": text or None}
 
-    if name == "browser_open":
-        if not url:
-            return {"ok": False, "error": "url is required"}
-        title = await page.title()
-        text = await page.inner_text("body")
-        raw_status = getattr(response, "status", None) if "response" in locals() and response is not None else None
-        status_code = raw_status() if callable(raw_status) else raw_status
+    if name == "browser_snapshot":
+        interactive_only = bool(args.get("interactive_only", True))
         try:
-            challenge = await page.evaluate(
-                """() => {
-                    const pw = document.querySelector('input[type=password]');
-                    const html = (document.documentElement?.innerText || '').toLowerCase();
-                    const challenge = /captcha|verify you are human|security challenge|sign in|log in/.test(html);
-                    return {password_field: !!pw, captcha_text: challenge};
-                }"""
-            )
+            max_items = max(1, min(int(args.get("max_items") or DEFAULT_SNAPSHOT_MAX_ITEMS), 500))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "max_items must be an integer"}
+        elements = await _collect_page_elements(page, interactive_only=interactive_only)
+        registered = _register_elements(elements, page)
+        lines = [_format_ref_line(entry) for entry in registered[:max_items]]
+        page_url = str(getattr(page, "url", "") or "")
+        title = ""
+        try:
+            title = str(await page.title() or "")
         except Exception:  # noqa: BLE001
-            challenge = {}
-        result = {
+            title = ""
+        body_text = ""
+        try:
+            body_text = str(await page.inner_text("body") or "")
+        except Exception:  # noqa: BLE001
+            body_text = ""
+        wrapped, shown_count, truncated = _format_wrapped_refs(
+            lines,
+            source=page_url or "browser",
+            max_chars=SNAPSHOT_MAX_CHARS,
+        )
+        if len(registered) > max_items:
+            truncated = True
+        result: dict[str, Any] = {
             "ok": True,
-            "url": page.url,
+            "url": page_url,
             "title": title,
-            "excerpt": str(text or "").strip()[:2500],
-            "status_code": status_code,
+            "snapshot": wrapped,
+            "ref_count": shown_count,
+            "total_elements": len(registered),
+            "truncated": truncated,
+            "interactive_only": interactive_only,
+            "estimated_tokens": (len(wrapped) + 3) // 4,
         }
-        if status_code in {403, 404, 429}:
-            result["ok"] = False
-            result["error"] = f"HTTP {status_code} returned by target page"
-        if challenge and (challenge.get("password_field") or challenge.get("captcha_text")):
-            result["requires_user_action"] = True
-            result["challenge"] = "CAPTCHA or login wall detected; pause and ask the user to complete it"
+        gate = detect_human_gate(page_url, title, body_text)
+        if gate is not None:
+            result["status"] = gate["status"]
+            result["human_handoff_message"] = gate["human_handoff_message"]
+            result["human_gate"] = gate["kind"]
         return result
+
+    if name == "browser_find":
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return {"ok": False, "error": "query is required"}
+        try:
+            max_results = max(1, min(int(args.get("max_results") or 20), 100))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "max_results must be an integer"}
+        refresh = bool(args.get("refresh", False))
+        elements = list(_STATE.get("snapshot_elements") or [])
+        if refresh or not elements:
+            raw = await _collect_page_elements(page, interactive_only=False)
+            elements = _register_elements(raw, page)
+        q_low = query.lower()
+        q_tokens = [tok for tok in re.split(r"\s+", q_low) if tok]
+        matched: list[dict[str, Any]] = []
+        for entry in elements:
+            haystack = " ".join(
+                str(entry.get(k) or "")
+                for k in ("role", "name", "tag", "type", "value", "href", "selector")
+            ).lower()
+            if q_low in haystack or (q_tokens and all(tok in haystack for tok in q_tokens)):
+                matched.append(entry)
+                if len(matched) >= max_results:
+                    break
+        page_url = str(getattr(page, "url", "") or "")
+        lines = [_format_ref_line(entry) for entry in matched]
+        wrapped, shown_count, truncated = _format_wrapped_refs(
+            lines,
+            source=page_url or "browser",
+            max_chars=SNAPSHOT_MAX_CHARS,
+        )
+        return {
+            "ok": True,
+            "url": page_url,
+            "query": query,
+            "matches": wrapped,
+            "match_count": shown_count,
+            "total_matches": len(matched),
+            "refs": [m["ref"] for m in matched[:shown_count]],
+            "truncated": truncated,
+            "estimated_tokens": (len(wrapped) + 3) // 4,
+        }
 
     if name == "browser_extract":
         selector = str(args.get("selector") or "body").strip() or "body"
@@ -575,22 +1389,235 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         return result
 
     if name == "browser_click":
-        selector = str(args.get("selector") or "").strip()
-        if not selector:
-            return {"ok": False, "error": "selector is required"}
-        await page.locator(selector).first.click(timeout=10_000)
-        return {"ok": True, "url": page.url, "title": await page.title(), "clicked": selector}
+        loc, entry, loc_err = _resolve_target_locator(page, ref=args.get("ref"), selector=args.get("selector"))
+        if loc_err:
+            return {"ok": False, "error": loc_err}
+        await loc.click(timeout=10_000)
+        clicked = entry["ref"] if entry else str(args.get("selector") or "").strip()
+        return {"ok": True, "url": page.url, "title": await page.title(), "clicked": clicked}
 
     if name == "browser_type":
-        selector = str(args.get("selector") or "").strip()
+        loc, entry, loc_err = _resolve_target_locator(page, ref=args.get("ref"), selector=args.get("selector"))
+        if loc_err:
+            return {"ok": False, "error": loc_err}
         text = str(args.get("text") or "")
-        if not selector:
-            return {"ok": False, "error": "selector is required"}
-        loc = page.locator(selector).first
         await loc.fill(text, timeout=10_000)
         if bool(args.get("submit", False)):
             await loc.press("Enter")
-        return {"ok": True, "url": page.url, "typed_chars": len(text)}
+        res = {"ok": True, "url": page.url, "typed_chars": len(text)}
+        if entry:
+            res["ref"] = entry["ref"]
+        return res
+
+    if name == "browser_fill_form":
+        fields = args.get("fields")
+        if not isinstance(fields, list) or not fields:
+            return {"ok": False, "error": "fields must be a non-empty list"}
+        results: list[dict[str, Any]] = []
+        errors: list[str] = []
+        for idx, spec in enumerate(fields):
+            if not isinstance(spec, dict):
+                errors.append(f"field[{idx}] must be an object")
+                results.append({"index": idx, "ok": False, "error": "must be an object"})
+                continue
+            loc, entry, loc_err = _resolve_target_locator(
+                page,
+                ref=spec.get("ref"),
+                selector=spec.get("selector"),
+            )
+            if loc_err:
+                errors.append(f"field[{idx}]: {loc_err}")
+                results.append({"index": idx, "ok": False, "error": loc_err})
+                continue
+            target_label = entry["ref"] if entry else str(spec.get("selector") or "")
+            raw_val = spec.get("value")
+            kind = str(spec.get("kind") or spec.get("type") or "").strip().lower()
+            if not kind and entry:
+                role = str(entry.get("role") or "").lower()
+                input_type = str(entry.get("type") or "").lower()
+                tag = str(entry.get("tag") or "").lower()
+                if input_type == "checkbox" or role in {"checkbox", "switch"}:
+                    kind = "checkbox"
+                elif input_type == "radio" or role == "radio":
+                    kind = "radio"
+                elif tag == "select" or role in {"combobox", "listbox"}:
+                    kind = "select"
+                else:
+                    kind = "text"
+            if not kind:
+                kind = "text"
+            try:
+                if kind in {"checkbox", "switch"}:
+                    checked = raw_val if isinstance(raw_val, bool) else str(raw_val or "").strip().lower() in _TRUTHY_VALUES
+                    if hasattr(loc, "set_checked"):
+                        await loc.set_checked(checked, timeout=10_000)
+                    elif checked:
+                        await loc.check(timeout=10_000)
+                    else:
+                        await loc.uncheck(timeout=10_000)
+                elif kind == "radio":
+                    checked = True if raw_val is None else (raw_val if isinstance(raw_val, bool) else str(raw_val).strip().lower() in _TRUTHY_VALUES)
+                    if checked:
+                        await loc.check(timeout=10_000)
+                    elif hasattr(loc, "set_checked"):
+                        await loc.set_checked(False, timeout=10_000)
+                elif kind in {"select", "combobox"}:
+                    await loc.select_option(str(raw_val if raw_val is not None else ""), timeout=10_000)
+                else:
+                    await loc.fill(str(raw_val if raw_val is not None else ""), timeout=10_000)
+                results.append({"index": idx, "target": target_label, "kind": kind, "ok": True})
+            except Exception as exc:  # noqa: BLE001
+                msg = f"{type(exc).__name__}: {exc}"
+                errors.append(f"field[{idx}] ({target_label}): {msg}")
+                results.append({"index": idx, "target": target_label, "kind": kind, "ok": False, "error": msg})
+        filled = sum(1 for r in results if r.get("ok"))
+        return {
+            "ok": len(errors) == 0,
+            "filled": filled,
+            "total": len(fields),
+            "results": results,
+            "errors": errors,
+        }
+
+    if name == "browser_select_option":
+        loc, entry, loc_err = _resolve_target_locator(page, ref=args.get("ref"), selector=args.get("selector"))
+        if loc_err:
+            return {"ok": False, "error": loc_err}
+        if "value" in args and args.get("value") is not None:
+            selected = await loc.select_option(str(args["value"]), timeout=10_000)
+        elif "label" in args and args.get("label") is not None:
+            selected = await loc.select_option(label=str(args["label"]), timeout=10_000)
+        elif "index" in args and args.get("index") is not None:
+            selected = await loc.select_option(index=int(args["index"]), timeout=10_000)
+        else:
+            return {"ok": False, "error": "value, label, or index is required"}
+        return {
+            "ok": True,
+            "selected": selected,
+            "target": entry["ref"] if entry else str(args.get("selector") or ""),
+        }
+
+    if name == "browser_press_key":
+        key = str(args.get("key") or "").strip()
+        if not key:
+            return {"ok": False, "error": "key is required"}
+        if args.get("ref") or args.get("selector"):
+            loc, entry, loc_err = _resolve_target_locator(page, ref=args.get("ref"), selector=args.get("selector"))
+            if loc_err:
+                return {"ok": False, "error": loc_err}
+            await loc.press(key, timeout=10_000)
+            return {"ok": True, "key": key, "target": entry["ref"] if entry else str(args.get("selector") or "")}
+        await page.keyboard.press(key)
+        return {"ok": True, "key": key}
+
+    if name == "browser_file_upload":
+        loc, entry, loc_err = _resolve_target_locator(page, ref=args.get("ref"), selector=args.get("selector"))
+        if loc_err:
+            return {"ok": False, "error": loc_err}
+        raw_paths = args.get("file_paths")
+        if not isinstance(raw_paths, list) or not raw_paths:
+            return {"ok": False, "error": "file_paths must be a non-empty list"}
+        resolved_paths: list[str] = []
+        missing: list[str] = []
+        for raw_p in raw_paths:
+            cand = Path(str(raw_p)).expanduser()
+            if not cand.is_file():
+                missing.append(str(raw_p))
+            else:
+                resolved_paths.append(str(cand.resolve()))
+        if missing:
+            return {"ok": False, "error": f"file(s) do not exist: {missing}", "missing_files": missing}
+        await loc.set_input_files(resolved_paths, timeout=10_000)
+        return {
+            "ok": True,
+            "uploaded": resolved_paths,
+            "count": len(resolved_paths),
+            "target": entry["ref"] if entry else str(args.get("selector") or ""),
+        }
+
+    if name == "browser_download":
+        has_trigger = bool(args.get("ref") or args.get("selector"))
+        if not has_trigger and not url:
+            return {"ok": False, "error": "ref, selector, or url is required"}
+        if url:
+            url_err = _validate_browser_url(url)
+            if url_err:
+                return {"ok": False, "error": url_err}
+        try:
+            timeout_ms = max(250, min(int(args.get("timeout_ms") or 30_000), 300_000))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "timeout_ms must be an integer"}
+        dest_raw = str(args.get("dest_path") or "").strip()
+        try:
+            async with page.expect_download(timeout=timeout_ms) as download_info:
+                if has_trigger:
+                    loc, _entry, loc_err = _resolve_target_locator(
+                        page,
+                        ref=args.get("ref"),
+                        selector=args.get("selector"),
+                    )
+                    if loc_err:
+                        return {"ok": False, "error": loc_err}
+                    await loc.click(timeout=timeout_ms)
+                else:
+                    await page.goto(url, timeout=timeout_ms)
+            download = await download_info.value
+            suggested = str(getattr(download, "suggested_filename", "") or "download.bin")
+            target_path, path_err = _resolve_download_path(dest_raw, suggested)
+            if path_err or target_path is None:
+                return {"ok": False, "error": path_err or "invalid download path"}
+            await download.save_as(str(target_path))
+            if not target_path.is_file():
+                return {"ok": False, "error": f"download did not create file at {target_path}"}
+            return {
+                "ok": True,
+                "saved_path": str(target_path),
+                "bytes": target_path.stat().st_size,
+                "suggested_filename": suggested,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"download failed: {type(exc).__name__}: {exc}"}
+
+    if name == "browser_handle_dialog":
+        accept = bool(args.get("accept", True))
+        prompt_text = args.get("prompt_text")
+        policy = {"accept": accept, "prompt_text": str(prompt_text) if prompt_text is not None else None}
+        _STATE["dialog_policy"] = policy
+        _ensure_dialog_handler(page)
+        return {
+            "ok": True,
+            "policy": policy,
+            "last_dialog": _STATE.get("last_dialog"),
+        }
+
+    if name == "browser_mouse_click_xy":
+        x = args.get("x")
+        y = args.get("y")
+        query = str(args.get("query") or "").strip()
+        if (x is None or y is None) and query:
+            pt, g_err = await _vision_ground_xy(page, query)
+            if pt is None:
+                return {"ok": False, "available": False, "error": g_err or "vision grounding failed"}
+            x, y = pt
+        if x is None or y is None:
+            return {"ok": False, "error": "x and y coordinates (or query) are required"}
+        try:
+            fx, fy = float(x), float(y)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "x and y must be numeric"}
+        button = str(args.get("button") or "left")
+        click_count = max(1, min(int(args.get("click_count") or 1), 3))
+        await page.mouse.click(fx, fy, button=button, click_count=click_count)
+        return {"ok": True, "x": fx, "y": fy, "button": button, "click_count": click_count}
+
+    if name == "browser_mouse_wheel":
+        try:
+            dx = float(args.get("dx") or 0)
+            dy = float(args.get("dy") or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "dx and dy must be numeric"}
+        await page.mouse.wheel(dx, dy)
+        return {"ok": True, "dx": dx, "dy": dy}
 
     if name == "browser_screenshot":
         out_raw = str(args.get("path") or "").strip()
@@ -615,7 +1642,7 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
 _TOOLS: list[types.Tool] = [
     types.Tool(
         name="browser_open",
-        description="Open a web URL in Playwright headless browser and return page title and text excerpt.",
+        description="Open a web URL in Playwright browser and return page title, text excerpt, and human-gate status.",
         input_schema={
             "type": "object",
             "properties": {
@@ -626,6 +1653,66 @@ _TOOLS: list[types.Tool] = [
                 "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
             },
             "required": ["url"],
+        },
+    ),
+    types.Tool(
+        name="browser_navigate",
+        description="Navigate the active tab to a web URL, clearing cached refs and checking for CAPTCHA/2FA gates.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "url": {"type": "string"},
+                "wait_until": {"type": "string"},
+                "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
+            },
+            "required": ["url"],
+        },
+    ),
+    types.Tool(
+        name="browser_back",
+        description="Navigate back in browser history and clear cached refs.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "wait_until": {"type": "string"},
+                "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_wait_for",
+        description="Wait for a CSS selector and/or visible text to appear on the page.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "selector": {"type": "string"},
+                "text": {"type": "string"},
+                "timeout_ms": {"type": "integer", "minimum": 50, "maximum": 300000},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_snapshot",
+        description="Capture a compact pruned accessibility snapshot ([ref=eN] lines), hard-capped to <=800 tokens and wrapped in <untrusted_reference_data>.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "interactive_only": {"type": "boolean"},
+                "max_items": {"type": "integer", "minimum": 1, "maximum": 500},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_find",
+        description="Search the full ARIA/DOM element list for items below the fold or beyond the top 80, returning matching [ref=eN] entries.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "max_results": {"type": "integer", "minimum": 1, "maximum": 100},
+                "refresh": {"type": "boolean"},
+            },
+            "required": ["query"],
         },
     ),
     types.Tool(
@@ -650,25 +1737,26 @@ _TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="browser_click",
-        description="Click an element matched by selector (optionally navigating to url first).",
+        description="Click an element matched by [ref=eN] or CSS selector (optionally navigating to url first).",
         input_schema={
             "type": "object",
             "properties": {
+                "ref": {"type": "string"},
                 "selector": {"type": "string"},
                 "url": {"type": "string"},
                 "width": {"type": "integer", "minimum": 320, "maximum": 3840},
                 "height": {"type": "integer", "minimum": 240, "maximum": 2160},
                 "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
             },
-            "required": ["selector"],
         },
     ),
     types.Tool(
         name="browser_type",
-        description="Fill text into an input selector and optionally press Enter (submit=true).",
+        description="Fill text into a [ref=eN] or CSS selector and optionally press Enter (submit=true).",
         input_schema={
             "type": "object",
             "properties": {
+                "ref": {"type": "string"},
                 "selector": {"type": "string"},
                 "text": {"type": "string"},
                 "submit": {"type": "boolean"},
@@ -677,7 +1765,135 @@ _TOOLS: list[types.Tool] = [
                 "height": {"type": "integer", "minimum": 240, "maximum": 2160},
                 "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
             },
-            "required": ["selector", "text"],
+            "required": ["text"],
+        },
+    ),
+    types.Tool(
+        name="browser_fill_form",
+        description="Batch-fill multiple form fields (textbox, checkbox, radio, select) in a single call.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "ref": {"type": "string"},
+                            "selector": {"type": "string"},
+                            "value": {},
+                            "kind": {"type": "string", "enum": ["text", "checkbox", "radio", "select"]},
+                        },
+                        "required": ["value"],
+                    },
+                },
+            },
+            "required": ["fields"],
+        },
+    ),
+    types.Tool(
+        name="browser_select_option",
+        description="Select an option in a <select> element by value, label, or index.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "value": {"type": "string"},
+                "label": {"type": "string"},
+                "index": {"type": "integer", "minimum": 0},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_press_key",
+        description="Press a keyboard key on the active page or on a specific [ref=eN] / selector.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "key": {"type": "string"},
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+            },
+            "required": ["key"],
+        },
+    ),
+    types.Tool(
+        name="browser_tabs",
+        description="Manage browser tabs: list, new, select, or close.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "new", "select", "close"]},
+                "index": {"type": "integer", "minimum": 0},
+                "url": {"type": "string"},
+                "wait_until": {"type": "string"},
+                "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
+            },
+            "required": ["action"],
+        },
+    ),
+    types.Tool(
+        name="browser_file_upload",
+        description="Upload one or more verified local files into a file input element.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["file_paths"],
+        },
+    ),
+    types.Tool(
+        name="browser_download",
+        description="Trigger a download via ref/selector click or URL and save it to a verified local path.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "url": {"type": "string"},
+                "dest_path": {"type": "string"},
+                "timeout_ms": {"type": "integer", "minimum": 250, "maximum": 300000},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_handle_dialog",
+        description="Configure active JS dialog handler (alert/confirm/prompt) and return last dialog info.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "accept": {"type": "boolean"},
+                "prompt_text": {"type": "string"},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_mouse_click_xy",
+        description="Click viewport coordinates (x, y), or optionally locate a visual element via query.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                "click_count": {"type": "integer", "minimum": 1, "maximum": 3},
+                "query": {"type": "string"},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_mouse_wheel",
+        description="Scroll the page using mouse wheel deltas (dx, dy).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "dx": {"type": "number"},
+                "dy": {"type": "number"},
+            },
         },
     ),
     types.Tool(
@@ -696,7 +1912,7 @@ _TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="browser_close",
-        description="Close the Playwright browser session.",
+        description="Close the Playwright browser session (or disconnect only in cdp_attach mode).",
         input_schema={"type": "object", "properties": {}},
     ),
     types.Tool(
@@ -769,9 +1985,15 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     parser = argparse.ArgumentParser(description="JARVIS Playwright MCP stdio server")
     parser.add_argument("--user-data-dir", dest="user_data_dir", default="", help="Persistent Chromium profile directory")
+    parser.add_argument("--cdp-endpoint", dest="cdp_endpoint", default="", help="CDP endpoint URL for cdp_attach mode")
+    parser.add_argument("--mode", dest="mode", default="", choices=["", *BROWSER_SESSION_MODES], help="Browser session mode")
     args, _unknown = parser.parse_known_args(argv)
     if args.user_data_dir:
         _STATE["user_data_dir"] = str(args.user_data_dir).strip()
+    if args.cdp_endpoint:
+        _STATE["cdp_endpoint"] = validate_cdp_endpoint(str(args.cdp_endpoint).strip())
+    if args.mode:
+        _STATE["mode"] = str(args.mode).strip().lower()
     asyncio.run(_run())
     return 0
 

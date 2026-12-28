@@ -227,8 +227,31 @@ _PROACTIVE_EVENT_TOPICS = (
 )
 
 
+def _load_local_dotenv() -> None:
+    """Load simple KEY=VALUE lines from repo-root .env without overriding existing env vars."""
+    from jarvis_one.platform.paths import REPO_ROOT
+
+    env_path = REPO_ROOT / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key.replace("_", "").isalnum():
+                os.environ.setdefault(key, value)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        _load_local_dotenv()
     settings = load_settings()
     if not os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("JARVIS_PROFILE"):
         default_profile = str((settings.get("app") or {}).get("default_profile") or "assistant").strip()

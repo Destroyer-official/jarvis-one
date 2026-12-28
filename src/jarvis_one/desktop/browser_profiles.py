@@ -14,10 +14,8 @@ Safety & honesty guarantees:
   result when Playwright is not installed.
 * ``build_mcp_args`` matches ``configs/mcp_servers.yaml``'s exact Playwright
   MCP flags (``["-m", "jarvis_one.platform.playwright_mcp"]``) and appends
-  ``["--user-data-dir", "<profile_path>"]``. Note: ``playwright_mcp.py``
-  itself does not currently parse ``--user-data-dir`` CLI flags yet; callers
-  using ``@playwright/mcp`` or a future flag-aware entrypoint receive the
-  exact standard Chromium/MCP flag pair.
+  ``["--user-data-dir", "<profile_path>"]`` (for ``persistent`` mode) or
+  ``["--cdp-endpoint", "<endpoint>"]`` (for ``cdp_attach`` mode).
 """
 
 from __future__ import annotations
@@ -29,6 +27,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from jarvis_one.platform.paths import DATA_DIR
 
@@ -36,6 +35,9 @@ DEFAULT_PROFILES_DIR = DATA_DIR / "browser_profiles"
 PROFILE_METADATA_FILE = ".jarvis_profile.json"
 DEFAULT_VIEWPORT = (1440, 900)
 DEFAULT_MCP_MODULE_ARGS = ("-m", "jarvis_one.platform.playwright_mcp")
+BROWSER_SESSION_MODES = ("isolated", "persistent", "cdp_attach")
+_ALLOWED_CDP_SCHEMES = frozenset({"http", "https", "ws", "wss"})
+_CONTROL_OR_SPACE_RE = re.compile(r"[\s\x00-\x1f\x7f]")
 
 #: Chromium / Chrome lock artifacts inside a persistent ``user_data_dir``.
 CHROMIUM_LOCK_FILES = (
@@ -98,6 +100,37 @@ def sanitize_profile_name(name: str) -> str:
     if stem in _WINDOWS_RESERVED_NAMES:
         raise ValueError(f"Windows reserved device name rejected: {name!r}")
     return cleaned
+
+
+def validate_cdp_endpoint(endpoint: str) -> str:
+    """Validate a Chrome DevTools Protocol (CDP) endpoint URL.
+
+    Allows ``http``, ``https``, ``ws``, and ``wss`` schemes targeting either
+    a loopback address or an explicit hostname with an optional valid port.
+    Raises ``ValueError`` for invalid schemes, missing hosts, control
+    characters, whitespace, or out-of-range ports.
+    """
+    if not isinstance(endpoint, str):
+        raise ValueError("CDP endpoint must be a string")
+    raw = endpoint.strip()
+    if not raw:
+        raise ValueError("CDP endpoint must not be empty")
+    if _CONTROL_OR_SPACE_RE.search(raw):
+        raise ValueError("CDP endpoint must not contain whitespace or control characters")
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in _ALLOWED_CDP_SCHEMES:
+        raise ValueError(
+            f"disallowed CDP endpoint scheme: {scheme or '<empty>'} (expected http, https, ws, or wss)"
+        )
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError(f"CDP endpoint is missing a hostname: {endpoint!r}")
+    # Accessing parsed.port validates integer conversion and range in stdlib.
+    port = parsed.port
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError(f"CDP endpoint port out of range (1..65535): {port}")
+    return raw
 
 
 def _validate_viewport(viewport: tuple[int, int]) -> tuple[int, int]:
@@ -329,19 +362,135 @@ class BrowserProfileManager:
 
     def build_mcp_args(
         self,
-        profile_name: str,
+        profile_name: str | None = None,
         *,
         include_module: bool = True,
+        mode: str | None = None,
+        cdp_endpoint: str | None = None,
     ) -> list[str]:
         """Build Playwright MCP CLI args matching ``configs/mcp_servers.yaml``.
 
-        ``configs/mcp_servers.yaml`` configures the ``playwright`` server as:
-        ``args: ["-m", "jarvis_one.platform.playwright_mcp"]``.
-        This appends ``["--user-data-dir", str(profile_dir)]``.
+        Supports all three session modes:
+        - ``isolated``: no profile or CDP flag (fresh ephemeral browser).
+        - ``persistent`` (default when ``profile_name`` is passed): appends
+          ``--user-data-dir <profile_dir>``.
+        - ``cdp_attach``: appends ``--cdp-endpoint <validated_endpoint>``.
         """
-        profile_dir = self.get_profile_dir(profile_name, create=False)
         prefix = list(DEFAULT_MCP_MODULE_ARGS) if include_module else []
+        resolved_mode = (mode or "").strip().lower()
+        if not resolved_mode:
+            if cdp_endpoint is not None and str(cdp_endpoint).strip():
+                resolved_mode = "cdp_attach"
+            elif profile_name is not None:
+                resolved_mode = "persistent"
+            else:
+                resolved_mode = "isolated"
+        if resolved_mode not in BROWSER_SESSION_MODES:
+            raise ValueError(
+                f"invalid browser session mode {mode!r}; expected one of {BROWSER_SESSION_MODES}"
+            )
+        if resolved_mode == "isolated":
+            return prefix
+        if resolved_mode == "cdp_attach":
+            if cdp_endpoint is None:
+                raise ValueError("cdp_endpoint is required for cdp_attach mode")
+            endpoint = validate_cdp_endpoint(cdp_endpoint)
+            return [*prefix, "--cdp-endpoint", endpoint]
+        if profile_name is None:
+            raise ValueError("profile_name is required for persistent mode")
+        profile_dir = self.get_profile_dir(profile_name, create=False)
         return [*prefix, "--user-data-dir", str(profile_dir)]
+
+    def attach_cdp(
+        self,
+        cdp_endpoint: str,
+        *,
+        timeout_ms: int = 15_000,
+    ) -> dict[str, Any]:
+        """Synchronously attach to an existing Chromium/Edge instance over CDP.
+
+        Callers MUST disconnect by calling ``playwright.stop()`` only — never
+        ``browser.close()`` — so the user's running browser stays intact.
+        """
+        endpoint = validate_cdp_endpoint(cdp_endpoint)
+        try:
+            from playwright.sync_api import sync_playwright  # noqa: PLC0415
+        except ImportError as exc:
+            return {
+                "ok": False,
+                "available": False,
+                "mode": "cdp_attach",
+                "cdp_endpoint": endpoint,
+                "reason": f"playwright package is not installed: {exc}",
+            }
+        try:
+            pw = sync_playwright().start()
+            browser = pw.chromium.connect_over_cdp(endpoint, timeout=max(250, int(timeout_ms)))
+            contexts = list(getattr(browser, "contexts", None) or [])
+            context = contexts[0] if contexts else None
+            return {
+                "ok": True,
+                "available": True,
+                "mode": "cdp_attach",
+                "cdp_endpoint": endpoint,
+                "playwright": pw,
+                "browser": browser,
+                "context": context,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "available": False,
+                "mode": "cdp_attach",
+                "cdp_endpoint": endpoint,
+                "reason": f"could not connect over CDP: {exc}",
+            }
+
+    async def aattach_cdp(
+        self,
+        cdp_endpoint: str,
+        *,
+        timeout_ms: int = 15_000,
+    ) -> dict[str, Any]:
+        """Asynchronously attach to an existing Chromium/Edge instance over CDP.
+
+        Callers MUST disconnect by calling ``await playwright.stop()`` only —
+        never ``await browser.close()`` — so the user's running browser stays
+        intact.
+        """
+        endpoint = validate_cdp_endpoint(cdp_endpoint)
+        try:
+            from playwright.async_api import async_playwright  # noqa: PLC0415
+        except ImportError as exc:
+            return {
+                "ok": False,
+                "available": False,
+                "mode": "cdp_attach",
+                "cdp_endpoint": endpoint,
+                "reason": f"playwright package is not installed: {exc}",
+            }
+        try:
+            pw = await async_playwright().start()
+            browser = await pw.chromium.connect_over_cdp(endpoint, timeout=max(250, int(timeout_ms)))
+            contexts = list(getattr(browser, "contexts", None) or [])
+            context = contexts[0] if contexts else None
+            return {
+                "ok": True,
+                "available": True,
+                "mode": "cdp_attach",
+                "cdp_endpoint": endpoint,
+                "playwright": pw,
+                "browser": browser,
+                "context": context,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "available": False,
+                "mode": "cdp_attach",
+                "cdp_endpoint": endpoint,
+                "reason": f"could not connect over CDP: {exc}",
+            }
 
     def open_persistent_context(
         self,

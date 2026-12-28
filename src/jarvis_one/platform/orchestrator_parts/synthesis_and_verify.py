@@ -56,6 +56,323 @@ def previous_result(self, run: WorklistRun) -> Optional[str]:
         return previous
     return None
 
+_FILE_SEARCH_FAST_TOOLS = frozenset({
+    "es.exe",
+    "search.files",
+    "pc_search",
+    "system.files_search",
+    "brain_pc_search",
+})
+
+
+def _is_package_tool(tool: str) -> bool:
+    return tool in {
+        "system.apps_installed",
+        "system.packages_list",
+        "system.package_resolve",
+        "system.package_uninstall",
+    } or tool.startswith("package.")
+
+
+def _is_file_search_tool(tool: str) -> bool:
+    return (
+        tool in _FILE_SEARCH_FAST_TOOLS
+        or tool.endswith(":brain_pc_search")
+        or tool.endswith(":pc_search")
+        or tool.endswith(":es.exe")
+    )
+
+
+def _format_package_fast_return(tool: str, args: Mapping[str, Any], res: Mapping[str, Any]) -> Optional[str]:
+    """Format package_manager / system.apps_installed payloads without inventing missing fields."""
+    query = str(res.get("query") or args.get("query") or "").strip()
+    sources_failed = [str(s) for s in (res.get("sources_failed") or []) if str(s).strip()]
+
+    # Inventory / list / search payloads
+    items_raw = None
+    for key in ("apps", "packages", "items", "results"):
+        if isinstance(res.get(key), list):
+            items_raw = res[key]
+            break
+    if items_raw is not None and tool in {
+        "system.apps_installed",
+        "system.packages_list",
+        "package.list",
+        "package.inventory",
+        "package.search",
+    }:
+        incomplete = res.get("complete") is False or bool(sources_failed)
+        if not items_raw:
+            base = f"No installed matches found for '{query}'." if query else "No installed packages reported."
+            if incomplete:
+                detail = f"failed sources: {', '.join(sources_failed)}" if sources_failed else "inventory incomplete"
+                base = base.rstrip(".") + f" ({detail})."
+            return base
+        total_raw = res.get("total_count")
+        if total_raw is None:
+            total_raw = res.get("count")
+        shown = len(items_raw)
+        header_parts = [f"{shown} shown"]
+        if isinstance(total_raw, int) and not isinstance(total_raw, bool) and total_raw != shown:
+            header_parts.append(f"of {total_raw}")
+        if query:
+            header_parts.append(f"query='{query}'")
+        source_label = str(res.get("source") or "").strip()
+        if source_label:
+            header_parts.append(f"source={source_label}")
+        if incomplete:
+            header_parts.append("incomplete")
+        lines = [f"Installed packages ({', '.join(header_parts)}):"]
+        for row in items_raw[:20]:
+            if not isinstance(row, Mapping):
+                continue
+            name = str(row.get("name") or row.get("id") or row.get("winget_id") or "").strip()
+            if not name:
+                continue
+            extras: list[str] = []
+            ver = str(row.get("version") or "").strip()
+            if ver:
+                extras.append(f"v{ver}" if not ver.lower().startswith("v") else ver)
+            pkg_id = str(row.get("winget_id") or row.get("id") or "").strip()
+            if pkg_id and pkg_id != name:
+                extras.append(pkg_id)
+            prov = str(row.get("source") or row.get("provider") or "").strip()
+            if prov:
+                extras.append(prov)
+            lines.append(f"- {name}" + (f" ({', '.join(extras)})" if extras else ""))
+        if shown > 20:
+            lines.append(f"- ...and {shown - 20} more")
+        if sources_failed:
+            lines.append(f"Note: failed sources: {', '.join(sources_failed)}.")
+        return "\n".join(lines) if len(lines) > 1 else None
+
+    # Resolve / preview payloads
+    if tool in {"system.package_resolve", "package.resolve", "package.preview_uninstall"}:
+        status_val = str(res.get("status") or "").strip()
+        if not status_val:
+            return None
+        pkg = res.get("exact_match") if isinstance(res.get("exact_match"), Mapping) else (
+            res.get("package") if isinstance(res.get("package"), Mapping) else None
+        )
+        lines: list[str] = []
+        if pkg is not None:
+            name = str(pkg.get("name") or pkg.get("id") or query or "").strip()
+            ver = str(pkg.get("version") or "").strip()
+            pkg_id = str(pkg.get("winget_id") or pkg.get("id") or "").strip()
+            meta = ", ".join(p for p in (f"v{ver}" if ver and not ver.lower().startswith("v") else ver, pkg_id if pkg_id != name else "") if p)
+            label = f"{name} ({meta})" if meta else name
+            lines.append(f"Package resolve [{status_val}]: {label}.")
+        else:
+            q_label = f" for '{query}'" if query else ""
+            reason = str(res.get("reason") or "").strip()
+            lines.append(f"Package resolve [{status_val}]{q_label}" + (f": {reason}." if reason else "."))
+        method = str(res.get("removal_method") or "").strip()
+        if method:
+            lines.append(f"- Removal method: {method}")
+        blocked_reason = str(res.get("blocked_reason") or "").strip()
+        if blocked_reason:
+            lines.append(f"- Blocked reason: {blocked_reason}")
+        candidates = res.get("candidates")
+        if pkg is None and isinstance(candidates, list) and candidates:
+            lines.append(f"- Candidates ({len(candidates)}):")
+            for cand in candidates[:10]:
+                if isinstance(cand, Mapping):
+                    cname = str(cand.get("name") or cand.get("id") or "").strip()
+                    cver = str(cand.get("version") or "").strip()
+                    if cname:
+                        lines.append(f"  - {cname}" + (f" ({cver})" if cver else ""))
+        if sources_failed:
+            lines.append(f"- Failed sources: {', '.join(sources_failed)}")
+        return "\n".join(lines)
+
+    # Uninstall payloads (only fast-return on confirmed ok=True)
+    if tool in {"system.package_uninstall", "package.uninstall"} and res.get("ok") is True:
+        pkg = res.get("package") if isinstance(res.get("package"), Mapping) else {}
+        name = str(pkg.get("name") or pkg.get("id") or query or "").strip()
+        status_val = str(res.get("status") or ("removed" if res.get("removed") else "completed")).strip()
+        method = str(res.get("removal_method") or "").strip()
+        parts = [f"Package '{name or 'target'}' status: {status_val}"]
+        if method:
+            parts.append(f"via {method}")
+        if res.get("pending_restart") is True:
+            parts.append("(restart pending)")
+        return " ".join(parts) + "."
+
+    return None
+
+
+def _format_file_search_fast_return(args: Mapping[str, Any], res: Mapping[str, Any]) -> Optional[str]:
+    """Format es.exe / search.files / pc_search / system.files_search payloads truthfully."""
+    files_raw = res.get("files") if isinstance(res.get("files"), list) else None
+    if files_raw is None:
+        for alt_key in ("results", "matches"):
+            if isinstance(res.get(alt_key), list):
+                files_raw = res[alt_key]
+                break
+    symbols_raw = res.get("symbols") if isinstance(res.get("symbols"), list) else None
+    if files_raw is None and symbols_raw is None:
+        return None
+    files = list(files_raw or [])
+    symbols = list(symbols_raw or [])
+    query = str(res.get("query") or args.get("query") or "").strip()
+    folder = str(res.get("folder") or res.get("path") or args.get("folder") or "").strip()
+    engine = str(res.get("file_engine") or res.get("engine") or "").strip()
+
+    if not files and not symbols:
+        msg = "No matching files found"
+        if query:
+            msg += f" for '{query}'"
+        if folder:
+            msg += f" in {folder}"
+        if engine:
+            msg += f" (engine: {engine})"
+        return msg + "."
+
+    lines: list[str] = []
+    if files:
+        header = f"Search matches ({len(files)} file{'s' if len(files) != 1 else ''}"
+        if query:
+            header += f" for '{query}'"
+        if folder:
+            header += f" in {folder}"
+        if engine:
+            header += f", engine={engine}"
+        header += "):"
+        lines.append(header)
+        for row in files[:20]:
+            if isinstance(row, Mapping):
+                label = str(row.get("path") or row.get("name") or "").strip()
+                if not label:
+                    continue
+                size_val = row.get("size")
+                if isinstance(size_val, int) and not isinstance(size_val, bool):
+                    lines.append(f"- {label} ({size_val} B)")
+                else:
+                    lines.append(f"- {label}")
+            elif isinstance(row, str) and row.strip():
+                lines.append(f"- {row.strip()}")
+        if len(files) > 20:
+            lines.append(f"- ...and {len(files) - 20} more")
+    if symbols:
+        lines.append(f"Symbol matches ({len(symbols)}):")
+        for sym in symbols[:10]:
+            if not isinstance(sym, Mapping):
+                continue
+            qname = str(sym.get("qualname") or sym.get("name") or "").strip()
+            if not qname:
+                continue
+            loc_parts = []
+            spath = str(sym.get("path") or "").strip()
+            sline = sym.get("start_line")
+            if spath:
+                loc_parts.append(Path(spath).name)
+            if isinstance(sline, int) and not isinstance(sline, bool):
+                loc_parts.append(f"L{sline}")
+            lines.append(f"- {qname}" + (f" ({':'.join(loc_parts)})" if loc_parts else ""))
+    return "\n".join(lines) if lines else None
+
+
+def _format_heartbeat_fast_return(res: Mapping[str, Any]) -> Optional[str]:
+    """Format heartbeat.tick payloads without fabricating missing metrics."""
+    snap = res.get("snapshot") if isinstance(res.get("snapshot"), Mapping) else res
+    parts: list[str] = []
+    ram_pct = snap.get("ram_percent")
+    if isinstance(ram_pct, (int, float)) and not isinstance(ram_pct, bool):
+        parts.append(f"RAM: {float(ram_pct):.1f}%")
+    downloads = snap.get("downloads_files")
+    if isinstance(downloads, int) and not isinstance(downloads, bool):
+        parts.append(f"Downloads: {downloads} files")
+    git_dirty = snap.get("git_dirty_files")
+    if isinstance(git_dirty, int) and not isinstance(git_dirty, bool):
+        parts.append(f"Git dirty: {git_dirty}")
+    disks = snap.get("disks") if isinstance(snap.get("disks"), list) else []
+    disk_lines: list[str] = []
+    for d in disks:
+        if not isinstance(d, Mapping):
+            continue
+        mp = str(d.get("mountpoint") or d.get("device") or "").strip()
+        if not mp:
+            continue
+        d_bits: list[str] = []
+        if isinstance(d.get("percent"), (int, float)) and not isinstance(d.get("percent"), bool):
+            d_bits.append(f"{float(d['percent']):.1f}% used")
+        if isinstance(d.get("free_gb"), (int, float)) and not isinstance(d.get("free_gb"), bool):
+            d_bits.append(f"{d['free_gb']} GB free")
+        disk_lines.append(f"- Disk {mp}: {', '.join(d_bits)}" if d_bits else f"- Disk {mp}")
+    alerts = res.get("alerts") if isinstance(res.get("alerts"), list) else None
+    checked_at = str(snap.get("checked_at") or "").strip()
+
+    if not parts and not disk_lines and alerts is None and not checked_at:
+        return None
+
+    header = "Heartbeat" + (f" ({checked_at})" if checked_at else "")
+    header += (": " + " | ".join(parts)) if parts else "."
+    lines = [header, *disk_lines]
+    if alerts is not None:
+        if alerts:
+            lines.append(f"Alerts ({len(alerts)}):")
+            for al in alerts[:5]:
+                if isinstance(al, Mapping):
+                    sev = str(al.get("severity") or "").strip()
+                    msg = str(al.get("message") or al.get("kind") or "").strip()
+                    if msg:
+                        lines.append(f"- [{sev}] {msg}" if sev else f"- {msg}")
+                elif str(al).strip():
+                    lines.append(f"- {str(al).strip()}")
+        else:
+            lines.append("Alerts: 0")
+    return "\n".join(lines)
+
+
+def single_tool_fast_return(run: WorklistRun) -> Optional[str]:
+    """Deterministic 0-LLM formatter for verified single-tool results.
+
+    Returns ``None`` on errors, multi-step runs, missing payloads, or tools
+    outside the deterministic fast-return allowlist so normal synthesis runs.
+    """
+    if len(run.steps) != 1:
+        return None
+    step = run.steps[0]
+    if step.status != "done" or step.error is not None:
+        return None
+    if not isinstance(step.result, Mapping):
+        return None
+    res = step.result
+    if res.get("ok") is False or res.get("available") is False:
+        return None
+    if _result_has_failure(res) is not None:
+        return None
+
+    tool = str(step.tool or "").strip()
+    args = step.arguments if isinstance(step.arguments, Mapping) else {}
+
+    if _is_package_tool(tool):
+        return _format_package_fast_return(tool, args, res)
+
+    if _is_file_search_tool(tool):
+        return _format_file_search_fast_return(args, res)
+
+    if tool == "system.file_edit":
+        if res.get("ok") is not True or res.get("rolled_back") is True:
+            return None
+        target = str(res.get("path") or args.get("path") or "").strip()
+        if not target:
+            return None
+        details: list[str] = []
+        repl = res.get("replacements")
+        if isinstance(repl, int) and not isinstance(repl, bool):
+            details.append(f"{repl} replacement{'s' if repl != 1 else ''}")
+        post_sha = str(res.get("post_sha256") or "").strip()
+        if post_sha:
+            details.append(f"sha256 {post_sha[:12]}")
+        return f"Edited `{target}`" + (f" ({', '.join(details)})." if details else ".")
+
+    if tool == "heartbeat.tick":
+        return _format_heartbeat_fast_return(res)
+
+    return None
+
+
 async def synthesize(
     self,
     run: WorklistRun,
@@ -72,6 +389,9 @@ async def synthesize(
     fast_answer = self._format_fast_answer(run)
     if fast_answer is not None:
         return fast_answer
+    single_fast = single_tool_fast_return(run)
+    if single_fast is not None:
+        return single_fast
 
     if run.intent == "chat" and not run.steps:
         previous = self._previous_result(run)

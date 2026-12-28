@@ -290,6 +290,7 @@ class WorklistOrchestrator:
         # only: it never changes run.status, final_answer or stored checkpoints.
         self._shadow_stats: dict[str, int] = {}
         self._last_shadow_comparison: Any = None
+        self._last_preflight_timings: dict[str, Any] = {}
         self._sqlite_path: Optional[Path] = (
             (self.checkpoint_dir / "worklists.sqlite")
             if (self.memory is not None or self.checkpoint_dir != (DATA_DIR / "worklists"))
@@ -1278,8 +1279,12 @@ class WorklistOrchestrator:
         self,
         session_id: str,
         goal: str,
-    ) -> dict[str, str]:
-        return await _part_chat_and_context_gather_parallel_context(self, session_id, goal)
+        *,
+        preflight_timeout_s: Optional[float] = None,
+    ) -> dict[str, Any]:
+        return await _part_chat_and_context_gather_parallel_context(
+            self, session_id, goal, preflight_timeout_s=preflight_timeout_s
+        )
 
     async def _plan(
         self,
@@ -1611,6 +1616,11 @@ class WorklistOrchestrator:
         )
         history_text = "\n".join(f"{m['role'].upper()}: {m['content'][:220]}" for m in history_msgs[-4:])
         parallel_context = await self._gather_parallel_context(session_id, goal)
+        preflight_meta = (
+            parallel_context.get("preflight_timings")
+            if isinstance(parallel_context.get("preflight_timings"), Mapping)
+            else getattr(self, "_last_preflight_timings", None)
+        ) or {}
         recalled_text = str(parallel_context.get("brain_recall") or "")
         if _ACTION_HINT_RE.search(goal) and len(recalled_text) > 600:
             recalled_text = recalled_text[:600]
@@ -1669,6 +1679,8 @@ class WorklistOrchestrator:
             core_context_len=len(core_ctx),
             history_count=len(history_msgs),
             recalled_len=len(recalled_text),
+            preflight_ms=preflight_meta.get("preflight_ms"),
+            preflight_sources=preflight_meta.get("sources"),
         )
         if progress:
             await progress("planner", f"Waiting for a structured plan · {plan_hint} · 90 s deadline",
