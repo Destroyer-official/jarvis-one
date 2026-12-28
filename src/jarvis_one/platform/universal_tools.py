@@ -564,7 +564,13 @@ class UniversalToolSurface:
         act = action.strip().lower()
         text = str(query_or_fact or "").strip()
         if act == "recall":
-            items = self.memory.recall(session_id, text, cross_session=True, top_k=5)
+            recall_kwargs: dict[str, Any] = {"cross_session": True, "top_k": 5}
+            try:
+                if "rerank" in inspect.signature(self.memory.recall).parameters:
+                    recall_kwargs["rerank"] = False
+            except (TypeError, ValueError):
+                pass
+            items = self.memory.recall(session_id, text, **recall_kwargs)
             out = [
                 getattr(it, "summary", None) or getattr(it, "content", str(it))
                 for it in (items or [])

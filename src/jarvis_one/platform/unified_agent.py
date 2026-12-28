@@ -50,12 +50,22 @@ def _load_soul_markdown(soul_path: Optional[Path] = None) -> str:
     )
 
 
+def _extract_concise_error(raw: str) -> str:
+    lines = [ln.strip() for ln in str(raw or "").splitlines() if ln.strip()]
+    if not lines:
+        return "failed"
+    if lines[0].startswith("Traceback (most recent call last):"):
+        return lines[-1][:220]
+    return " ".join(lines)[:220]
+
+
 def _compact_failed_observation(obs: dict[str, Any]) -> str:
     """Pi-style failed-turn compaction: keep only essential error/block reason."""
+    raw_err = obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed"
     compact = {
         "ok": False,
         "blocked": bool(obs.get("blocked")),
-        "error": str(obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed")[:240],
+        "error": _extract_concise_error(str(raw_err)),
     }
     return json.dumps(compact, ensure_ascii=False)
 
@@ -67,7 +77,7 @@ def compact_failed_branch(
     reason: str,
 ) -> list[dict[str, Any]]:
     """Pi-style /tree hygiene: collapse failed assistant+tool turn into one compact branch_summary."""
-    one_line = " ".join(str(reason or "failed").splitlines()).strip()[:180]
+    one_line = _extract_concise_error(reason)[:180]
     summary_msg = {
         "role": "user",
         "content": f"[branch_summary: attempted {tool_name} -> failed: {one_line}]",
@@ -267,6 +277,7 @@ class UnifiedAgent:
                     "Shantanu core user profile preferences",
                     cross_session=True,
                     top_k=3,
+                    rerank=False,
                 )
                 lines = []
                 for it in items or []:
