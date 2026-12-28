@@ -48,6 +48,10 @@ def get_orchestrator() -> Any:
     return _state.get("orchestrator")
 
 
+def get_unified_agent() -> Any:
+    return _state.get("unified_agent")
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Optional bearer-token auth (off unless configured)
 # ─────────────────────────────────────────────────────────────────────────────

@@ -484,6 +484,27 @@ async def lifespan(app: FastAPI):
     _state["integration_status"] = status
     _state["started_at"] = time.time()
 
+    try:
+        from jarvis_one.platform.hooks import build_default_hook_engine
+        from jarvis_one.platform.unified_agent import UnifiedAgent
+        from jarvis_one.platform.universal_tools import UniversalToolSurface
+
+        hooks = build_default_hook_engine(events=events)
+        tool_surface = UniversalToolSurface(
+            hooks=hooks,
+            undo_journal=getattr(orchestrator, "undo_journal", None),
+            plugin_registry=plugin_registry,
+            memory=memory,
+        )
+        _state["unified_agent"] = UnifiedAgent(
+            tools=tool_surface,
+            hooks=hooks,
+            memory=memory,
+            events=events,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("UnifiedAgent init skipped: %s", exc)
+
     # Wire ONE shared Hyperdrive stack across Gateway REST, Brain MCP, and Orchestrator.
     try:
         from jarvis_one.desktop.six_clocks import SixClockProfiler

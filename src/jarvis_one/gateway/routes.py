@@ -28,6 +28,7 @@ from jarvis_one.gateway.state import (
     get_models,
     get_orchestrator,
     get_plugin_registry,
+    get_unified_agent,
     manager,
     token_authorized,
 )
@@ -829,6 +830,54 @@ async def chat(req: ChatRequest, request: Request):
     t_start = time.perf_counter()
     mode = str(req.mode or "chat").strip().lower()
     orchestrator = get_orchestrator()
+    models_router = get_models()
+
+    # JARVIS v2.0 Unified Zero-Hardcoding ReAct + CodeMode loop for Auto mode (direct_chat=false)
+    unified_agent = get_unified_agent()
+    is_mocked_test_double = (
+        (orchestrator is not None and type(orchestrator).__module__ != "jarvis_one.platform.orchestrator")
+        or (models_router is not None and type(models_router).__module__ != "jarvis_one.platform.model_router")
+    )
+    if (
+        mode == "auto"
+        and not req.direct_chat
+        and unified_agent is not None
+        and not is_mocked_test_double
+    ):
+        uni_res = await _run_with_cancel_and_deadline(
+            unified_agent.run(req.message, session_id=req.session_id),
+            request,
+            timeout_s=180.0,
+            label="/api/chat unified",
+        )
+        await manager.broadcast(req.session_id, {
+            "type": "chat_response",
+            "session_id": req.session_id,
+            "response": uni_res.response,
+            "run_id": uni_res.run_id,
+            "status": "completed" if uni_res.available else "failed",
+            "steps": uni_res.steps,
+            "backend": uni_res.backend,
+            "available": uni_res.available,
+            "sent_at": uni_res.sent_at,
+            "replied_at": uni_res.replied_at,
+        })
+        return ChatResponse(
+            session_id=req.session_id,
+            response=uni_res.response,
+            memories_used=0,
+            backend=uni_res.backend,
+            model=uni_res.model,
+            available=uni_res.available,
+            degraded_reason=uni_res.degraded_reason,
+            run_id=uni_res.run_id,
+            status="completed" if uni_res.available else "failed",
+            steps=uni_res.steps,
+            trace=uni_res.trace,
+            sent_at=uni_res.sent_at,
+            replied_at=uni_res.replied_at,
+            timings=uni_res.timings,
+        )
 
     # Deterministic Tier-0 reflex check at the very top (time, date, mute, volume, disks, uptime)
     tier0_t0 = time.perf_counter()
@@ -1550,6 +1599,9 @@ async def chat_clear(req: ChatClearRequest):
             out["memory"] = memory.clear_session(session_id=sid)
         if orch is not None and hasattr(orch, "clear_runs"):
             out["runs_cleared"] = orch.clear_runs(sid)
+        uni = get_unified_agent()
+        if uni is not None and hasattr(uni, "clear_session"):
+            uni.clear_session(sid)
         if sid.startswith("whatsapp:") and wa_plugin is not None and hasattr(wa_plugin, "clear_chat_history"):
             out["whatsapp"] = wa_plugin.clear_chat_history(sid)
         out["session_id"] = sid

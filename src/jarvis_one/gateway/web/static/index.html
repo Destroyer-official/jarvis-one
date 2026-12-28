@@ -217,9 +217,13 @@
                     <label class="toggle-pill">
                       <span>Mode</span>
                       <select id="mode-select">
-                        <option value="auto" selected>Auto (Worklist + Chat)</option>
+                        <option value="auto" selected>Auto (Unified Agent)</option>
                         <option value="chat">Chat Only (Fastest)</option>
                       </select>
+                    </label>
+                    <label class="toggle-pill chk" title="Bypass tools and chat directly with the model">
+                      <input type="checkbox" id="direct-chat-toggle">
+                      <span id="direct-chat-label">Direct Chat</span>
                     </label>
                     <label class="toggle-pill chk">
                       <input type="checkbox" id="tts-toggle">

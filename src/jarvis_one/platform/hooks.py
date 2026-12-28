@@ -1,0 +1,493 @@
+"""Antigravity-style 3-tier lifecycle hook engine (Inspect / Decide / Transform).
+
+Provides composable hook points across the unified agent lifecycle:
+  - session_start
+  - pre_turn
+  - pre_tool_call
+  - post_tool_call
+  - tool_error_recovery
+  - context_compaction
+  - post_turn
+
+Three hook categories:
+  - Inspect:   read-only observers (HUD event stream, timings, audit log).
+  - Decide:    blocking allow/deny gates (Smart-Delete-Only, SSRF, fixtures/).
+  - Transform: mutating filters (untrusted_reference_data wrap, secret redaction,
+               <= 1,200-char stdout compaction).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any, Callable, Optional
+from urllib.parse import urlparse
+
+from .redaction import REDACTED, redact
+
+logger = logging.getLogger(__name__)
+
+MAX_TOOL_STDOUT_CHARS = 1200
+
+_URL_RE = re.compile(r"https?://[^\s'\"<>)\]]+", re.IGNORECASE)
+_FIXTURES_PATH_RE = re.compile(r"(?:^|[\\/])fixtures(?:[\\/]|$)", re.IGNORECASE)
+_EXTRA_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\b(JARVIS_GATEWAY_TOKEN\s*[=:]\s*)([^\s'\"`]+)"), r"\1" + REDACTED),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"), REDACTED),
+    (re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"), REDACTED),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), REDACTED),
+)
+_WEB_TOOL_PREFIXES = ("browser.", "web.", "research.", "knowledge.", "playwright.")
+_SMART_DELETE_EXEMPT_EXTS = frozenset({".tmp", ".temp", ".pyc", ".pyo"})
+_SMART_DELETE_CACHE_PARTS = frozenset({
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    ".cache",
+    "npm-cache",
+    "_cacache",
+})
+
+
+class HookPoint(str, Enum):
+    SESSION_START = "session_start"
+    PRE_TURN = "pre_turn"
+    PRE_TOOL_CALL = "pre_tool_call"
+    POST_TOOL_CALL = "post_tool_call"
+    TOOL_ERROR_RECOVERY = "tool_error_recovery"
+    CONTEXT_COMPACTION = "context_compaction"
+    POST_TURN = "post_turn"
+
+
+class HookTier(str, Enum):
+    INSPECT = "Inspect"
+    DECIDE = "Decide"
+    TRANSFORM = "Transform"
+
+
+@dataclass
+class HookDecision:
+    allow: bool = True
+    reason: str = ""
+    code: str = ""
+    hook_name: str = ""
+
+
+@dataclass
+class HookContext:
+    point: HookPoint
+    session_id: str = "default"
+    run_id: str = ""
+    tool_name: str = ""
+    arguments: dict[str, Any] = field(default_factory=dict)
+    result: Any = None
+    error: Optional[str] = None
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class _RegisteredHook:
+    point: HookPoint
+    tier: HookTier
+    fn: Callable[[HookContext], Any]
+    name: str
+    priority: int = 100
+
+
+class HookEngine:
+    """Composable 3-tier lifecycle hook engine."""
+
+    def __init__(self) -> None:
+        self._hooks: dict[tuple[HookPoint, HookTier], list[_RegisteredHook]] = {}
+
+    def register(
+        self,
+        point: HookPoint | str,
+        tier: HookTier | str,
+        fn: Callable[[HookContext], Any],
+        *,
+        name: str = "",
+        priority: int = 100,
+    ) -> None:
+        hp = HookPoint(point)
+        ht = HookTier(tier)
+        bucket = self._hooks.setdefault((hp, ht), [])
+        bucket.append(
+            _RegisteredHook(
+                point=hp,
+                tier=ht,
+                fn=fn,
+                name=name or getattr(fn, "__name__", "hook"),
+                priority=priority,
+            )
+        )
+        bucket.sort(key=lambda h: h.priority)
+
+    def run_inspect(self, ctx: HookContext) -> None:
+        for hook in self._hooks.get((ctx.point, HookTier.INSPECT), []):
+            try:
+                hook.fn(ctx)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Inspect hook %s failed: %s", hook.name, exc)
+
+    def run_decide(self, ctx: HookContext) -> HookDecision:
+        for hook in self._hooks.get((ctx.point, HookTier.DECIDE), []):
+            try:
+                res = hook.fn(ctx)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Decide hook %s raised (fail-closed): %s", hook.name, exc)
+                return HookDecision(
+                    allow=False,
+                    reason=f"security hook {hook.name} failed: {exc}",
+                    code="hook_error",
+                    hook_name=hook.name,
+                )
+            if isinstance(res, HookDecision):
+                if not res.allow:
+                    if not res.hook_name:
+                        res.hook_name = hook.name
+                    return res
+            elif isinstance(res, bool) and not res:
+                return HookDecision(
+                    allow=False,
+                    reason=f"blocked by {hook.name}",
+                    code="blocked",
+                    hook_name=hook.name,
+                )
+        return HookDecision(allow=True)
+
+    def run_transform(self, ctx: HookContext) -> HookContext:
+        for hook in self._hooks.get((ctx.point, HookTier.TRANSFORM), []):
+            try:
+                updated = hook.fn(ctx)
+                if isinstance(updated, HookContext):
+                    ctx = updated
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Transform hook %s failed: %s", hook.name, exc)
+        return ctx
+
+    def run_pre_tool_call(self, ctx: HookContext) -> tuple[HookDecision, HookContext]:
+        ctx.point = HookPoint.PRE_TOOL_CALL
+        self.run_inspect(ctx)
+        decision = self.run_decide(ctx)
+        if not decision.allow:
+            return decision, ctx
+        ctx = self.run_transform(ctx)
+        return decision, ctx
+
+    def run_post_tool_call(self, ctx: HookContext) -> HookContext:
+        ctx.point = HookPoint.POST_TOOL_CALL
+        ctx = self.run_transform(ctx)
+        self.run_inspect(ctx)
+        return ctx
+
+
+# ── Built-in Decide Guards ───────────────────────────────────────────────────
+
+
+def _is_fixtures_path(raw: str) -> bool:
+    text = str(raw or "").strip()
+    if not text:
+        return False
+    if _FIXTURES_PATH_RE.search(text):
+        return True
+    try:
+        parts = [p.lower() for p in Path(text).parts]
+        return "fixtures" in parts
+    except (OSError, ValueError):
+        return "fixtures" in text.lower()
+
+
+def _is_non_empty_protected_temp_file(raw_target: str) -> bool:
+    """Return True if raw_target is an existing non-empty file that is NOT .tmp/.temp/cache."""
+    from .temp_cleanup_policy import resolve_temp_candidate
+
+    resolved = resolve_temp_candidate(raw_target)
+    if resolved is None or not resolved.exists():
+        return False
+    if resolved.is_symlink():
+        return True
+    parts_lower = {p.lower() for p in resolved.parts}
+    if parts_lower & _SMART_DELETE_CACHE_PARTS:
+        return False
+    if any(p.lower().startswith("pytest-ci-tmp") for p in resolved.parts):
+        return False
+    if resolved.is_file():
+        if resolved.suffix.lower() in _SMART_DELETE_EXEMPT_EXTS:
+            return False
+        try:
+            return resolved.stat().st_size > 0
+        except OSError:
+            return True
+    if resolved.is_dir():
+        try:
+            return next(resolved.iterdir(), None) is not None
+        except OSError:
+            return True
+    return False
+
+
+def decide_fixtures_guard(ctx: HookContext) -> HookDecision:
+    """Block any mutation or deletion targeting test fixtures/ directories."""
+    tool = ctx.tool_name
+    args = ctx.arguments or {}
+
+    if tool == "file_op":
+        action = str(args.get("action") or "").lower()
+        path = str(args.get("path") or "")
+        if action in {"write", "edit", "delete", "remove"} and _is_fixtures_path(path):
+            return HookDecision(
+                allow=False,
+                reason=f"fixtures_protected: refusing to {action} inside fixtures/ ({path})",
+                code="fixtures_protected",
+            )
+    elif tool in {"shell", "codemode"}:
+        payload = str(args.get("command") or args.get("code") or "")
+        if _FIXTURES_PATH_RE.search(payload) and re.search(
+            r"(?i)\b(remove-item|rm|del|erase|rmdir|rd|unlink|rmtree|write_text|write_bytes|set-content|out-file|add-content|>)\b",
+            payload,
+        ):
+            return HookDecision(
+                allow=False,
+                reason="fixtures_protected: refusing to mutate or delete inside fixtures/",
+                code="fixtures_protected",
+            )
+    elif tool.startswith("system.file_") and tool != "system.file_read":
+        path = str(args.get("path") or args.get("dst") or "")
+        if _is_fixtures_path(path):
+            return HookDecision(
+                allow=False,
+                reason=f"fixtures_protected: refusing {tool} on fixtures/ ({path})",
+                code="fixtures_protected",
+            )
+    return HookDecision(allow=True)
+
+
+def decide_smart_delete_guard(ctx: HookContext) -> HookDecision:
+    """Enforce Smart-Delete-Only across shell, codemode, file_op, and plugin delete tools."""
+    from .temp_cleanup_policy import extract_delete_targets
+    from .warm_workers import check_delete_guard
+
+    tool = ctx.tool_name
+    args = ctx.arguments or {}
+
+    if tool == "shell":
+        cmd = str(args.get("command") or "")
+        guard = check_delete_guard(cmd, kind="shell")
+        if guard.get("blocked") or guard.get("delete_detected"):
+            return HookDecision(
+                allow=False,
+                reason=str(guard.get("reason") or "Smart-Delete-Only blocked shell delete"),
+                code="smart_delete_blocked",
+            )
+        if guard.get("smart_delete_auto_approved"):
+            targets = extract_delete_targets({"tool": "system.shell", "arguments": {"command": cmd}})
+            for t in targets:
+                if _is_non_empty_protected_temp_file(t):
+                    return HookDecision(
+                        allow=False,
+                        reason=f"Smart-Delete-Only: refusing unattended delete of non-empty file ({t})",
+                        code="smart_delete_blocked",
+                    )
+    elif tool == "codemode":
+        code = str(args.get("code") or "")
+        guard = check_delete_guard(code, kind="python")
+        if guard.get("blocked") or guard.get("delete_detected"):
+            return HookDecision(
+                allow=False,
+                reason=str(guard.get("reason") or "Smart-Delete-Only blocked Python delete"),
+                code="smart_delete_blocked",
+            )
+        if guard.get("smart_delete_auto_approved"):
+            for t in guard.get("targets") or []:
+                if _is_non_empty_protected_temp_file(str(t)):
+                    return HookDecision(
+                        allow=False,
+                        reason=f"Smart-Delete-Only: refusing unattended delete of non-empty file ({t})",
+                        code="smart_delete_blocked",
+                    )
+    elif tool == "file_op" and str(args.get("action") or "").lower() in {"delete", "remove"}:
+        path = str(args.get("path") or "")
+        from .temp_cleanup_policy import is_smart_delete_auto_approved_path
+
+        if not is_smart_delete_auto_approved_path(path) or _is_non_empty_protected_temp_file(path):
+            return HookDecision(
+                allow=False,
+                reason=f"Smart-Delete-Only: refusing delete of non-empty/protected path ({path})",
+                code="smart_delete_blocked",
+            )
+    elif tool in {"system.file_delete", "system.file_trash"}:
+        path = str(args.get("path") or "")
+        from .temp_cleanup_policy import is_smart_delete_auto_approved_path
+
+        if not is_smart_delete_auto_approved_path(path) or _is_non_empty_protected_temp_file(path):
+            return HookDecision(
+                allow=False,
+                reason=f"Smart-Delete-Only: refusing {tool} on ({path})",
+                code="smart_delete_blocked",
+            )
+
+    return HookDecision(allow=True)
+
+
+def decide_ssrf_guard(ctx: HookContext) -> HookDecision:
+    """Enforce SSRF protection on URL arguments and inline web-fetch calls."""
+    from .knowledge_ingestor import _validate_remote_url
+
+    tool = ctx.tool_name
+    args = ctx.arguments or {}
+
+    urls: list[str] = []
+    for key in ("url", "uri", "endpoint", "target_url"):
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            urls.append(val.strip())
+
+    # Check inline URLs in shell/codemode when invoking web fetchers
+    if tool in {"shell", "codemode"}:
+        payload = str(args.get("command") or args.get("code") or "")
+        if re.search(
+            r"(?i)\b(invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget|requests\.|httpx\.|urllib\.|aiohttp\.)\b",
+            payload,
+        ):
+            urls.extend(_URL_RE.findall(payload))
+            if "file://" in payload.lower():
+                return HookDecision(
+                    allow=False,
+                    reason="SSRF guard: file:// scheme is blocked",
+                    code="ssrf_blocked",
+                )
+
+    for url in urls:
+        parsed = urlparse(url)
+        if parsed.scheme.lower() not in {"http", "https"}:
+            return HookDecision(
+                allow=False,
+                reason=f"SSRF guard: unsupported scheme for {url}",
+                code="ssrf_blocked",
+            )
+        err = _validate_remote_url(url)
+        if err is not None:
+            return HookDecision(
+                allow=False,
+                reason=f"SSRF guard: {err}",
+                code="ssrf_blocked",
+            )
+    return HookDecision(allow=True)
+
+
+# ── Built-in Transform Filters ───────────────────────────────────────────────
+
+
+def _redact_secrets_str(text: str) -> str:
+    cleaned = redact(text, max_string=100_000)
+    if not isinstance(cleaned, str):
+        cleaned = str(cleaned)
+    for pat, repl in _EXTRA_SECRET_PATTERNS:
+        cleaned = pat.sub(repl, cleaned)
+    return cleaned
+
+
+def _compact_text(text: str, limit: int = MAX_TOOL_STDOUT_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    omitted = len(text) - (limit - 45)
+    head_len = int(limit * 0.68)
+    tail_len = max(0, limit - head_len - 42)
+    marker = f"\n...[compacted {omitted} chars]...\n"
+    compacted = text[:head_len] + marker + (text[-tail_len:] if tail_len else "")
+    return compacted[:limit]
+
+
+def transform_redact_and_compact(ctx: HookContext) -> HookContext:
+    """Redact secrets, wrap web/browser results in <untrusted_reference_data>, compact to <= 1,200 chars."""
+    res = ctx.result
+    if res is None:
+        return ctx
+
+    is_web = (
+        ctx.tool_name.startswith(_WEB_TOOL_PREFIXES)
+        or bool(ctx.metadata.get("untrusted_web"))
+    )
+
+    if isinstance(res, dict):
+        sanitized = redact(res, max_string=MAX_TOOL_STDOUT_CHARS)
+        if isinstance(sanitized, dict):
+            for k in ("stdout", "stderr", "content", "output", "text", "html"):
+                if isinstance(sanitized.get(k), str):
+                    val = _redact_secrets_str(sanitized[k])
+                    if is_web and val and "<untrusted_reference_data>" not in val:
+                        val = f"<untrusted_reference_data>\n{val}\n</untrusted_reference_data>"
+                    sanitized[k] = _compact_text(val, MAX_TOOL_STDOUT_CHARS)
+        ctx.result = sanitized
+    elif isinstance(res, str):
+        val = _redact_secrets_str(res)
+        if is_web and val and "<untrusted_reference_data>" not in val:
+            val = f"<untrusted_reference_data>\n{val}\n</untrusted_reference_data>"
+        ctx.result = _compact_text(val, MAX_TOOL_STDOUT_CHARS)
+    else:
+        val = _redact_secrets_str(str(res))
+        ctx.result = _compact_text(val, MAX_TOOL_STDOUT_CHARS)
+    return ctx
+
+
+def build_default_hook_engine(
+    *,
+    events: Any = None,
+    audit_log: Any = None,
+) -> HookEngine:
+    """Construct the default 3-tier HookEngine with all security & transform gates."""
+    engine = HookEngine()
+
+    # Decide gates (blocking)
+    engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_fixtures_guard, name="fixtures_guard", priority=10)
+    engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_smart_delete_guard, name="smart_delete_guard", priority=20)
+    engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_ssrf_guard, name="ssrf_guard", priority=30)
+
+    # Transform filters (modifying)
+    engine.register(HookPoint.POST_TOOL_CALL, HookTier.TRANSFORM, transform_redact_and_compact, name="redact_wrap_compact", priority=50)
+
+    # Inspect observers (read-only HUD stream + audit log)
+    def _inspect_pre_tool(ctx: HookContext) -> None:
+        if events is not None and hasattr(events, "publish"):
+            try:
+                events.publish("agent.tool_start", {
+                    "session_id": ctx.session_id,
+                    "run_id": ctx.run_id,
+                    "tool": ctx.tool_name,
+                })
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _inspect_post_tool(ctx: HookContext) -> None:
+        if events is not None and hasattr(events, "publish"):
+            try:
+                events.publish("agent.tool_done", {
+                    "session_id": ctx.session_id,
+                    "run_id": ctx.run_id,
+                    "tool": ctx.tool_name,
+                    "error": ctx.error,
+                })
+            except Exception:  # noqa: BLE001
+                pass
+        if audit_log is not None and ctx.error and hasattr(audit_log, "write"):
+            try:
+                audit_log.write(
+                    tool=ctx.tool_name,
+                    decision="tool_error",
+                    source="hook_engine",
+                    arguments=ctx.arguments,
+                    outcome="error",
+                    detail=str(ctx.error)[:300],
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    engine.register(HookPoint.PRE_TOOL_CALL, HookTier.INSPECT, _inspect_pre_tool, name="hud_pre_tool", priority=10)
+    engine.register(HookPoint.POST_TOOL_CALL, HookTier.INSPECT, _inspect_post_tool, name="hud_post_tool", priority=90)
+    return engine

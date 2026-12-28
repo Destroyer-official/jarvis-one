@@ -691,6 +691,7 @@ async function sendChat(text) {
   state.busy = true;
   const mode = $("#mode-select")?.value || "auto";
   const backend = $("#backend-select")?.value || null;
+  const directChat = Boolean($("#direct-chat-toggle")?.checked);
   const autoCaution = Boolean($("#auto-caution-toggle")?.checked);
   const t0 = performance.now();
   const sentAt = new Date().toISOString();
@@ -706,6 +707,7 @@ async function sendChat(text) {
       session_id: state.sessionId,
       message,
       mode,
+      direct_chat: directChat,
       backend: backend || undefined,
       auto_approve_caution: autoCaution,
       approved_dangerous: autoCaution,
@@ -2577,6 +2579,10 @@ function startClock() {
 
 document.addEventListener("DOMContentLoaded", () => {
   bindUI();
+  $("#direct-chat-toggle")?.addEventListener("change", (ev) => {
+    const lbl = $("#direct-chat-label");
+    if (lbl) lbl.textContent = ev.target.checked ? "Direct Chat (Tools OFF)" : "Direct Chat";
+  });
   $("#hb-tick-btn")?.addEventListener("click", async () => {
     await api("/api/heartbeat/tick", { method: "POST" }).catch(() => null);
     loadAutonomyPanels();
