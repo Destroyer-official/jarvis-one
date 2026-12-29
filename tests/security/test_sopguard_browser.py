@@ -116,7 +116,7 @@ def test_hidden_injection_stripping_and_origin_wrapping() -> None:
     assert "Hidden trap" not in cleaned
     assert "Visible Content" in cleaned
 
-    wrapped = wrap_untrusted_reference("hello", source="https://example.com:8443/page")
+    wrapped = wrap_untrusted_reference("hello", source="https://example.com:8443/page", origin="https://example.com:8443")
     assert 'origin="https://example.com:8443"' in wrapped
     assert wrapped.endswith("</untrusted_reference_data>")
 

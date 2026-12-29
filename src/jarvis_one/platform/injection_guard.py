@@ -113,7 +113,7 @@ def sanitize_external_text(text: str) -> str:
 def wrap_untrusted_reference(text: str, *, source: str = "external", origin: str = "") -> str:
     """Explicit OWASP LLM01:2026 delimiter framing for Ring-3 reference data."""
     safe_src = re.sub(r'["<>]', "", str(source or "external")).strip()[:200]
-    resolved_origin = re.sub(r'["<>]', "", str(origin or _extract_origin_str(safe_src))).strip()[:200]
+    resolved_origin = re.sub(r'["<>]', "", str(origin or "")).strip()[:200]
     body = sanitize_external_text(text).replace("</untrusted_reference_data>", "&lt;/untrusted_reference_data&gt;")
     origin_attr = f' origin="{resolved_origin}"' if resolved_origin else ""
     return f'<untrusted_reference_data source="{safe_src}"{origin_attr}>\n{body}\n</untrusted_reference_data>'
