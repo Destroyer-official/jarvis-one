@@ -4054,10 +4054,13 @@ async def goals_cancel(goal_id: str):
 
 @router.get("/api/evolution/scorecard")
 async def evolution_scorecard():
-    """Return closed-loop metacognitive scorecard (WikiSkill + Critic + Skills Curator)."""
-    from jarvis_one.platform.self_evolution import metacognitive_scorecard  # noqa: PLC0415
+    """Return closed-loop nightly evolution & skill crystallizer scorecard."""
+    from jarvis_one.platform.evolution_loop import EvolutionLoop  # noqa: PLC0415
 
-    return metacognitive_scorecard()
+    evo = _state.get("evolution_loop")
+    if evo is None:
+        evo = EvolutionLoop()
+    return evo.compute_scorecard()
 
 
 @router.post("/api/evolution/mine")

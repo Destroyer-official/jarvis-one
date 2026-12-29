@@ -535,13 +535,18 @@ async def lifespan(app: FastAPI):
                 except Exception:
                     pass
 
+        from jarvis_one.platform.evolution_loop import EvolutionLoop
+
+        evolution_loop = EvolutionLoop(peak_shift=peak_shift, tool_surface=tool_surface)
         cron_engine = CronEngine(
             flow_runner=flow_runner,
             unified_agent=unified_agent,
             peak_shift=peak_shift,
+            evolution_loop=evolution_loop,
             notify_cb=_cron_notify,
         )
         tool_surface.cron_engine = cron_engine
+        _state["evolution_loop"] = evolution_loop
         _state["unified_agent"] = unified_agent
         _state["flow_runner"] = flow_runner
         _state["cron_engine"] = cron_engine

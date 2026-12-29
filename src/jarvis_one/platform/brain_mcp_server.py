@@ -567,6 +567,19 @@ def create_brain_mcp_app(
         err = _security_error(request, require_auth=True)
         if err is not None:
             return err
+        proto_hdr = str(request.headers.get("mcp-protocol-version") or "").strip()
+        if proto_hdr and proto_hdr not in SUPPORTED_MCP_PROTOCOL_VERSIONS:
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": f"Unsupported MCP-Protocol-Version: {proto_hdr}",
+                    },
+                },
+                status_code=400,
+            )
         try:
             payload = await request.json()
         except Exception:  # noqa: BLE001

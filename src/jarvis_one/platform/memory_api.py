@@ -884,6 +884,8 @@ class MemoryAPI:
                             continue
                         if metadata.get("quarantined") in (True, "true", "True", 1, "1"):
                             continue
+                        if metadata.get("superseded") in (True, "true", "True", 1, "1"):
+                            continue
                         h_norm = str(h.content or "").strip().lower()
                         if suppressed and (h_norm in suppressed or any(s in h_norm for s in suppressed if len(s) >= 12)):
                             continue
@@ -908,6 +910,46 @@ class MemoryAPI:
                             break
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Archival recall skipped: %s", exc)
+
+            # Graph + Biomimetic 1-2 hop typed traversal (causes, fixes, depends_on, contradicts)
+            if tier in {"all", "graph", "biomimetic"} and cross_session and getattr(self, "biomimetic", None) is not None:
+                try:
+                    bio_hits = self.biomimetic.recall(
+                        query,
+                        top_k=limit,
+                        session_id=session_id,
+                        cross_session=cross_session,
+                        wings=list(allowed_wings) if allowed_wings is not None else None,
+                    )
+                    for bh in bio_hits:
+                        btxt = str(bh.get("content") or "").strip()
+                        if not btxt:
+                            continue
+                        bmid = f"bio:{bh.get('id')}"
+                        if bmid in seen_ids:
+                            continue
+                        seen_ids.add(bmid)
+                        results.append(
+                            MemoryItem(
+                                id=bmid,
+                                tier=f"bio:{bh.get('network', 'world')}",
+                                content=btxt,
+                                summary=btxt[:120],
+                                timestamp=str(bh.get("valid_from") or self._now()),
+                                session_id=str(bh.get("session_id") or session_id),
+                                metadata={
+                                    "wing": bh.get("wing", "global_user"),
+                                    "entity": bh.get("entity", ""),
+                                    "slot": bh.get("slot", ""),
+                                    "hop_depth": bh.get("hop_depth", 0),
+                                    "typed_graph_score": bh.get("typed_graph_score", 0.0),
+                                    "neighbors": bh.get("neighbors", []),
+                                },
+                                relevance=float(bh.get("score") or 0.0),
+                            )
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Biomimetic 2-hop recall skipped: %s", exc)
 
             # Graph
             if tier in {"all", "graph"} and self.graph is not None:
@@ -934,6 +976,34 @@ class MemoryAPI:
                         )
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Graph recall skipped: %s", exc)
+
+            # Active Evolution Lessons (lessons.sqlite)
+            if tier in {"all", "procedural", "lessons"} and cross_session:
+                try:
+                    from .evolution_loop import EvolutionLoop  # noqa: PLC0415
+
+                    evo_lessons = EvolutionLoop().list_active_lessons(query, limit=min(3, limit))
+                    for l_row in evo_lessons:
+                        lmid = f"lesson:{l_row['id']}"
+                        if lmid in seen_ids:
+                            continue
+                        seen_ids.add(lmid)
+                        ltext = str(l_row.get("lesson") or "").strip()
+                        if ltext:
+                            results.append(
+                                MemoryItem(
+                                    id=lmid,
+                                    tier="lesson",
+                                    content=ltext,
+                                    summary=ltext[:120],
+                                    timestamp=str(l_row.get("created_at") or self._now()),
+                                    session_id=session_id,
+                                    metadata={"source": "lessons.sqlite"},
+                                    relevance=0.82,
+                                )
+                            )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Lessons recall skipped: %s", exc)
 
             # Core memory
             if tier in {"all", "core"}:
@@ -2060,6 +2130,34 @@ class MemoryAPI:
         }
 
         with self._lock:
+            # Active Evolution Lessons (lessons.sqlite)
+            if tier in {"all", "procedural", "lessons"} and cross_session:
+                try:
+                    from .evolution_loop import EvolutionLoop  # noqa: PLC0415
+
+                    evo_lessons = EvolutionLoop().list_active_lessons(query, limit=min(3, limit))
+                    for l_row in evo_lessons:
+                        lmid = f"lesson:{l_row['id']}"
+                        if lmid in seen_ids:
+                            continue
+                        seen_ids.add(lmid)
+                        ltext = str(l_row.get("lesson") or "").strip()
+                        if ltext:
+                            results.append(
+                                MemoryItem(
+                                    id=lmid,
+                                    tier="lesson",
+                                    content=ltext,
+                                    summary=ltext[:120],
+                                    timestamp=str(l_row.get("created_at") or self._now()),
+                                    session_id=session_id,
+                                    metadata={"source": "lessons.sqlite"},
+                                    relevance=0.82,
+                                )
+                            )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Lessons recall skipped: %s", exc)
+
             # Core memory
             try:
                 core = getattr(self.core, "core_memory", {}) or {}
@@ -2344,6 +2442,23 @@ class MemoryAPI:
                 result["node"] = bio_res
                 if not bio_res.get("ok"):
                     return bio_res
+                # Sync MutableRAG superseded texts to archival_chroma so stale vectors are suppressed/removed
+                if bio_res.get("superseded_ids") and self.archival is not None:
+                    try:
+                        suppressed_texts = self._suppressed_contents(limit=100)
+                        col = getattr(self.archival, "conversations", None)
+                        if col is not None and suppressed_texts:
+                            raw = col.get(include=["documents"])
+                            del_ids = [
+                                did
+                                for did, doc in zip(raw.get("ids") or [], raw.get("documents") or [])
+                                if str(doc or "").strip().lower() in suppressed_texts
+                            ]
+                            if del_ids:
+                                col.delete(ids=del_ids)
+                                result["archival_superseded_deleted"] = len(del_ids)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("archival superseded sync skipped: %s", exc)
                 if subject and predicate and obj:
                     result["triple"] = bio.add_triple(
                         subject,

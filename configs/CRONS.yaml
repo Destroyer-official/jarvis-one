@@ -23,3 +23,11 @@ jobs:
     enabled: true
     budget_s: 15
     notify: ["hud"]
+
+  - id: nightly_evolution
+    schedule: "30 2 * * *"
+    flow: nightly_evolution
+    prompt: "Consolidate verified lessons, crystallize safe recurring skills, and update Evolution Scorecard."
+    enabled: true
+    budget_s: 45
+    notify: ["hud"]
