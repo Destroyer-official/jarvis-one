@@ -354,6 +354,11 @@ class UniversalToolSurface:
                 res = self._exec_memory_op(action=action, query_or_fact=q, session_id=session_id)
             elif tool_name.startswith("cron."):
                 res = self._dispatch_cron_tool(tool_name, ctx.arguments)
+            elif tool_name == "repo.map":
+                res = self._exec_repo_map(
+                    query=str(ctx.arguments.get("query") or ""),
+                    max_files=int(ctx.arguments.get("max_files") or 20),
+                )
             elif tool_name.startswith("browser_") or tool_name.startswith("mcp.playwright."):
                 from .playwright_mcp import handle_browser_tool
 
@@ -657,6 +662,7 @@ class UniversalToolSurface:
             ("cron.toggle", "cron.toggle(job_id, enabled=True)", "Enable or disable a cron job"),
             ("cron.delete", "cron.delete(job_id)", "Delete a cron job"),
             ("cron.run_now", "cron.run_now(job_id)", "Trigger a cron job immediately in an isolated session"),
+            ("repo.map", "repo.map(query='', max_files=20)", "Aider-style compressed AST map of files, classes, and functions"),
         ):
             catalog.append({"kind": "mcp" if mcp_name.startswith("mcp.") else "plugin", "name": mcp_name, "signature": mcp_sig, "description": mcp_desc})
 
@@ -833,22 +839,23 @@ class UniversalToolSurface:
                 sig_params = inspect.signature(self.memory.recall).parameters
                 if "rerank" in sig_params:
                     recall_kwargs["rerank"] = False
-                if "tier" in sig_params:
-                    # Fast SQLite core/episodic lookup first (< 50 ms)
-                    fast_items = self.memory.recall(session_id, text, tier="core", **recall_kwargs)
-                    if fast_items:
-                        items = fast_items
-                    else:
-                        items = self.memory.recall(session_id, text, **recall_kwargs)
-                else:
-                    items = self.memory.recall(session_id, text, **recall_kwargs)
             except (TypeError, ValueError):
-                items = self.memory.recall(session_id, text, **recall_kwargs)
+                pass
+            items = self.memory.recall(session_id, text, **recall_kwargs)
             out = [
                 getattr(it, "summary", None) or getattr(it, "content", str(it))
                 for it in (items or [])
             ]
-            return {"ok": True, "action": "recall", "count": len(out), "memories": out}
+            graph_hops = [
+                {
+                    "id": getattr(it, "id", ""),
+                    "hop_depth": (getattr(it, "metadata", {}) or {}).get("hop_depth", 0),
+                    "neighbors": (getattr(it, "metadata", {}) or {}).get("neighbors", []),
+                }
+                for it in (items or [])
+                if (getattr(it, "metadata", {}) or {}).get("neighbors")
+            ]
+            return {"ok": True, "action": "recall", "count": len(out), "memories": out, "graph_hops": graph_hops}
         if act == "save":
             safe_ok, safe_reason = scan_memory_write(text)
             if not safe_ok:
@@ -891,6 +898,34 @@ class UniversalToolSurface:
                 return asyncio.run_coroutine_threadsafe(coro, self._event_loop).result(timeout=45.0)
             return asyncio.run(coro)
         return {"ok": False, "error": f"unknown cron tool: {tool_name}"}
+
+    def _exec_repo_map(self, *, query: str = "", max_files: int = 20) -> dict[str, Any]:
+        """Aider-style compressed AST repo-map of src/jarvis_one/ (< 400 tokens)."""
+        root = REPO_ROOT / "src" / "jarvis_one"
+        if not root.is_dir():
+            return {"ok": False, "error": "src/jarvis_one not found"}
+        q = query.strip().lower()
+        entries: list[str] = []
+        for py in sorted(root.rglob("*.py")):
+            rel = str(py.relative_to(REPO_ROOT)).replace("\\", "/")
+            try:
+                tree = ast.parse(py.read_text(encoding="utf-8", errors="replace"))
+            except SyntaxError:
+                continue
+            syms: list[str] = []
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef):
+                    methods = [n.name for n in node.body if isinstance(n, ast.FunctionDef) and not n.name.startswith("_")][:4]
+                    syms.append(f"class {node.name}({','.join(methods)})")
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.name.startswith("_"):
+                    syms.append(f"def {node.name}()")
+            line = f"{rel}: {', '.join(syms[:6])}" if syms else rel
+            if q and q not in line.lower():
+                continue
+            entries.append(line)
+            if len(entries) >= max(1, min(30, max_files)):
+                break
+        return {"ok": True, "count": len(entries), "repo_map": "\n".join(entries)[:1400]}
 
     async def _exec_web_search(self, *, query: str, max_results: int = 5) -> dict[str, Any]:
         q = str(query or "").strip()

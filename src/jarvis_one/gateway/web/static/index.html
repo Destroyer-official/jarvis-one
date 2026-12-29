@@ -227,7 +227,8 @@
                     </label>
                     <label class="toggle-pill chk" title="Read-only Plan mode (blocks file writes and mutations)">
                       <input type="checkbox" id="plan-only-toggle">
-                      <span>Plan Only</span>
+                      <span>Plan (Read-Only)</span>
+                      <span id="plan-readonly-badge" class="state-pill hidden" style="margin-left:4px;font-size:10px;">READ-ONLY</span>
                     </label>
                     <label class="toggle-pill" title="Reasoning effort budget">
                       <span>Effort</span>
@@ -563,6 +564,14 @@
 
               <div class="hud-card">
                 <div class="card-head">
+                  <h2>AUTONOMOUS CRONS &amp; FLOWS</h2>
+                  <button id="cron-refresh-btn" class="hud-btn ghost xs" type="button">Sync</button>
+                </div>
+                <ul id="cron-list" class="event-stream" style="max-height:130px;overflow:auto;"></ul>
+              </div>
+
+              <div class="hud-card">
+                <div class="card-head">
                   <h2>BACKGROUND GOAL QUEUE</h2>
                   <button id="gq-refresh-btn" class="hud-btn ghost xs" type="button">Sync</button>
                 </div>
@@ -576,7 +585,10 @@
               <div class="hud-card">
                 <div class="card-head">
                   <h2>EVOLUTION SCORECARD</h2>
-                  <button id="evo-mine-btn" class="hud-btn ghost xs" type="button">Mine</button>
+                  <div class="head-actions">
+                    <button id="evo-run-now-btn" class="hud-btn primary xs" type="button">Run Evolution Now</button>
+                    <button id="evo-mine-btn" class="hud-btn ghost xs" type="button">Mine</button>
+                  </div>
                 </div>
                 <div id="evo-scorecard-box" class="disk-card muted">Loading scorecard…</div>
               </div>

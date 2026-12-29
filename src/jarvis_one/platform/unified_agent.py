@@ -395,6 +395,7 @@ class UnifiedAgent:
         tools: Optional[list[dict[str, Any]]],
         *,
         max_tokens: int = 1536,
+        stream_cb: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
     ) -> dict[str, Any]:
         sanitized = _sanitize_messages_for_llm(messages)
         if self._llm_call is not None:
@@ -405,7 +406,7 @@ class UnifiedAgent:
             "messages": sanitized,
             "temperature": 0.25,
             "max_tokens": int(max_tokens),
-            "stream": False,
+            "stream": bool(stream_cb is not None),
             "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": False},
         }
@@ -415,9 +416,72 @@ class UnifiedAgent:
 
         client = self._get_http_client()
         url = f"{self.llama_swap_url}/chat/completions"
+
+        if stream_cb is not None:
+            content_parts: list[str] = []
+            tc_acc: dict[int, dict[str, Any]] = {}
+            timings_out: dict[str, Any] = {}
+            tokens_streamed = False
+            async with client.stream("POST", url, json=payload) as resp:
+                if resp.status_code == 500 and len(sanitized) > 2:
+                    pass
+                else:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data: "):
+                            continue
+                        raw_ev = line[6:].strip()
+                        if raw_ev == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(raw_ev)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(chunk.get("timings"), dict):
+                            timings_out = chunk["timings"]
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        d_tcs = delta.get("tool_calls") or []
+                        for dtc in d_tcs:
+                            idx = int(dtc.get("index", 0))
+                            entry = tc_acc.setdefault(
+                                idx,
+                                {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                            )
+                            if dtc.get("id"):
+                                entry["id"] = str(dtc["id"])
+                            if dtc.get("type"):
+                                entry["type"] = str(dtc["type"])
+                            dfn = dtc.get("function") or {}
+                            if dfn.get("name"):
+                                entry["function"]["name"] += str(dfn["name"])
+                            if dfn.get("arguments"):
+                                entry["function"]["arguments"] += str(dfn["arguments"])
+                        d_txt = delta.get("content")
+                        if d_txt:
+                            content_parts.append(str(d_txt))
+                            if not tc_acc:
+                                tokens_streamed = True
+                                await stream_cb({"type": "token", "text": str(d_txt)})
+
+                    assembled_tcs = [tc_acc[k] for k in sorted(tc_acc)] if tc_acc else []
+                    return {
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": "".join(content_parts),
+                                "tool_calls": assembled_tcs,
+                            }
+                        }],
+                        "timings": timings_out,
+                        "_tokens_streamed": tokens_streamed,
+                    }
+
+        payload["stream"] = False
         resp = await client.post(url, json=payload)
         if resp.status_code == 500 and len(sanitized) > 2:
-            # 1-retry sanitizer: prune malformed intermediate tool turns and retry once cleanly
             pruned = [sanitized[0]]
             for m in sanitized[-2:]:
                 if m.get("role") == "user":
@@ -581,7 +645,12 @@ class UnifiedAgent:
                     await stream_cb({"type": "thinking", "turn": turn_idx + 1, "text": turn_think})
 
                 llm_t0 = time.perf_counter()
-                data = await self._call_llm(messages, UNIVERSAL_TOOL_SCHEMAS, max_tokens=max_tokens)
+                data = await self._call_llm(
+                    messages,
+                    UNIVERSAL_TOOL_SCHEMAS,
+                    max_tokens=max_tokens,
+                    stream_cb=stream_cb,
+                )
                 llm_wall_ms += (time.perf_counter() - llm_t0) * 1000.0
 
                 timings = data.get("timings") if isinstance(data, dict) else None
@@ -597,7 +666,7 @@ class UnifiedAgent:
 
                 if not tool_calls:
                     final_text = content
-                    if stream_cb is not None and final_text:
+                    if stream_cb is not None and final_text and not data.get("_tokens_streamed"):
                         for i in range(0, len(final_text), 48):
                             await stream_cb({"type": "token", "text": final_text[i : i + 48]})
                     break
@@ -628,8 +697,9 @@ class UnifiedAgent:
                     "tool_calls": sanitized_tcs,
                 })
 
+                exec_jobs: list[tuple[int, str, str, dict[str, Any]]] = []
                 for tc_id, tool_name, args, args_valid in parsed_tcs:
-                    step_id = len(steps) + 1
+                    step_id = len(steps) + len(exec_jobs) + 1
                     if not args_valid:
                         trunc_err = (
                             "Tool call JSON was truncated; write a concise script <= 20 lines "
@@ -672,86 +742,82 @@ class UnifiedAgent:
                         continue
                     seen_calls.add(call_sig)
                     dup_streak = 0
+                    exec_jobs.append((step_id, tc_id, tool_name, args))
 
-                    step_t0 = time.perf_counter()
-                    self._emit_hud("agent.step", {
-                        "run_id": run_id,
-                        "session_id": session_id,
-                        "step": step_id,
-                        "tool": tool_name,
-                        "status": "running",
-                    })
-                    if stream_cb is not None:
-                        await stream_cb({"type": "tool_start", "step": step_id, "tool": tool_name, "arguments": args})
-
-                    obs = await self.tools.execute(
-                        tool_name,
-                        args,
-                        session_id=session_id,
-                        run_id=run_id,
-                        plan_only=plan_only,
-                    )
-                    step_ms = round((time.perf_counter() - step_t0) * 1000.0, 2)
-                    ok = bool(obs.get("ok", True)) and not bool(obs.get("blocked"))
-                    blocked = bool(obs.get("blocked"))
-
-                    if not ok:
-                        err_reason = str(obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed")
-                        err_ctx = HookContext(
-                            point=HookPoint.TOOL_ERROR_RECOVERY,
+                if exec_jobs:
+                    async def _run_one(job: tuple[int, str, str, dict[str, Any]]) -> tuple[dict[str, Any], float]:
+                        s_id, _t_id, t_name, t_args = job
+                        s_t0 = time.perf_counter()
+                        self._emit_hud("agent.step", {
+                            "run_id": run_id,
+                            "session_id": session_id,
+                            "step": s_id,
+                            "tool": t_name,
+                            "status": "running",
+                        })
+                        if stream_cb is not None:
+                            await stream_cb({"type": "tool_start", "step": s_id, "tool": t_name, "arguments": t_args})
+                        res_obs = await self.tools.execute(
+                            t_name,
+                            t_args,
                             session_id=session_id,
                             run_id=run_id,
-                            tool_name=tool_name,
-                            arguments=args,
-                            result=obs,
-                            error=err_reason,
+                            plan_only=plan_only,
                         )
-                        err_ctx = self.hooks.run_transform(err_ctx)
-                        self.hooks.run_inspect(err_ctx)
-                        obs_str = _compact_failed_observation(obs)
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc_id,
-                            "content": obs_str,
-                        })
-                        # Pi-style /tree branch compaction when single tool call failed
-                        if len(tool_calls) == 1:
-                            messages = compact_failed_branch(
-                                messages,
-                                tool_name=tool_name,
-                                reason=err_reason,
-                            )
-                    else:
-                        obs_str = json.dumps(obs, ensure_ascii=False, default=str)
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc_id,
-                            "content": obs_str,
-                        })
+                        return res_obs, round((time.perf_counter() - s_t0) * 1000.0, 2)
 
-                    step_record = {
-                        "id": step_id,
-                        "turn": turn_idx + 1,
-                        "tool": tool_name,
-                        "arguments": args,
-                        "status": "blocked" if blocked else ("done" if ok else "error"),
-                        "ok": ok,
-                        "blocked": blocked,
-                        "duration_ms": step_ms,
-                        "reason": obs.get("reason") if blocked else None,
-                    }
-                    steps.append(step_record)
-                    trace.append({**step_record, "output_preview": obs_str[:300]})
-                    self._emit_hud("agent.step", {
-                        "run_id": run_id,
-                        "session_id": session_id,
-                        "step": step_id,
-                        "tool": tool_name,
-                        "status": step_record["status"],
-                        "duration_ms": step_ms,
-                    })
-                    if stream_cb is not None:
-                        await stream_cb({"type": "tool_done", **step_record, "output_preview": obs_str[:300]})
+                    if len(exec_jobs) == 1:
+                        job_results = [await _run_one(exec_jobs[0])]
+                    else:
+                        job_results = list(await asyncio.gather(*[_run_one(j) for j in exec_jobs]))
+
+                    for (step_id, tc_id, tool_name, args), (obs, step_ms) in zip(exec_jobs, job_results):
+                        ok = bool(obs.get("ok", True)) and not bool(obs.get("blocked"))
+                        blocked = bool(obs.get("blocked"))
+                        if not ok:
+                            err_reason = str(obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed")
+                            err_ctx = HookContext(
+                                point=HookPoint.TOOL_ERROR_RECOVERY,
+                                session_id=session_id,
+                                run_id=run_id,
+                                tool_name=tool_name,
+                                arguments=args,
+                                result=obs,
+                                error=err_reason,
+                            )
+                            err_ctx = self.hooks.run_transform(err_ctx)
+                            self.hooks.run_inspect(err_ctx)
+                            obs_str = _compact_failed_observation(obs)
+                            messages.append({"role": "tool", "tool_call_id": tc_id, "content": obs_str})
+                            if len(parsed_tcs) == 1:
+                                messages = compact_failed_branch(messages, tool_name=tool_name, reason=err_reason)
+                        else:
+                            obs_str = json.dumps(obs, ensure_ascii=False, default=str)
+                            messages.append({"role": "tool", "tool_call_id": tc_id, "content": obs_str})
+
+                        step_record = {
+                            "id": step_id,
+                            "turn": turn_idx + 1,
+                            "tool": tool_name,
+                            "arguments": args,
+                            "status": "blocked" if blocked else ("done" if ok else "error"),
+                            "ok": ok,
+                            "blocked": blocked,
+                            "duration_ms": step_ms,
+                            "reason": obs.get("reason") if blocked else None,
+                        }
+                        steps.append(step_record)
+                        trace.append({**step_record, "output_preview": obs_str[:300]})
+                        self._emit_hud("agent.step", {
+                            "run_id": run_id,
+                            "session_id": session_id,
+                            "step": step_id,
+                            "tool": tool_name,
+                            "status": step_record["status"],
+                            "duration_ms": step_ms,
+                        })
+                        if stream_cb is not None:
+                            await stream_cb({"type": "tool_done", **step_record, "output_preview": obs_str[:300]})
 
                 if dup_streak >= 2:
                     llm_t0 = time.perf_counter()

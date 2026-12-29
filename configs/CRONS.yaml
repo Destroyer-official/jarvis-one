@@ -15,3 +15,11 @@ jobs:
     enabled: true
     budget_s: 20
     notify: ["hud"]
+
+  - id: memory_curate_nightly
+    schedule: "0 2 * * *"
+    flow: memory_curate
+    prompt: ""
+    enabled: true
+    budget_s: 15
+    notify: ["hud"]

@@ -102,6 +102,49 @@ def cron_matches(schedule: str, dt: Optional[datetime] = None) -> bool:
     )
 
 
+def curate_memory_md(
+    memory: Any,
+    *,
+    memory_md_path: Optional[Path] = None,
+    max_chars: int = 2200,
+) -> dict[str, Any]:
+    """Letta/Hermes idle MEMORY.md auto-curation with write-path security scan."""
+    from .universal_tools import scan_memory_write
+
+    path = Path(memory_md_path) if memory_md_path else (CONFIG_DIR / "MEMORY.md")
+    existing = path.read_text(encoding="utf-8") if path.is_file() else "# Long-Term Frozen Memory (<= 2,200 chars)\n"
+    lines = [ln.rstrip() for ln in existing.splitlines() if ln.strip()]
+    seen = {ln.lower() for ln in lines}
+
+    added = 0
+    if memory is not None and hasattr(memory, "recent_turns"):
+        try:
+            turns = memory.recent_turns("default", limit=15) or []
+            for t in turns:
+                txt = str(t.get("user_input") or "").strip()
+                if len(txt) < 12 or len(txt) > 140:
+                    continue
+                if not any(k in txt.lower() for k in ("prefer", "always", "my ", "i use", "remember")):
+                    continue
+                safe, _ = scan_memory_write(txt)
+                if not safe:
+                    continue
+                bullet = f"- {txt}"
+                if bullet.lower() not in seen:
+                    lines.append(bullet)
+                    seen.add(bullet.lower())
+                    added += 1
+        except Exception:  # noqa: BLE001
+            pass
+
+    content = "\n".join(lines) + "\n"
+    if len(content) > max_chars:
+        content = content[: max_chars - 1] + "\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return {"ok": True, "added": added, "chars": len(content), "path": str(path)}
+
+
 class CronEngine:
     """Persistent, PeakShift-aware autonomous cron & trigger scheduler."""
 
@@ -113,6 +156,7 @@ class CronEngine:
         flow_runner: Optional[FlowRunner] = None,
         unified_agent: Any = None,
         peak_shift: Optional[PeakShiftLock] = None,
+        evolution_loop: Any = None,
         notify_cb: Optional[Callable[[dict[str, Any]], Awaitable[None]]] = None,
     ) -> None:
         self.db_path = Path(db_path) if db_path else (DATA_DIR / "memory" / "cron_jobs.sqlite")
@@ -120,6 +164,7 @@ class CronEngine:
         self.flow_runner = flow_runner or FlowRunner()
         self.unified_agent = unified_agent
         self.peak_shift = peak_shift or PeakShiftLock()
+        self.evolution_loop = evolution_loop
         self.notify_cb = notify_cb
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
@@ -323,10 +368,34 @@ class CronEngine:
         status = "completed"
         summary = ""
 
-        # 1. Deterministic 0-LLM Flow first
+        # 1. Deterministic 0-LLM Flow first (or native nightly_evolution consolidation)
         flow_name = str(job.get("flow") or "").strip()
         need_llm = False
-        if flow_name:
+        if job_id == "nightly_evolution" or flow_name == "nightly_evolution":
+            evo = self.evolution_loop
+            if evo is None:
+                from .evolution_loop import EvolutionLoop  # noqa: PLC0415
+
+                evo = EvolutionLoop(peak_shift=self.peak_shift)
+                self.evolution_loop = evo
+            evo_res = await asyncio.to_thread(evo.run_consolidation, respect_peak_shift=respect_peak_shift)
+            if evo_res.get("deferred"):
+                status = "deferred_peakshift"
+                deferred = True
+                summary = str(evo_res.get("summary") or "Deferred by PeakShift (foreground chat active)")
+            else:
+                status = "completed" if evo_res.get("ok", True) else "error"
+                summary = (
+                    f"runs={evo_res.get('runs_scanned', 0)}, "
+                    f"lessons=+{evo_res.get('lessons_added', 0)}, "
+                    f"skills={len(evo_res.get('skills_crystallized') or [])}, "
+                    f"rejected={evo_res.get('rejected', 0)}"
+                )
+        elif flow_name == "memory_curate":
+            mem = getattr(getattr(self.unified_agent, "tools", None), "memory", None)
+            c_res = curate_memory_md(mem)
+            summary = f"[memory_curate] added={c_res['added']} chars={c_res['chars']}"
+        elif flow_name:
             f_res = await self.flow_runner.run_flow(flow_name, escalate=False)
             summary = f"[{flow_name}] {f_res.detail}"
             need_llm = bool(f_res.anomaly and job.get("prompt"))

@@ -661,6 +661,20 @@ function addChatBubble(role, text, meta = {}) {
   if (meta.model && meta.model !== meta.backend) tags.append(node("span", "badge", meta.model));
   if (meta.duration_ms) tags.append(node("span", "badge ok", fmtMs(meta.duration_ms)));
   if (meta.cache_n !== undefined && meta.cache_n !== null) tags.append(node("span", "badge", `KV ${meta.cache_n}`));
+  if (meta.run_id && Array.isArray(meta.steps) && meta.steps.some((s) => s.tool === "file_op" && ["write", "edit"].includes(String(s.arguments?.action || "").toLowerCase()))) {
+    const undoBtn = node("button", "hud-btn ghost xs", "Undo Edit");
+    undoBtn.type = "button";
+    undoBtn.addEventListener("click", async () => {
+      undoBtn.disabled = true;
+      try {
+        const res = await api(`/api/agent/undo/${encodeURIComponent(meta.run_id)}`, { method: "POST", body: "{}" });
+        undoBtn.textContent = res?.ok ? "Restored" : "No Snapshot";
+      } catch {
+        undoBtn.textContent = "Undo Failed";
+      }
+    });
+    tags.append(undoBtn);
+  }
   if (meta.sent_at) tags.append(node("span", "muted", fmtTime(meta.sent_at)));
   head.append(tags);
   msg.append(head);
@@ -793,6 +807,7 @@ async function sendChat(text) {
     const elapsed = Math.round(performance.now() - t0);
     if (data.run_id) state.activeRunId = data.run_id;
     addChatBubble("assistant", data.response || data.final_answer || "(empty response)", {
+      run_id: data.run_id,
       backend: data.backend,
       model: data.model,
       duration_ms: elapsed,
@@ -2583,11 +2598,13 @@ async function loadAutonomyPanels() {
   const hbList = $("#hb-alerts-list");
   const gqList = $("#gq-list");
   const evoBox = $("#evo-scorecard-box");
-  const [hbSt, hbAl, gqData, evoData] = await Promise.all([
+  const cronList = $("#cron-list");
+  const [hbSt, hbAl, gqData, evoData, cronData] = await Promise.all([
     api("/api/heartbeat/status").catch(() => null),
     api("/api/heartbeat/alerts?limit=5").catch(() => null),
     api("/api/goals?limit=8").catch(() => null),
     api("/api/evolution/scorecard").catch(() => null),
+    api("/api/crons").catch(() => null),
   ]);
   if (hbBox && hbSt) {
     const snap = hbSt.last_tick?.snapshot;
@@ -2618,7 +2635,31 @@ async function loadAutonomyPanels() {
     });
   }
   if (evoBox && evoData) {
-    evoBox.textContent = `WikiSkill Lessons: ${evoData.wikiskill_lessons} | Critic Recovery: ${(Number(evoData.critic_recovery_rate || 0) * 100).toFixed(0)}% (${evoData.critic_recovered}/${evoData.critic_events_total}) | Skills: ${evoData.skills_active} active`;
+    const passPct = (Number(evoData.first_try_pass_rate || evoData.critic_recovery_rate || 0) * 100).toFixed(0);
+    const retries = Number(evoData.avg_retries_per_task || 0).toFixed(2);
+    evoBox.textContent = `Runs: ${evoData.total_runs ?? 0} | Pass: ${passPct}% | Retries/Task: ${retries} | Lessons: ${evoData.lessons_learned ?? evoData.wikiskill_lessons ?? 0} | Skills: ${evoData.skills_crystallized ?? evoData.skills_active ?? 0} | Blocked: ${evoData.rejected_candidates ?? 0}`;
+  }
+  if (cronList && cronData) {
+    const jobs = cronData.jobs || [];
+    cronList.innerHTML = jobs.length
+      ? jobs.map((j) => {
+          const st = j.enabled ? "ON" : "OFF";
+          return `<li><strong>[${st}] ${j.job_id}</strong> <span class="muted">${j.schedule}</span> <button class="hud-btn ghost xs cron-run-btn" data-cid="${j.job_id}" type="button">Run</button> <button class="hud-btn ghost xs cron-tog-btn" data-cid="${j.job_id}" data-en="${!j.enabled}" type="button">${j.enabled ? "Pause" : "Enable"}</button></li>`;
+        }).join("")
+      : `<li class="muted">No cron jobs configured.</li>`;
+    cronList.querySelectorAll(".cron-run-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        await api(`/api/crons/trigger/${encodeURIComponent(b.dataset.cid)}`, { method: "POST" }).catch(() => null);
+        loadAutonomyPanels();
+      });
+    });
+    cronList.querySelectorAll(".cron-tog-btn").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await api(`/api/crons/${encodeURIComponent(b.dataset.cid)}/toggle?enabled=${b.dataset.en}`, { method: "POST" }).catch(() => null);
+        loadAutonomyPanels();
+      });
+    });
   }
 }
 
@@ -2683,11 +2724,22 @@ document.addEventListener("DOMContentLoaded", () => {
     const lbl = $("#direct-chat-label");
     if (lbl) lbl.textContent = ev.target.checked ? "Direct Chat (Tools OFF)" : "Direct Chat";
   });
+  $("#plan-only-toggle")?.addEventListener("change", (ev) => {
+    const badge = $("#plan-readonly-badge");
+    if (badge) badge.classList.toggle("hidden", !ev.target.checked);
+  });
+  $("#evo-run-now-btn")?.addEventListener("click", async () => {
+    const evoBox = $("#evo-scorecard-box");
+    if (evoBox) evoBox.textContent = "Running nightly evolution consolidation…";
+    await api("/api/crons/trigger/nightly_evolution", { method: "POST" }).catch(() => null);
+    await loadAutonomyPanels();
+  });
   $("#hb-tick-btn")?.addEventListener("click", async () => {
     await api("/api/heartbeat/tick", { method: "POST" }).catch(() => null);
     loadAutonomyPanels();
   });
   $("#gq-refresh-btn")?.addEventListener("click", () => loadAutonomyPanels());
+  $("#cron-refresh-btn")?.addEventListener("click", () => loadAutonomyPanels());
   $("#gq-enqueue-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const inp = $("#gq-goal-input");
