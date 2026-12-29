@@ -163,14 +163,90 @@ def _find_tier2_onnx_model(detector: str) -> Optional[Path]:
     if not vision_dir.is_dir():
         return None
     candidates = {
-        "omniparser_onnx": ["omniparser_icon_detect.onnx", "icon_detect.onnx", "yolov8n.onnx", "yolov9e.onnx"],
-        "vision_rfdetr": ["rfdetr.onnx", "vision_rfdetr.onnx"],
+        "omniparser_onnx": ["icon_detect.onnx", "omniparser_icon_detect.onnx", "yolov8n.onnx", "yolov9e.onnx", "omniparser/icon_detect/model.onnx"],
+        "vision_rfdetr": ["rf-detr-nano.onnx", "rfdetr.onnx", "vision_rfdetr.onnx"],
     }.get(detector, [])
     for name in candidates:
         p = vision_dir / name
         if p.is_file():
             return p
     return None
+
+
+def _decode_yolo_boxes(output: Any, *, img_w: int, img_h: int, model_sz: int = 640, conf_thresh: float = 0.25, max_boxes: int = 40) -> list[dict[str, Any]]:
+    import numpy as np
+
+    arr = np.asarray(output, dtype=np.float32)
+    if arr.ndim == 3:
+        arr = arr[0]
+    if arr.shape[0] < arr.shape[1]:
+        arr = arr.T  # (8400, 5+)
+    if arr.shape[1] < 5:
+        return []
+    confs = arr[:, 4:] if arr.shape[1] > 5 else arr[:, 4:5]
+    scores = confs.max(axis=1)
+    cls_ids = confs.argmax(axis=1)
+    keep = np.where(scores >= conf_thresh)[0]
+    if keep.size == 0:
+        return []
+    order = keep[np.argsort(-scores[keep])]
+    sx = float(img_w) / float(model_sz)
+    sy = float(img_h) / float(model_sz)
+    boxes: list[dict[str, Any]] = []
+    for idx in order:
+        cx, cy, w, h = arr[idx, :4]
+        x1 = max(0.0, (cx - w / 2.0) * sx)
+        y1 = max(0.0, (cy - h / 2.0) * sy)
+        bw = max(1.0, w * sx)
+        bh = max(1.0, h * sy)
+        # Simple center-distance suppression to avoid duplicate overlapping detections
+        vx = round(x1 + bw / 2.0, 1)
+        vy = round(y1 + bh / 2.0, 1)
+        if any(abs(vx - b["x"]) < 14 and abs(vy - b["y"]) < 14 for b in boxes):
+            continue
+        boxes.append({
+            "box_id": f"b{len(boxes) + 1}",
+            "label": "icon" if arr.shape[1] == 5 else f"cls_{int(cls_ids[idx])}",
+            "x": vx,
+            "y": vy,
+            "w": round(bw, 1),
+            "h": round(bh, 1),
+            "conf": round(float(scores[idx]), 3),
+        })
+        if len(boxes) >= max_boxes:
+            break
+    return boxes
+
+
+def _decode_rfdetr_boxes(dets: Any, labels: Any, *, img_w: int, img_h: int, conf_thresh: float = 0.30, max_boxes: int = 40) -> list[dict[str, Any]]:
+    import numpy as np
+
+    d = np.asarray(dets, dtype=np.float32)
+    l = np.asarray(labels, dtype=np.float32)
+    if d.ndim == 3:
+        d = d[0]
+    if l.ndim == 3:
+        l = l[0]
+    probs = 1.0 / (1.0 + np.exp(-np.clip(l, -30.0, 30.0)))
+    scores = probs.max(axis=1)
+    cls_ids = probs.argmax(axis=1)
+    keep = np.where(scores >= conf_thresh)[0]
+    if keep.size == 0:
+        return []
+    order = keep[np.argsort(-scores[keep])]
+    boxes: list[dict[str, Any]] = []
+    for idx in order[:max_boxes]:
+        cx, cy, w, h = d[idx, :4]
+        boxes.append({
+            "box_id": f"b{len(boxes) + 1}",
+            "label": f"obj_{int(cls_ids[idx])}",
+            "x": round(float(cx) * img_w, 1),
+            "y": round(float(cy) * img_h, 1),
+            "w": round(float(w) * img_w, 1),
+            "h": round(float(h) * img_h, 1),
+            "conf": round(float(scores[idx]), 3),
+        })
+    return boxes
 
 
 def run_tier2_som_onnx(
@@ -203,21 +279,43 @@ def run_tier2_som_onnx(
 
     # Weights present: load ONNX session with Python 3.15-safe providers
     try:
+        import numpy as np
         import onnxruntime as ort
+        from PIL import Image
 
-        _ = resize_screenshot_1280x720(
-            image_bytes,
-            width=int(cfg.get("screenshot_width", 1280)),
-            height=int(cfg.get("screenshot_height", 720)),
-        )
+        img_w = int(cfg.get("screenshot_width", 1280))
+        img_h = int(cfg.get("screenshot_height", 720))
         sess = ort.InferenceSession(str(model_path), providers=providers)
+        inp_meta = sess.get_inputs()[0]
+        inp_shape = inp_meta.shape
+        target_h = int(inp_shape[2]) if len(inp_shape) >= 4 and isinstance(inp_shape[2], int) else 640
+        target_w = int(inp_shape[3]) if len(inp_shape) >= 4 and isinstance(inp_shape[3], int) else 640
+
+        boxes: list[dict[str, Any]] = []
+        if image_bytes:
+            resized = resize_screenshot_1280x720(image_bytes, width=img_w, height=img_h)
+            with Image.open(io.BytesIO(resized)) as im:
+                rgb = im.convert("RGB").resize((target_w, target_h), Image.Resampling.BILINEAR)
+                arr = np.asarray(rgb, dtype=np.float32) / 255.0
+                if detector == "vision_rfdetr":
+                    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+                    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+                    arr = (arr - mean) / std
+                tensor = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
+            outs = sess.run(None, {inp_meta.name: tensor})
+            if detector == "vision_rfdetr" and len(outs) >= 2:
+                boxes = _decode_rfdetr_boxes(outs[0], outs[1], img_w=img_w, img_h=img_h)
+            elif outs:
+                boxes = _decode_yolo_boxes(outs[0], img_w=img_w, img_h=img_h, model_sz=target_w)
+
         return {
             "ok": True,
             "tier": 2,
             "detector": detector,
             "providers": sess.get_providers(),
             "model_path": str(model_path),
-            "boxes": [],
+            "box_count": len(boxes),
+            "boxes": boxes,
         }
     except Exception as exc:  # noqa: BLE001
         return {
