@@ -87,13 +87,6 @@ def validate_codemode_ast(
             "Windows 11 removed wmic/Get-WmiObject; use Get-CimInstance or Get-Counter '\\GPU Engine(*)\\Utilization Percentage'.",
         )
 
-    if re.search(r"\bwebbrowser\.open(?:_new|_new_tab)?\s*\(", text):
-        return (
-            False,
-            text,
-            "webbrowser.open() cannot automate or download files; use jarvis.call('browser_open', url=...), jarvis.call('browser_snapshot'), and jarvis.call('browser_download', ...) instead.",
-        )
-
     try:
         tree = ast.parse(text)
     except SyntaxError as exc:

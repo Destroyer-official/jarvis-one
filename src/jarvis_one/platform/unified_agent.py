@@ -773,7 +773,7 @@ class UnifiedAgent:
             messages = pre_ctx.messages
 
             eff = str(effort or "fast").strip().lower()
-            turn_cap = self.max_turns if eff == "deep" else min(5, self.max_turns)
+            turn_cap = max(self.max_turns, 12) if eff == "deep" else self.max_turns
             tok_cap = 2048 if eff == "deep" else 1536
 
             return await self._execute_loop(
