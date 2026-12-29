@@ -727,7 +727,7 @@ class DesktopAutomationPlugin(JarvisPlugin):
 
         if _sys.platform != "win32":
             return {"available": False, "ok": False, "reason": "Windows UIA is only available on Windows", "nodes": []}
-        limit = max(5, min(int(max_nodes or 60), 80))
+        limit = max(5, min(int(max_nodes or 60), 100))
 
         def _inspect() -> dict[str, Any]:
             try:
@@ -811,7 +811,10 @@ class DesktopAutomationPlugin(JarvisPlugin):
             except Exception as exc:  # noqa: BLE001
                 return {"available": True, "ok": False, "reason": f"{type(exc).__name__}: {exc}", "nodes": []}
 
-        return await _asyncio.to_thread(_inspect)
+        try:
+            return await _asyncio.wait_for(_asyncio.to_thread(_inspect), timeout=3.0)
+        except _asyncio.TimeoutError:
+            return {"available": True, "ok": False, "reason": "UIA tree inspection timed out (>3.0s)", "nodes": []}
 
     async def _tool_ui_action(
         self,

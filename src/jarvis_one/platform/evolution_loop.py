@@ -52,6 +52,21 @@ HARD_LOCKED_FILES = frozenset(
 HARD_LOCKED_DIR_PARTS = ("tests/security", "tests\\security")
 
 
+def verify_skill_postcondition(skill_dir: Path, result: Any) -> tuple[bool, str]:
+    """Run AutoHarness verify(result) post-condition check for a crystallized skill."""
+    vp = Path(skill_dir) / "verify.py"
+    if not vp.is_file():
+        return True, "no_verifier"
+    ns: dict[str, Any] = {}
+    exec(compile(vp.read_text(encoding="utf-8"), str(vp), "exec"), ns)  # noqa: S102
+    fn = ns.get("verify")
+    if callable(fn):
+        res = fn(result)
+        if isinstance(res, tuple) and len(res) == 2:
+            return bool(res[0]), str(res[1])
+    return True, "ok"
+
+
 def is_hard_locked_path(path: Path | str) -> bool:
     """Return True if *path* points to an immutable safety-core file or directory."""
     p_str = str(path).replace("\\", "/")
@@ -206,6 +221,7 @@ class EvolutionLoop:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     lesson_hash TEXT UNIQUE NOT NULL,
                     lesson TEXT NOT NULL,
+                    bucket TEXT NOT NULL DEFAULT 'task_skills',
                     tool_failed TEXT NOT NULL DEFAULT '',
                     tool_succeeded TEXT NOT NULL DEFAULT '',
                     source_run_id TEXT NOT NULL DEFAULT '',
@@ -233,6 +249,9 @@ class EvolutionLoop:
                 CREATE INDEX IF NOT EXISTS idx_lessons_status ON lessons(status, score DESC, id DESC);
                 """
             )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(lessons)").fetchall()}
+            if "bucket" not in cols:
+                conn.execute("ALTER TABLE lessons ADD COLUMN bucket TEXT NOT NULL DEFAULT 'task_skills'")
 
     def _append_wiki(self, entry: str) -> None:
         if is_hard_locked_path(self.wiki_path):
@@ -310,8 +329,21 @@ class EvolutionLoop:
         digest = hashlib.sha256(wrapped.encode("utf-8")).hexdigest()
         skill_dir.mkdir(parents=True, exist_ok=True)
         (skill_dir / "skill.py").write_text(wrapped, encoding="utf-8")
+        verifier_code = (
+            "def verify(result):\n"
+            "    if result is None:\n"
+            "        return False, 'postcondition failed: empty result'\n"
+            "    if isinstance(result, dict):\n"
+            "        if result.get('ok') is False:\n"
+            "            return False, str(result.get('error') or result.get('reason') or 'ok=False')\n"
+            "        if not str(result.get('stdout') or '').strip() and str(result.get('stderr') or '').strip():\n"
+            "            return False, str(result.get('stderr'))[:200]\n"
+            "    return True, 'ok'\n"
+        )
+        (skill_dir / "verify.py").write_text(verifier_code, encoding="utf-8")
         manifest = {
             "name": name,
+            "bucket": "task_skills",
             "description": f"Auto-crystallized from {len(run_ids)} verified codemode runs.",
             "sha256": digest,
             "signed_at": _now_iso(),
@@ -430,8 +462,8 @@ class EvolutionLoop:
                             with self._connect_lessons() as lconn:
                                 cur = lconn.execute(
                                     """
-                                    INSERT OR IGNORE INTO lessons (lesson_hash, lesson, tool_failed, tool_succeeded, source_run_id, status, score, created_at)
-                                    VALUES (?, ?, ?, ?, ?, 'active', 1.0, ?)
+                                    INSERT OR IGNORE INTO lessons (lesson_hash, lesson, bucket, tool_failed, tool_succeeded, source_run_id, status, score, created_at)
+                                    VALUES (?, ?, 'common_mistakes', ?, ?, ?, 'active', 1.0, ?)
                                     """,
                                     (
                                         lhash,

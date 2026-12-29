@@ -489,8 +489,22 @@ async def lifespan(app: FastAPI):
         from jarvis_one.platform.cron_engine import CronEngine, PeakShiftLock
         from jarvis_one.platform.flows import FlowRunner
         from jarvis_one.platform.hooks import build_default_hook_engine
+        from jarvis_one.platform.observer import AmbientObserver
         from jarvis_one.platform.unified_agent import UnifiedAgent
         from jarvis_one.platform.universal_tools import UniversalToolSurface
+
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+            except Exception:  # noqa: BLE001
+                pass
+
+        observer = AmbientObserver()
+        _state["observer"] = observer
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            observer.start()
 
         peak_shift = PeakShiftLock()
         hooks = build_default_hook_engine(events=events)

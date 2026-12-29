@@ -119,12 +119,10 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "codemode",
-            "description": "Run Python with jarvis.call(tool_name, **kwargs) bridge for multi-step tasks, metrics, WAN speed, GPU, memory, or plugins in 1 turn.",
+            "description": "Run Python with jarvis.call(tool, **kw) for multi-step tasks or plugins.",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "code": {"type": "string", "description": "Python code"}
-                },
+                "properties": {"code": {"type": "string"}},
                 "required": ["code"],
             },
         },
@@ -133,12 +131,10 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "shell",
-            "description": "Run a single quick Windows pwsh 7.7.1 command.",
+            "description": "Run a quick Windows pwsh 7 command.",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "PowerShell command"}
-                },
+                "properties": {"command": {"type": "string"}},
                 "required": ["command"],
             },
         },
@@ -147,7 +143,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "file_op",
-            "description": "Read, write, or search/replace edit a file with SHA-256 UndoJournal.",
+            "description": "Read, write, or edit a file (with UndoJournal).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -165,12 +161,12 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "discover_tools",
-            "description": "Search plugins, MCPs, SKILL.md skills, web macros, and GUI FSMs (query), or inspect exact usage/schema (name).",
+            "description": "Search tools/MCPs/skills/macros (query) or inspect schema (name).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Keyword filter (empty = summary/list)"},
-                    "name": {"type": "string", "description": "Exact tool/skill/macro name for full SKILL.md or schema"},
+                    "query": {"type": "string"},
+                    "name": {"type": "string"},
                 },
             },
         },
@@ -179,7 +175,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "forge_skill",
-            "description": "AST-scan, sign, test, and save a reusable Python skill.",
+            "description": "AST-scan, sign, test, and save a Python skill.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -195,7 +191,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "memory_op",
-            "description": "Recall or save cross-session user facts in local memory.",
+            "description": "Recall or save user facts in local memory.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -210,7 +206,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "Search the live web for current prices, news, or docs.",
+            "description": "Search live web for prices, news, or docs.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -218,6 +214,22 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "max_results": {"type": "integer"},
                 },
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "deliberate",
+            "description": "Deep reasoning or 2-tier local model council.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "enum": ["deep_think", "self_council", "model_council"]},
+                    "question": {"type": "string"},
+                    "context": {"type": "string"},
+                },
+                "required": ["mode", "question"],
             },
         },
     },
@@ -246,6 +258,7 @@ class UniversalToolSurface:
         plugin_registry: Any = None,
         memory: Any = None,
         cron_engine: Any = None,
+        deliberate_engine: Any = None,
         skills_dir: Optional[Path] = None,
         event_loop: Optional[asyncio.AbstractEventLoop] = None,
     ) -> None:
@@ -256,6 +269,7 @@ class UniversalToolSurface:
         self.plugin_registry = plugin_registry
         self.memory = memory
         self.cron_engine = cron_engine
+        self.deliberate_engine = deliberate_engine
         self.skills_dir = Path(skills_dir) if skills_dir else (REPO_ROOT / "skills" / "learned")
         self.web_macros_dir = REPO_ROOT / "skills" / "web_macros"
         self.gui_fsm_dir = REPO_ROOT / "skills" / "gui_fsm"
@@ -359,6 +373,44 @@ class UniversalToolSurface:
                     query=str(ctx.arguments.get("query") or ""),
                     max_files=int(ctx.arguments.get("max_files") or 20),
                 )
+            elif tool_name == "research.solve":
+                from .deep_research_solver import DeepResearchSolver
+
+                solver = DeepResearchSolver(
+                    deliberate_engine=self.deliberate_engine,
+                    python_worker=self.python_worker,
+                )
+                coro = solver.solve(
+                    str(ctx.arguments.get("problem") or ""),
+                    mode=str(ctx.arguments.get("mode") or "auto"),
+                    max_rounds=int(ctx.arguments.get("max_rounds") or 5),
+                    citations=ctx.arguments.get("citations"),
+                )
+                if self._event_loop is not None and self._event_loop.is_running():
+                    res = asyncio.run_coroutine_threadsafe(coro, self._event_loop).result(timeout=60.0)
+                else:
+                    res = asyncio.run(coro)
+            elif tool_name.startswith("user."):
+                from .observer import LifelongUserModel
+
+                um = LifelongUserModel()
+                if tool_name == "user.upsert":
+                    res = um.upsert(
+                        kind=str(ctx.arguments.get("kind") or "stable_trait"),
+                        key=str(ctx.arguments.get("key") or ""),
+                        value=str(ctx.arguments.get("value") or ""),
+                        why=str(ctx.arguments.get("why") or ""),
+                        source_run_id=run_id,
+                        ttl_seconds=ctx.arguments.get("ttl_seconds"),
+                    )
+                else:
+                    res = {"ok": True, "facts": um.recall_active(kind=ctx.arguments.get("kind"))}
+            elif tool_name == "observer.status":
+                from .observer import AmbientObserver
+
+                obs_inst = AmbientObserver()
+                snap = obs_inst.sample_once()
+                res = {"ok": True, "summary": obs_inst.summary_line(), "snapshot": snap, "llm_calls": 0}
             elif tool_name.startswith("browser_") or tool_name.startswith("mcp.playwright."):
                 from .playwright_mcp import handle_browser_tool
 
@@ -509,6 +561,12 @@ class UniversalToolSurface:
                 res = await self._exec_web_search(
                     query=str(args.get("query") or ""),
                     max_results=int(args.get("max_results") or 5),
+                )
+            elif tool_name == "deliberate":
+                res = await self._exec_deliberate(
+                    mode=str(args.get("mode") or "deep_think"),
+                    question=str(args.get("question") or ""),
+                    context=str(args.get("context") or ""),
                 )
             else:
                 res = {"ok": False, "error": f"unknown universal tool: {tool_name}"}
@@ -663,6 +721,10 @@ class UniversalToolSurface:
             ("cron.delete", "cron.delete(job_id)", "Delete a cron job"),
             ("cron.run_now", "cron.run_now(job_id)", "Trigger a cron job immediately in an isolated session"),
             ("repo.map", "repo.map(query='', max_files=20)", "Aider-style compressed AST map of files, classes, and functions"),
+            ("research.solve", "research.solve(problem, mode='auto', max_rounds=5)", "Adaptive deep research, computable hypothesis verification & citation check"),
+            ("user.upsert", "user.upsert(kind, key, value, ttl_seconds=None)", "Save typed fact to LifelongUserModel"),
+            ("user.recall", "user.recall(kind=None)", "Recall active non-expired facts from LifelongUserModel"),
+            ("observer.status", "observer.status()", "0-LLM ambient Windows foreground, git branch & resource snapshot"),
         ):
             catalog.append({"kind": "mcp" if mcp_name.startswith("mcp.") else "plugin", "name": mcp_name, "signature": mcp_sig, "description": mcp_desc})
 
@@ -950,3 +1012,10 @@ class UniversalToolSurface:
             return {"ok": True, "query": q, "count": len(results), "stdout": json.dumps(results, ensure_ascii=False)}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "query": q, "error": str(exc)}
+
+    async def _exec_deliberate(self, *, mode: str, question: str, context: str = "") -> dict[str, Any]:
+        if self.deliberate_engine is None:
+            from .deliberate_engine import DeliberateEngine
+
+            self.deliberate_engine = DeliberateEngine()
+        return await self.deliberate_engine.deliberate(mode=mode, question=question, context=context)

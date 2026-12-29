@@ -1410,6 +1410,23 @@ async def run_deterministic_flow(flow_name: str, escalate: bool = False):
     }
 
 
+@router.get("/api/observer/status")
+async def observer_status():
+    """Return 0-LLM ambient Windows observer summary and latest snapshot."""
+    obs = _state.get("observer")
+    if obs is None:
+        from jarvis_one.platform.observer import AmbientObserver
+
+        obs = AmbientObserver()
+    snap = obs.ring[-1] if getattr(obs, "ring", None) else obs.sample_once()
+    return {
+        "ok": True,
+        "summary": obs.summary_line(),
+        "snapshot": snap,
+        "llm_calls": getattr(obs, "llm_calls", 0),
+    }
+
+
 @router.get("/api/crons")
 async def list_cron_jobs():
     eng = _state.get("cron_engine")

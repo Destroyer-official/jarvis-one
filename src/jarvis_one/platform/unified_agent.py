@@ -624,6 +624,7 @@ class UnifiedAgent:
         seen_calls: set[tuple[str, str]] = set()
         dup_streak = 0
         thinking_lines: list[str] = []
+        failure_ledger: list[dict[str, str]] = []
         effective_max_turns = max_turns or self.max_turns
 
         try:
@@ -732,10 +733,18 @@ class UnifiedAgent:
                     call_sig = (tool_name, json.dumps(args, sort_keys=True, default=str))
                     if call_sig in seen_calls:
                         dup_streak += 1
+                        failure_ledger.append({
+                            "failed_step": tool_name,
+                            "exact_error": "repeated identical call (MASC drift/stagnation)",
+                            "already_tried": ", ".join(sorted({s["tool"] for s in steps[-4:]})),
+                        })
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc_id,
-                            "content": '{"note": "Duplicate tool call skipped; synthesize final answer from prior observations or use a different tool/code."}',
+                            "content": json.dumps({
+                                "note": "Duplicate tool call skipped.",
+                                "failure_state": failure_ledger[-1],
+                            }),
                         })
                         if dup_streak >= 2:
                             break
@@ -787,7 +796,17 @@ class UnifiedAgent:
                             )
                             err_ctx = self.hooks.run_transform(err_ctx)
                             self.hooks.run_inspect(err_ctx)
-                            obs_str = _compact_failed_observation(obs)
+                            failure_ledger.append({
+                                "failed_step": f"step_{step_id}:{tool_name}",
+                                "exact_error": _extract_concise_error(err_reason),
+                                "already_tried": ", ".join(sorted({s["tool"] for s in steps} | {tool_name})),
+                            })
+                            obs_str = json.dumps({
+                                "ok": False,
+                                "blocked": blocked,
+                                "error": _extract_concise_error(err_reason),
+                                "failure_state": failure_ledger[-1],
+                            }, ensure_ascii=False)
                             messages.append({"role": "tool", "tool_call_id": tc_id, "content": obs_str})
                             if len(parsed_tcs) == 1:
                                 messages = compact_failed_branch(messages, tool_name=tool_name, reason=err_reason)
