@@ -403,6 +403,34 @@ def _get_user_data_dir() -> Optional[str]:
     return str(_STATE.get("user_data_dir") or "").strip() or None
 
 
+def _resolve_browser_headless(explicit: Optional[bool] = None) -> bool:
+    """Resolve headless mode: visible on Windows desktop by default, headless in pytest/CI."""
+    if explicit is not None:
+        return bool(explicit)
+    env_hl = os.environ.get("JARVIS_BROWSER_HEADLESS", "").strip().lower()
+    if env_hl in {"1", "true", "yes"}:
+        return True
+    if env_hl in {"0", "false", "no"}:
+        return False
+    if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    if sys.platform != "win32" and not os.environ.get("DISPLAY"):
+        return True
+    try:
+        import yaml
+        from jarvis_one.platform.paths import CONFIG_DIR
+
+        cfg_p = CONFIG_DIR / "jarvis.yaml"
+        if cfg_p.is_file():
+            data = yaml.safe_load(cfg_p.read_text(encoding="utf-8")) or {}
+            b = data.get("browser") or {}
+            if isinstance(b, dict) and "headless" in b:
+                return bool(b["headless"])
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def _get_session_mode() -> str:
     explicit = str(_STATE.get("mode") or "").strip().lower()
     if explicit in BROWSER_SESSION_MODES:
@@ -923,7 +951,7 @@ async def _ensure_page(
                     kwargs_p = build_launch_kwargs(
                         stealth=stealth,
                         driver=driver_name,
-                        headless=True,
+                        headless=_resolve_browser_headless(),
                         channel=channel,
                         width=width,
                         height=height,
@@ -952,7 +980,7 @@ async def _ensure_page(
                     kwargs = build_launch_kwargs(
                         stealth=stealth,
                         driver=driver_name,
-                        headless=True,
+                        headless=_resolve_browser_headless(),
                         channel=channel,
                         width=width,
                         height=height,

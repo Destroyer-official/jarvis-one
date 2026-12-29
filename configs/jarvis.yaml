@@ -172,6 +172,7 @@ automation_desktop:
 
 browser:
   default_profile: research   # research (ephemeral) | personal (persistent/cdp_attach)
+  headless: false             # visible Chrome on Windows desktop (auto-headless in pytest/CI)
   daemon_ttl_seconds: 180
   stealth: true               # prefers patchright>=1.64.4 when available, transparent fallback to playwright
   visual_fallback:
