@@ -51,7 +51,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      -fa off -c 8192 -b 512 -ub 512 --slot-save-path D:/code/Side_projects/ai/data/kv_cache --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 --reasoning-budget 768
+      -fa off -c 8192 -b 512 -ub 512 -lm none --slot-save-path D:/code/Side_projects/ai/data/kv_cache --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 --reasoning-budget 768
     filters:
       setParamsByID:
         gguf-local:
