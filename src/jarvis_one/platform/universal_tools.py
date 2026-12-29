@@ -87,6 +87,13 @@ def validate_codemode_ast(
             "Windows 11 removed wmic/Get-WmiObject; use Get-CimInstance or Get-Counter '\\GPU Engine(*)\\Utilization Percentage'.",
         )
 
+    if re.search(r"\bwebbrowser\.open(?:_new|_new_tab)?\s*\(", text):
+        return (
+            False,
+            text,
+            "webbrowser.open() cannot automate or download files; use jarvis.call('browser_open', url=...), jarvis.call('browser_snapshot'), and jarvis.call('browser_download', ...) instead.",
+        )
+
     try:
         tree = ast.parse(text)
     except SyntaxError as exc:
@@ -135,7 +142,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "codemode",
-            "description": "Run Python with jarvis.call(tool, **kw) for multi-step tasks or plugins.",
+            "description": "Run Python with jarvis.call(tool, **kw) (e.g. browser_open, browser_snapshot, browser_click, browser_download) for multi-step tasks or plugins.",
             "parameters": {
                 "type": "object",
                 "properties": {"code": {"type": "string"}},
@@ -435,7 +442,7 @@ class UniversalToolSurface:
                 coro = handle_browser_tool(pw_name, ctx.arguments)
                 if self._event_loop is not None and self._event_loop.is_running():
                     fut = asyncio.run_coroutine_threadsafe(coro, self._event_loop)
-                    res = fut.result(timeout=60.0)
+                    res = fut.result(timeout=120.0 if pw_name == "browser_download" else 60.0)
                 else:
                     res = asyncio.run(coro)
             elif tool_name.startswith("gui_fsm."):
@@ -618,11 +625,12 @@ class UniversalToolSurface:
     def _exec_codemode(self, code: str, *, session_id: str, run_id: str) -> dict[str, Any]:
         port = self._ensure_bridge_server()
         preamble = (
-            "import json as _j_json, socket as _j_sock\n"
+            "import json as _j_json, socket as _j_sock, sys as _j_sys\n"
             "class _JarvisBridge:\n"
-            f"    def __init__(self): self._port={port}; self._tok={self._bridge_token!r}; self._sid={session_id!r}; self._rid={run_id!r}\n"
+            f"    def __init__(self): self._port={port}; self._tok={self._bridge_token!r}; self._sid={session_id!r}; self._rid={run_id!r}; self._last_result=None\n"
             "    def call(self, tool_name, **kwargs):\n"
-            "        with _j_sock.create_connection(('127.0.0.1', self._port), timeout=45.0) as s:\n"
+            "        _tmo = 120.0 if tool_name == 'browser_download' else 45.0\n"
+            "        with _j_sock.create_connection(('127.0.0.1', self._port), timeout=_tmo) as s:\n"
             "            payload = {'token': self._tok, 'tool_name': tool_name, 'kwargs': kwargs, 'session_id': self._sid, 'run_id': self._rid}\n"
             "            s.sendall((_j_json.dumps(payload, default=str) + '\\n').encode('utf-8'))\n"
             "            buf = b''\n"
@@ -632,10 +640,18 @@ class UniversalToolSurface:
             "                buf += chunk\n"
             "            resp = _j_json.loads(buf.decode('utf-8')) if buf else {'ok': False, 'error': 'empty bridge reply'}\n"
             "            if not resp.get('ok'): raise RuntimeError(resp.get('reason') or resp.get('error') or 'bridge call failed')\n"
-            "            return resp.get('result')\n"
+            "            self._last_result = resp.get('result')\n"
+            "            return self._last_result\n"
             "jarvis = _JarvisBridge()\n"
         )
-        return self.python_worker.execute(preamble + "\n" + code, cwd=str(REPO_ROOT))
+        epilogue = (
+            "\ntry:\n"
+            "    if getattr(_j_sys.stdout, 'tell', lambda: 1)() == 0 and jarvis._last_result is not None:\n"
+            "        print(_j_json.dumps(jarvis._last_result, default=str))\n"
+            "except Exception:\n"
+            "    pass\n"
+        )
+        return self.python_worker.execute(preamble + "\n" + code + epilogue, cwd=str(REPO_ROOT))
 
     def _exec_file_op(
         self,

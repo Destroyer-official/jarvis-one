@@ -1875,7 +1875,12 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
                         return {"ok": False, "error": loc_err}
                     await loc.click(timeout=timeout_ms)
                 else:
-                    await page.goto(url, timeout=timeout_ms)
+                    try:
+                        await page.goto(url, timeout=timeout_ms)
+                    except Exception as nav_exc:  # noqa: BLE001
+                        msg = str(nav_exc).lower()
+                        if "download" not in msg and "err_aborted" not in msg:
+                            raise
             download = await download_info.value
             suggested = str(getattr(download, "suggested_filename", "") or "download.bin")
             target_path, path_err = _resolve_download_path(dest_raw, suggested)

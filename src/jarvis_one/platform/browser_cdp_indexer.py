@@ -116,18 +116,32 @@ _COLLECT_HYBRID_JS = """(opts) => {
     if (el.id) return `#${CSS.escape(el.id)}`;
     const tag = el.tagName.toLowerCase();
     const nameAttr = el.getAttribute('name');
-    if (nameAttr) return `${tag}[name="${CSS.escape(nameAttr)}"]`;
+    if (nameAttr) {
+      const s = `${tag}[name="${CSS.escape(nameAttr)}"]`;
+      if (document.querySelectorAll(s).length === 1) return s;
+    }
     const testId = el.getAttribute('data-testid');
-    if (testId) return `${tag}[data-testid="${CSS.escape(testId)}"]`;
+    if (testId) {
+      const s = `${tag}[data-testid="${CSS.escape(testId)}"]`;
+      if (document.querySelectorAll(s).length === 1) return s;
+    }
+    if (tag === 'a') {
+      const href = el.getAttribute('href') || '';
+      if (href && href !== '#' && href.length < 180) {
+        const s = `a[href="${CSS.escape(href)}"]`;
+        try { if (document.querySelectorAll(s).length === 1) return s; } catch (_) {}
+      }
+    }
     const parts = [];
     let cur = el;
-    while (cur && cur.nodeType === 1 && parts.length < 4) {
+    while (cur && cur.nodeType === 1 && cur.tagName.toLowerCase() !== 'html') {
       const t = cur.tagName.toLowerCase();
       if (cur.id) { parts.unshift(`#${CSS.escape(cur.id)}`); break; }
       let idx = 1;
       let sib = cur.previousElementSibling;
       while (sib) { if (sib.tagName === cur.tagName) idx++; sib = sib.previousElementSibling; }
       parts.unshift(`${t}:nth-of-type(${idx})`);
+      if (t === 'body') break;
       cur = cur.parentElement;
     }
     return parts.join(' > ');
