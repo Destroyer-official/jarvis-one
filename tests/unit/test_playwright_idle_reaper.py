@@ -68,7 +68,7 @@ def test_last_activity_updated_on_browser_tool_calls(monkeypatch):
 
 def test_idle_reaper_closes_full_browser_after_timeout(monkeypatch):
     _reset_state(monkeypatch)
-    assert playwright_mcp.DEFAULT_IDLE_TIMEOUT_SECONDS == 120.0
+    assert playwright_mcp.DEFAULT_IDLE_TIMEOUT_SECONDS == 180.0
     monkeypatch.setenv("JARVIS_PLAYWRIGHT_IDLE_TIMEOUT_S", "0.06")
 
     closed = {"page": False, "context": False, "browser": False, "pw": False}

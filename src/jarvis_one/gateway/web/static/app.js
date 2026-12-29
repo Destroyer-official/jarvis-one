@@ -226,9 +226,9 @@ async function loadBrowserLive() {
     const hBtn = $("#browser-handoff-resume-btn");
 
     if (meta) meta.textContent = d.active ? `ACTIVE · ${d.profile} · ${d.driver} · gen=${d.generation_id}` : `IDLE · ${d.profile} · ${d.driver}`;
-    if (urlEl) urlEl.textContent = d.active ? `${d.title || "Untitled"} — ${d.url || ""}` : "No active page";
+    if (urlEl) urlEl.textContent = (d.url || d.title) ? `${d.active ? "" : "[Last Session] "}${d.title || "Untitled"} — ${d.url || ""}` : "No active page";
     if (img && empty) {
-      if (d.active && d.screenshot_b64) {
+      if (d.screenshot_b64) {
         img.src = `data:image/png;base64,${d.screenshot_b64}`;
         img.style.display = "block";
         empty.style.display = "none";

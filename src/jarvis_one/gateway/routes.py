@@ -1440,17 +1440,27 @@ async def browser_live_state(screenshot: bool = True):
         try:
             url = str(getattr(page, "url", "") or "")
             title = str(await page.title() or "")
+            st["last_url"] = url
+            st["last_title"] = title
         except Exception:  # noqa: BLE001
             pass
         if screenshot:
             try:
                 raw = await page.screenshot(type="png")
                 shot_b64 = base64.b64encode(raw).decode("ascii")
+                st["last_screenshot_b64"] = shot_b64
             except Exception:  # noqa: BLE001
-                shot_b64 = ""
+                shot_b64 = str(st.get("last_screenshot_b64") or "")
+    else:
+        url = str(st.get("last_url") or "")
+        title = str(st.get("last_title") or "")
+        shot_b64 = str(st.get("last_screenshot_b64") or "")
 
     refs = st.get("refs") or {}
     ref_lines = [playwright_mcp._format_ref_line(v) for v in list(refs.values())[:60]]  # noqa: SLF001
+    if ref_lines:
+        st["last_refs_preview"] = "\n".join(ref_lines)
+    refs_preview = "\n".join(ref_lines) if ref_lines else str(st.get("last_refs_preview") or "")
     daemon_st = get_browser_daemon().status()
     return {
         "ok": True,
@@ -1461,7 +1471,7 @@ async def browser_live_state(screenshot: bool = True):
         "driver": st.get("driver") or daemon_st.get("active_driver") or "playwright",
         "generation_id": int(st.get("generation_id") or 0),
         "ref_count": len(refs),
-        "refs_preview": "\n".join(ref_lines),
+        "refs_preview": refs_preview,
         "cdp_sources": (st.get("cdp_meta") or {}).get("sources") or [],
         "webmcp_tools": list(st.get("webmcp_tools") or []),
         "action_trace": list(st.get("action_trace") or [])[-20:],

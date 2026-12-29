@@ -56,7 +56,7 @@ from jarvis_one.platform.browser_daemon import (
 from jarvis_one.platform.injection_guard import wrap_untrusted_reference
 from jarvis_one.platform.paths import DATA_DIR
 
-DEFAULT_IDLE_TIMEOUT_SECONDS = 120.0
+DEFAULT_IDLE_TIMEOUT_SECONDS = 180.0
 CLOSE_TIMEOUT_SECONDS = 5.0
 SNAPSHOT_MAX_TOKENS = 1500
 SNAPSHOT_MAX_CHARS = SNAPSHOT_MAX_TOKENS * 4  # 6,000 chars (<=1,500 tokens)
@@ -279,6 +279,10 @@ _STATE: dict[str, Any] = {
     "network_errors": [],
     "console_listeners_attached": False,
     "action_trace": [],
+    "last_screenshot_b64": "",
+    "last_url": "",
+    "last_title": "",
+    "last_refs_preview": "",
     "webmcp_tools": [],
     "cdp_meta": {},
     "dom_failures": {},
@@ -1403,7 +1407,9 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
     if name in {"browser_open", "browser_navigate"}:
         if not url:
             return {"ok": False, "error": "url is required"}
-        return await _build_navigation_summary(page, response)
+        summary = await _build_navigation_summary(page, response)
+        _record_action_trace("open", page=page, selector=url)
+        return summary
 
     if name == "browser_back":
         wait_until = str(args.get("wait_until") or "domcontentloaded")
@@ -1981,6 +1987,7 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
             await download.save_as(str(target_path))
             if not target_path.is_file():
                 return {"ok": False, "error": f"download did not create file at {target_path}"}
+            _record_action_trace("download", page=page, selector=url or str(args.get("ref") or ""), value=str(target_path))
             return {
                 "ok": True,
                 "saved_path": str(target_path),
