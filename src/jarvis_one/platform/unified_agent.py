@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import time
 import uuid
@@ -232,6 +233,210 @@ def _sanitize_messages_for_llm(messages: list[dict[str, Any]]) -> list[dict[str,
             item["tool_calls"] = fixed_tcs
         clean.append(item)
     return clean
+
+
+_TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>([\s\S]*?)(?:</tool_call>|$)", re.IGNORECASE)
+_XML_FUNC_RE = re.compile(r"<function\s*=\s*([a-zA-Z0-9_.-]+)\s*>([\s\S]*?)(?:</function>|$)", re.IGNORECASE)
+_XML_PARAM_RE = re.compile(r"<parameter\s*=\s*([a-zA-Z0-9_.-]+)\s*>([\s\S]*?)</parameter>", re.IGNORECASE)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
+_RAW_XML_STRIP_RE = re.compile(r"</?(?:tool_call|function|parameter)[^>]*>", re.IGNORECASE)
+_DEFERRED_OFFER_RE = re.compile(
+    r"(?i)\b(?:i can run|let me run|to see your current|you can run|would you like me to)\b"
+)
+_ACTION_CLAIM_RE = re.compile(
+    r"(?i)\b(?:i(?:'ve| have)?\s+(?:downloaded|saved|created|written|installed|scheduled)|"
+    r"download(?:ed)?\s+successfully|file\s+(?:is\s+)?(?:saved|created|written)\s+(?:at|to))\b"
+)
+
+
+def _coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically coerce flat scalar/string schema fields (Agentic-V2X repair pattern)."""
+    out = dict(args or {})
+    if "max_results" in out and isinstance(out["max_results"], str):
+        try:
+            out["max_results"] = int(out["max_results"].strip())
+        except ValueError:
+            pass
+    if tool_name == "browser" and not out.get("action"):
+        if out.get("url"):
+            out["action"] = "open"
+        elif out.get("ref") and out.get("text"):
+            out["action"] = "type"
+        elif out.get("ref"):
+            out["action"] = "click"
+    return out
+
+
+def _recover_malformed_tool_calls(
+    content: str,
+    reasoning_content: str = "",
+    allowed_tools: Optional[set[str]] = None,
+) -> tuple[list[dict[str, Any]], str, bool]:
+    """3-layer client-side rescue for Qwen3.5 / llama.cpp malformed tool calls.
+
+    Layer A: <tool_call>...</tool_call> blocks after prefix text or duplicated/truncated tags.
+    Layer B: Qwen XML <function=name><parameter=k>v</parameter></function> in content or reasoning_content.
+    Layer C: Fenced/inline JSON {"name": "...", "arguments": {...}} strictly checked against allowed_tools.
+    """
+    allowed = allowed_tools or {t["function"]["name"] for t in UNIVERSAL_TOOL_SCHEMAS}
+    cleaned_content = _TOOL_CALL_BLOCK_RE.sub("", str(content or "")).strip()
+    cleaned_content = _RAW_XML_STRIP_RE.sub("", cleaned_content).strip()
+
+    candidates: list[str] = []
+    for source in (str(content or ""), str(reasoning_content or "")):
+        if not source.strip():
+            continue
+        for m in _TOOL_CALL_BLOCK_RE.finditer(source):
+            candidates.append(m.group(1))
+        if "<function=" in source:
+            candidates.append(source)
+        for m in _FENCED_JSON_RE.finditer(source):
+            candidates.append(m.group(1))
+        if source.strip().startswith("{") and '"name"' in source:
+            candidates.append(source.strip())
+
+    for cand in candidates:
+        # Layer B: Qwen XML <function=name><parameter=k>v</parameter></function>
+        fm = _XML_FUNC_RE.search(cand)
+        if fm:
+            fname = fm.group(1).strip()
+            if fname in allowed:
+                body = fm.group(2)
+                args: dict[str, Any] = {}
+                for pm in _XML_PARAM_RE.finditer(body):
+                    pname = pm.group(1).strip()
+                    pval = pm.group(2).strip()
+                    args[pname] = pval
+                if not args and body.strip().startswith("{"):
+                    try:
+                        parsed = json.loads(body.strip())
+                        if isinstance(parsed, dict):
+                            args = parsed
+                    except json.JSONDecodeError:
+                        pass
+                args = _coerce_tool_args(fname, args)
+                return ([{
+                    "id": f"rescued_{uuid.uuid4().hex[:8]}",
+                    "type": "function",
+                    "function": {"name": fname, "arguments": json.dumps(args, ensure_ascii=False)},
+                }], cleaned_content, True)
+
+        # Layer A / C: JSON {"name": "...", "arguments": {...}}
+        raw_json = cand.strip()
+        if raw_json.startswith("{"):
+            try:
+                obj = json.loads(raw_json)
+            except json.JSONDecodeError:
+                obj = None
+            if isinstance(obj, dict):
+                fname = str(obj.get("name") or (obj.get("function") or {}).get("name") or "").strip()
+                if fname in allowed:
+                    raw_args = obj.get("arguments")
+                    if raw_args is None and isinstance(obj.get("function"), dict):
+                        raw_args = obj["function"].get("arguments")
+                    args_dict, ok_a = _parse_tool_call_args(raw_args)
+                    if ok_a:
+                        args_dict = _coerce_tool_args(fname, args_dict)
+                        return ([{
+                            "id": f"rescued_{uuid.uuid4().hex[:8]}",
+                            "type": "function",
+                            "function": {"name": fname, "arguments": json.dumps(args_dict, ensure_ascii=False)},
+                        }], cleaned_content, True)
+
+    return [], cleaned_content, False
+
+
+def _new_run_context() -> dict[str, Any]:
+    return {
+        "browser_url": "",
+        "browser_last_refs_count": 0,
+        "downloaded_files": [],
+        "written_files": [],
+        "last_shell_exit_code": None,
+        "executed_tools": [],
+        "unresolved_errors": [],
+    }
+
+
+def _update_run_context(
+    run_ctx: dict[str, Any],
+    tool_name: str,
+    args: dict[str, Any],
+    obs: dict[str, Any],
+) -> str:
+    """Update RunContext after a tool call and return a 1-line [RUN_STATE] note if relevant."""
+    run_ctx["executed_tools"].append(tool_name)
+    ok = bool(obs.get("ok", True)) and not bool(obs.get("blocked"))
+    if not ok:
+        err = str(obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed")[:160]
+        run_ctx["unresolved_errors"].append(f"{tool_name}: {err}")
+        return ""
+
+    notes: list[str] = []
+    if tool_name == "browser":
+        if obs.get("url"):
+            run_ctx["browser_url"] = str(obs["url"])
+        if isinstance(obs.get("ref_count"), int):
+            run_ctx["browser_last_refs_count"] = obs["ref_count"]
+        if obs.get("saved_path"):
+            sp = Path(str(obs["saved_path"]))
+            verified = sp.is_file() and sp.stat().st_size > 0
+            fbytes = sp.stat().st_size if verified else 0
+            run_ctx["downloaded_files"].append({"path": str(sp), "bytes": fbytes, "verified": verified})
+            notes.append(f"downloaded: {sp} ({fbytes} bytes, verified={verified})")
+        elif run_ctx["browser_url"]:
+            notes.append(f"active_url: {run_ctx['browser_url']} (refs={run_ctx['browser_last_refs_count']})")
+    elif tool_name == "file_op" and str(args.get("action") or "").lower() in {"write", "edit"}:
+        p = str(obs.get("path") or args.get("path") or "")
+        if p:
+            fp = Path(p)
+            verified = fp.is_file() and fp.stat().st_size > 0
+            fbytes = fp.stat().st_size if verified else 0
+            run_ctx["written_files"].append({"path": str(fp), "bytes": fbytes, "verified": verified})
+            notes.append(f"written: {fp} ({fbytes} bytes, verified={verified})")
+    elif tool_name == "shell":
+        rc = obs.get("returncode")
+        if rc is not None:
+            run_ctx["last_shell_exit_code"] = int(rc)
+    return ("[RUN_STATE] " + " | ".join(notes)) if notes else ""
+
+
+def _verify_before_done(
+    final_text: str,
+    run_ctx: dict[str, Any],
+    steps: list[dict[str, Any]],
+    *,
+    raw_content: str = "",
+) -> Optional[str]:
+    """Universal completion & premature-stop verifier (SLMAgent Algorithm 1)."""
+    text = str(final_text or "").strip()
+    if "<tool_call>" in str(raw_content or "") or "<function=" in str(raw_content or ""):
+        return (
+            "Your previous reply contained raw <tool_call> XML without executing. "
+            "Emit ONE valid tool call cleanly, or provide a plain-text summary of verified results."
+        )
+    if not text:
+        return "Your previous reply was empty. Call the next needed tool or summarize the verified result."
+
+    if _DEFERRED_OFFER_RE.search(text) and steps:
+        return (
+            "Do not offer to run a command or ask the user—execute the needed tool right now "
+            "and report the actual measured values."
+        )
+
+    if _ACTION_CLAIM_RE.search(text):
+        has_verified_artifact = bool(run_ctx.get("downloaded_files") or run_ctx.get("written_files"))
+        has_ok_mutating_step = any(
+            s.get("ok") and s.get("tool") in {"browser", "file_op", "shell", "codemode", "forge_skill"}
+            for s in steps
+        )
+        if not has_verified_artifact and not has_ok_mutating_step:
+            last_err = (run_ctx.get("unresolved_errors") or ["none"])[-1]
+            return (
+                f"No file or completed action was verified in RunContext yet (last_error: {last_err}). "
+                "Either complete the action using browser, shell, or codemode, or explain honestly what failed."
+            )
+    return None
 
 
 def _parse_tool_call_args(raw_args: Any) -> tuple[dict[str, Any], bool]:
@@ -855,9 +1060,14 @@ class UnifiedAgent:
         last_prompt_ms: Optional[float] = None
         final_text = ""
         seen_calls: set[tuple[str, str]] = set()
+        failed_sig_counts: dict[tuple[str, str], int] = {}
         dup_streak = 0
         thinking_lines: list[str] = []
         failure_ledger: list[dict[str, str]] = []
+        run_ctx = _new_run_context()
+        nudges_used = 0
+        recovered_calls = 0
+        allowed_tool_names = {t["function"]["name"] for t in UNIVERSAL_TOOL_SCHEMAS}
         effective_max_turns = max_turns or self.max_turns
 
         try:
@@ -896,14 +1106,40 @@ class UnifiedAgent:
                 choices = data.get("choices") or []
                 msg = (choices[0].get("message") or {}) if choices else {}
                 tool_calls = msg.get("tool_calls") or []
-                content = str(msg.get("content") or "").strip()
+                raw_content = str(msg.get("content") or "").strip()
+                reasoning_content = str(msg.get("reasoning_content") or "").strip()
+                content = raw_content
 
                 if not tool_calls:
-                    final_text = content
-                    if stream_cb is not None and final_text and not data.get("_tokens_streamed"):
-                        for i in range(0, len(final_text), 48):
-                            await stream_cb({"type": "token", "text": final_text[i : i + 48]})
-                    break
+                    rescued, cleaned_content, was_recovered = _recover_malformed_tool_calls(
+                        raw_content,
+                        reasoning_content,
+                        allowed_tool_names,
+                    )
+                    if was_recovered and rescued:
+                        tool_calls = rescued
+                        content = cleaned_content
+                        recovered_calls += 1
+                        logger.info("recovered_tool_call=True tool=%s turn=%d", rescued[0]["function"]["name"], turn_idx + 1)
+                        thinking_lines.append(f"Turn {turn_idx + 1}: rescued malformed tool call ({rescued[0]['function']['name']})")
+                    else:
+                        nudge = _verify_before_done(
+                            cleaned_content,
+                            run_ctx,
+                            steps,
+                            raw_content=raw_content,
+                        )
+                        if nudge and nudges_used < 2 and (turn_idx + 1) < effective_max_turns:
+                            nudges_used += 1
+                            thinking_lines.append(f"Turn {turn_idx + 1}: completion verifier nudge #{nudges_used}")
+                            messages.append({"role": "assistant", "content": cleaned_content or raw_content})
+                            messages.append({"role": "user", "content": nudge})
+                            continue
+                        final_text = cleaned_content
+                        if stream_cb is not None and final_text and not data.get("_tokens_streamed"):
+                            for i in range(0, len(final_text), 48):
+                                await stream_cb({"type": "token", "text": final_text[i : i + 48]})
+                        break
 
                 if content:
                     thinking_lines.append(content[:300])
@@ -964,7 +1200,7 @@ class UnifiedAgent:
                             await stream_cb({"type": "tool_done", **step_record, "output_preview": trunc_err})
                         continue
                     call_sig = (tool_name, json.dumps(args, sort_keys=True, default=str))
-                    if call_sig in seen_calls:
+                    if call_sig in seen_calls or failed_sig_counts.get(call_sig, 0) >= 2:
                         dup_streak += 1
                         failure_ledger.append({
                             "failed_step": tool_name,
@@ -1016,6 +1252,11 @@ class UnifiedAgent:
                     for (step_id, tc_id, tool_name, args), (obs, step_ms) in zip(exec_jobs, job_results):
                         ok = bool(obs.get("ok", True)) and not bool(obs.get("blocked"))
                         blocked = bool(obs.get("blocked"))
+                        if not ok and not blocked:
+                            sig = (tool_name, json.dumps(args, sort_keys=True, default=str))
+                            seen_calls.discard(sig)
+                            failed_sig_counts[sig] = failed_sig_counts.get(sig, 0) + 1
+                        state_note = _update_run_context(run_ctx, tool_name, args, obs)
                         if not ok:
                             err_reason = str(obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed")
                             err_ctx = HookContext(
@@ -1044,6 +1285,8 @@ class UnifiedAgent:
                             if len(parsed_tcs) == 1:
                                 messages = compact_failed_branch(messages, tool_name=tool_name, reason=err_reason)
                         else:
+                            if state_note:
+                                obs = {**obs, "run_state": state_note}
                             obs_str = json.dumps(obs, ensure_ascii=False, default=str)
                             messages.append({"role": "tool", "tool_call_id": tc_id, "content": obs_str})
 
@@ -1076,7 +1319,17 @@ class UnifiedAgent:
                     data = await self._call_llm(messages, None)
                     llm_wall_ms += (time.perf_counter() - llm_t0) * 1000.0
                     choices = data.get("choices") or []
-                    final_text = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
+                    raw_dup = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
+                    final_text = _RAW_XML_STRIP_RE.sub("", _TOOL_CALL_BLOCK_RE.sub("", raw_dup)).strip()
+                    if not final_text:
+                        last_ok_preview = next(
+                            (t.get("output_preview", "") for t in reversed(trace) if t.get("ok")),
+                            "",
+                        )
+                        final_text = last_ok_preview or "Completed tool steps."
+                    if stream_cb is not None and final_text:
+                        for i in range(0, len(final_text), 48):
+                            await stream_cb({"type": "token", "text": final_text[i : i + 48]})
                     break
 
                 self.checkpoints.save(
@@ -1092,7 +1345,8 @@ class UnifiedAgent:
                 data = await self._call_llm(messages, None)
                 llm_wall_ms += (time.perf_counter() - llm_t0) * 1000.0
                 choices = data.get("choices") or []
-                final_text = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
+                raw_fallback = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
+                final_text = _RAW_XML_STRIP_RE.sub("", _TOOL_CALL_BLOCK_RE.sub("", raw_fallback)).strip()
                 if not final_text:
                     final_text = "Completed tool steps, but reached the maximum turn limit before a final summary."
                 if stream_cb is not None and final_text:
@@ -1185,6 +1439,9 @@ class UnifiedAgent:
                 "llm_prompt_n": last_prompt_n,
                 "llm_prompt_ms": last_prompt_ms,
                 "tool_calls": len(steps),
+                "recovered_calls": recovered_calls,
+                "nudges_used": nudges_used,
+                "run_context": run_ctx,
                 "total_ms": total_ms,
             },
             sent_at=sent_at,

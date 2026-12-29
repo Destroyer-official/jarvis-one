@@ -1408,6 +1408,14 @@ async def browser_handoff_status():
     return get_browser_daemon().status()
 
 
+@router.post("/api/browser/close")
+async def browser_close_endpoint():
+    """Close the warm BrowserOS daemon and sweep any child Chromium processes."""
+    from jarvis_one.platform.playwright_mcp import handle_browser_tool
+
+    return await handle_browser_tool("browser_close", {})
+
+
 @router.post("/api/flows/run/{flow_name}")
 async def run_deterministic_flow(flow_name: str, escalate: bool = False):
     """Execute a deterministic zero-LLM HEARTBEAT.md Flow."""

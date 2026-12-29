@@ -563,9 +563,12 @@ def get_origin_taint_ledger() -> OriginTaintLedger:
 def decide_sop_guard(ctx: HookContext) -> HookDecision:
     """SOPGuard: block cross-origin exfiltration of tainted webpage data unless approved."""
     tool = ctx.tool_name.removeprefix("mcp.playwright.")
+    args = ctx.arguments or {}
+    if tool == "browser":
+        act = str(args.get("action") or "").strip().lower()
+        tool = f"browser_{act}" if act else "browser"
     if not tool.startswith("browser_"):
         return HookDecision(allow=True)
-    args = ctx.arguments or {}
     if args.get("approved") is True:
         return HookDecision(allow=True)
 
@@ -630,9 +633,12 @@ def decide_sop_guard(ctx: HookContext) -> HookDecision:
 def decide_destructive_browser_guard(ctx: HookContext) -> HookDecision:
     """Block irreversible/destructive browser actions unless explicitly approved."""
     tool = ctx.tool_name.removeprefix("mcp.playwright.")
+    args = ctx.arguments or {}
+    if tool == "browser":
+        act = str(args.get("action") or "").strip().lower()
+        tool = f"browser_{act}" if act else "browser"
     if not tool.startswith("browser_"):
         return HookDecision(allow=True)
-    args = ctx.arguments or {}
     if args.get("approved") is True:
         return HookDecision(allow=True)
 
@@ -669,6 +675,14 @@ def decide_plan_only_guard(ctx: HookContext) -> HookDecision:
     tool = ctx.tool_name
     args = ctx.arguments or {}
     pw_tool = tool.removeprefix("mcp.playwright.")
+    if pw_tool == "browser":
+        act = str(args.get("action") or "").strip().lower()
+        if act in {"click", "type", "download"}:
+            return HookDecision(
+                allow=False,
+                reason=f"plan_only_guard: mutating browser(action={act!r}) is blocked in read-only Plan mode.",
+                code="plan_only_blocked",
+            )
     if pw_tool in _MUTATING_BROWSER_TOOLS:
         return HookDecision(
             allow=False,

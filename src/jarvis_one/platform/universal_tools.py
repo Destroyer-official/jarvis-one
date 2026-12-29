@@ -134,8 +134,26 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "browser",
+            "description": "Browser: open/snapshot/click/type/download/close.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string"},
+                    "url": {"type": "string"},
+                    "ref": {"type": "string"},
+                    "text": {"type": "string"},
+                    "filename": {"type": "string"},
+                },
+                "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "codemode",
-            "description": "Run Python with jarvis.call(tool, **kw) (e.g. browser_open, browser_snapshot, browser_click, browser_download) for multi-step tasks or plugins.",
+            "description": "Python + jarvis.call(t, **kw).",
             "parameters": {
                 "type": "object",
                 "properties": {"code": {"type": "string"}},
@@ -147,7 +165,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "shell",
-            "description": "Run a quick Windows pwsh 7 command.",
+            "description": "Run pwsh 7 command.",
             "parameters": {
                 "type": "object",
                 "properties": {"command": {"type": "string"}},
@@ -159,7 +177,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "file_op",
-            "description": "Read, write, or edit a file (with UndoJournal).",
+            "description": "Read/write/edit file.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -177,7 +195,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "discover_tools",
-            "description": "Search tools/MCPs/skills/macros (query) or inspect schema (name).",
+            "description": "Search or inspect tools.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -191,7 +209,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "forge_skill",
-            "description": "AST-scan, sign, test, and save a Python skill.",
+            "description": "Save Python skill.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -207,7 +225,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "memory_op",
-            "description": "Recall or save user facts in local memory.",
+            "description": "Recall/save user facts.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -222,7 +240,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "Search live web for prices, news, or docs.",
+            "description": "Search web.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -237,7 +255,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "deliberate",
-            "description": "Reason or consult local council.",
+            "description": "Deep think/council.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -526,7 +544,7 @@ class UniversalToolSurface:
             run_id=run_id,
             tool_name=tool_name,
             arguments=dict(arguments or {}),
-            metadata={"plan_only": bool(plan_only)},
+            metadata={"plan_only": bool(plan_only), "untrusted_web": tool_name == "browser"},
         )
         decision, ctx = self.hooks.run_pre_tool_call(ctx)
         if not decision.allow:
@@ -543,7 +561,16 @@ class UniversalToolSurface:
 
         args = ctx.arguments
         try:
-            if tool_name == "shell":
+            if tool_name == "browser":
+                res = await self._exec_browser(
+                    action=str(args.get("action") or "open"),
+                    url=str(args.get("url") or ""),
+                    ref=str(args.get("ref") or ""),
+                    text=str(args.get("text") or ""),
+                    filename=str(args.get("filename") or ""),
+                    session_id=session_id,
+                )
+            elif tool_name == "shell":
                 res = await asyncio.to_thread(
                     self.shell_worker.execute,
                     str(args.get("command") or ""),
@@ -615,6 +642,83 @@ class UniversalToolSurface:
         ctx = self.hooks.run_post_tool_call(ctx)
         return ctx.result if isinstance(ctx.result, dict) else {"ok": True, "output": ctx.result}
 
+    async def _exec_browser(
+        self,
+        *,
+        action: str,
+        url: str = "",
+        ref: str = "",
+        text: str = "",
+        filename: str = "",
+        session_id: str = "default",
+    ) -> dict[str, Any]:
+        """Flat atomic BrowserOS tool wrapper with 1-turn open+snapshot and verified download."""
+        from .playwright_mcp import handle_browser_tool
+
+        act = action.strip().lower()
+        if act == "open":
+            if not url:
+                return {"ok": False, "error": "url is required for browser(action='open')"}
+            nav = await handle_browser_tool("browser_open", {"url": url, "session_id": session_id})
+            if not nav.get("ok"):
+                err_low = str(nav.get("error") or "").lower()
+                if "download" in err_low or "err_aborted" in err_low:
+                    dl_res = await handle_browser_tool("browser_download", {"url": url, "timeout_ms": 120_000})
+                    if dl_res.get("ok") and dl_res.get("saved_path"):
+                        sp = Path(str(dl_res["saved_path"]))
+                        dl_res["verified_on_disk"] = sp.is_file() and sp.stat().st_size > 0
+                        if dl_res["verified_on_disk"]:
+                            dl_res["verified_bytes"] = sp.stat().st_size
+                    return dl_res
+                return nav
+            snap = await handle_browser_tool("browser_snapshot", {"interactive_only": True, "max_items": 60, "session_id": session_id})
+            return {
+                "ok": True,
+                "action": "open",
+                "url": snap.get("url") or nav.get("url") or url,
+                "title": snap.get("title") or nav.get("title") or "",
+                "ref_count": snap.get("ref_count", 0),
+                "snapshot": snap.get("snapshot", ""),
+                "webmcp_tools": snap.get("webmcp_tools") or [],
+            }
+        if act == "snapshot":
+            return await handle_browser_tool("browser_snapshot", {"interactive_only": True, "max_items": 60, "session_id": session_id})
+        if act == "click":
+            if not ref and not text:
+                return {"ok": False, "error": "ref is required for browser(action='click')"}
+            kw: dict[str, Any] = {"ref": ref} if ref else {"selector": text}
+            res = await handle_browser_tool("browser_click", kw)
+            if res.get("ok"):
+                snap = await handle_browser_tool("browser_snapshot", {"interactive_only": True, "max_items": 60, "session_id": session_id})
+                res["snapshot"] = snap.get("snapshot", "")
+                res["ref_count"] = snap.get("ref_count", 0)
+            return res
+        if act == "type":
+            if not ref:
+                return {"ok": False, "error": "ref is required for browser(action='type')"}
+            return await handle_browser_tool("browser_type", {"ref": ref, "text": text, "submit": False})
+        if act == "download":
+            kw_dl: dict[str, Any] = {"timeout_ms": 120_000}
+            if ref:
+                kw_dl["ref"] = ref
+            if url:
+                kw_dl["url"] = url
+            if filename:
+                kw_dl["dest_path"] = filename
+            res = await handle_browser_tool("browser_download", kw_dl)
+            if res.get("ok") and res.get("saved_path"):
+                sp = Path(str(res["saved_path"]))
+                res["verified_on_disk"] = sp.is_file() and sp.stat().st_size > 0
+                if res["verified_on_disk"]:
+                    res["verified_bytes"] = sp.stat().st_size
+            return res
+        if act == "scroll":
+            dy = -500 if str(text).lower().strip() == "up" else 500
+            return await handle_browser_tool("browser_mouse_wheel", {"dx": 0, "dy": dy})
+        if act == "close":
+            return await handle_browser_tool("browser_close", {})
+        return {"ok": False, "error": f"unknown browser action {action!r}; use open|snapshot|click|type|download|scroll|close"}
+
     def _exec_codemode(self, code: str, *, session_id: str, run_id: str) -> dict[str, Any]:
         port = self._ensure_bridge_server()
         preamble = (
@@ -636,6 +740,7 @@ class UniversalToolSurface:
             "            self._last_result = resp.get('result')\n"
             "            return self._last_result\n"
             "jarvis = _JarvisBridge()\n"
+            "_j_sys.modules['jarvis'] = jarvis\n"
         )
         epilogue = (
             "\ntry:\n"
@@ -874,14 +979,32 @@ class UniversalToolSurface:
         if not q:
             matches = catalog
         else:
+            tokens = [t for t in re.split(r"\s+", q) if t and t not in {"tool", "tools", "mcp", "skill", "skills"}]
+            if not tokens:
+                tokens = [q]
             matches = [
                 item for item in catalog
-                if q in f"{item['kind']} {item['name']} {item['description']}".lower()
+                if all(tok in f"{item['kind']} {item['name']} {item['description']}".lower() for tok in tokens)
             ]
-        compact = [
-            {"kind": m["kind"], "name": m["name"], "signature": m["signature"], "description": m["description"]}
-            for m in matches[:25]
-        ]
+        compact = []
+        for m in matches[:25]:
+            sig = m.get("signature") or m["name"]
+            schema = m.get("schema") if isinstance(m.get("schema"), dict) else {}
+            props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+            req = set(schema.get("required") or [])
+            if props:
+                typed_args = ", ".join(
+                    f"{k}{'' if k in req else '?'}: {str((v or {}).get('type') or 'any')}"
+                    for k, v in list(props.items())[:5]
+                )
+                sig = f"{m['name']}({typed_args})"
+            compact.append({
+                "kind": m["kind"],
+                "name": m["name"],
+                "signature": sig,
+                "description": m["description"],
+                "call": f"{sig} — {m['description']}",
+            })
         return {
             "ok": True,
             "query": query,
@@ -1044,7 +1167,7 @@ class UniversalToolSurface:
             swarm = ParallelSearchRouter()
             hits = await swarm.search_lane_c(q, "general", limit=limit)
             if not hits:
-                hits = await swarm.search_lane_a(q, "general", limit=limit)
+                hits = await swarm.search_lane_a(q, "general")
             results = [
                 {
                     "title": str(getattr(h, "title", "") or "")[:120],

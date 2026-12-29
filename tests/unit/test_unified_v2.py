@@ -136,6 +136,7 @@ def test_post_tool_transform_redacts_wraps_and_compacts() -> None:
 
 def test_universal_tool_schemas_compact_under_700_tokens() -> None:
     assert [t["function"]["name"] for t in UNIVERSAL_TOOL_SCHEMAS] == [
+        "browser",
         "codemode",
         "shell",
         "file_op",

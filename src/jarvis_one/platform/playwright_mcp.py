@@ -1113,7 +1113,15 @@ async def _do_navigate(page: Any, url: str, args: dict[str, Any]) -> tuple[Optio
         return None, {"ok": False, "error": "timeout_ms must be an integer"}
     try:
         _clear_refs()
-        response = await page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+        try:
+            response = await page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+        except Exception as first_exc:  # noqa: BLE001
+            msg = str(first_exc)
+            if any(tok in msg for tok in ("ERR_NAME_NOT_RESOLVED", "ERR_CONNECTION_RESET", "ERR_NETWORK_CHANGED")):
+                await asyncio.sleep(0.75)
+                response = await page.goto(url, wait_until=wait_until, timeout=timeout_ms)
+            else:
+                raise
         return response, None
     except Exception as exc:  # noqa: BLE001
         await _close_browser()
@@ -1647,10 +1655,58 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         ok_pre, pre_err = await precheck_action_target(page, loc, action="click")
         if not ok_pre and pre_err is not None:
             return pre_err
-        await loc.click(timeout=10_000)
+        captured_dl: dict[str, Any] = {}
+        dl_task: Optional[asyncio.Task[Any]] = None
+
+        def _on_click_dl(dl: Any) -> None:
+            async def _save() -> None:
+                try:
+                    suggested = str(getattr(dl, "suggested_filename", "") or "download.bin")
+                    tpath, perr = _resolve_download_path("", suggested)
+                    if tpath is not None and not perr:
+                        await dl.save_as(str(tpath))
+                        if tpath.is_file():
+                            captured_dl["saved_path"] = str(tpath)
+                            captured_dl["bytes"] = tpath.stat().st_size
+                            captured_dl["suggested_filename"] = suggested
+                except Exception:  # noqa: BLE001
+                    pass
+
+            nonlocal dl_task
+            try:
+                dl_task = asyncio.create_task(_save())
+            except RuntimeError:
+                pass
+
+        if hasattr(page, "on"):
+            try:
+                page.on("download", _on_click_dl)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            await loc.click(timeout=10_000)
+            grace_s = 2.5 if (entry and str(entry.get("role") or "").lower() == "link") else 0.3
+            waited = 0.0
+            while dl_task is None and waited < grace_s:
+                await asyncio.sleep(0.25)
+                waited += 0.25
+            if dl_task is not None:
+                try:
+                    await asyncio.wait_for(dl_task, timeout=120.0)
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            if hasattr(page, "remove_listener"):
+                try:
+                    page.remove_listener("download", _on_click_dl)
+                except Exception:  # noqa: BLE001
+                    pass
         clicked = entry["ref"] if entry else str(args.get("selector") or "").strip()
         _record_action_trace("click", page=page, entry=entry, selector=str(args.get("selector") or ""))
-        return {"ok": True, "url": page.url, "title": await page.title(), "clicked": clicked}
+        out_click: dict[str, Any] = {"ok": True, "url": page.url, "title": await page.title(), "clicked": clicked}
+        if captured_dl:
+            out_click.update(captured_dl)
+        return out_click
 
     if name == "browser_type":
         if args.get("ref") and (
@@ -1875,12 +1931,20 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
                         return {"ok": False, "error": loc_err}
                     await loc.click(timeout=timeout_ms)
                 else:
+                    nav_resp = None
                     try:
-                        await page.goto(url, timeout=timeout_ms)
+                        nav_resp = await page.goto(url, timeout=timeout_ms)
                     except Exception as nav_exc:  # noqa: BLE001
                         msg = str(nav_exc).lower()
                         if "download" not in msg and "err_aborted" not in msg:
                             raise
+                    if nav_resp is not None:
+                        ctype = str((getattr(nav_resp, "headers", None) or {}).get("content-type") or "").lower()
+                        cdisp = str((getattr(nav_resp, "headers", None) or {}).get("content-disposition") or "").lower()
+                        if "text/html" in ctype and "attachment" not in cdisp:
+                            # Give JS/meta-refresh redirects 1.5s to trigger a download; otherwise fail fast
+                            await asyncio.sleep(1.5)
+                            raise RuntimeError("html_page_not_download")
             download = await download_info.value
             suggested = str(getattr(download, "suggested_filename", "") or "download.bin")
             target_path, path_err = _resolve_download_path(dest_raw, suggested)
@@ -1896,6 +1960,11 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
                 "suggested_filename": suggested,
             }
         except Exception as exc:  # noqa: BLE001
+            if "html_page_not_download" in str(exc):
+                return {
+                    "ok": False,
+                    "error": "URL returned an HTML page (not a file download); use browser(action='open', url=...) to inspect [ref=eN] download links first.",
+                }
             return {"ok": False, "error": f"download failed: {type(exc).__name__}: {exc}"}
 
     if name == "browser_handle_dialog":
