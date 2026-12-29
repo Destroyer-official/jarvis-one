@@ -36,9 +36,13 @@ async def _default_http_get(url: str) -> tuple[int, str]:
     dec = decide_ssrf_guard(HookContext(point=HookPoint.PRE_TOOL_CALL, tool_name="research.solve", arguments={"url": url}))
     if not dec.allow:
         return 403, dec.reason
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+    headers = {
+        "User-Agent": "JARVIS-ONE/3.1 (local-research-agent)",
+        "Accept": "application/atom+xml, application/json, text/html, */*;q=0.8",
+    }
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
         r = await client.get(url)
-        return r.status_code, r.text[:2000]
+        return r.status_code, r.text[:4000]
 
 
 async def verify_citations(
@@ -72,10 +76,25 @@ async def verify_citations(
             probe_url = f"https://api.openalex.org/works?search={httpx.QueryParams({'q': text})['q']}&per-page=1"
 
         try:
-            code, body = await getter(probe_url)
+            try:
+                code, body = await getter(probe_url)
+            except Exception:
+                if layer == "arxiv":
+                    code, body = 504, ""
+                else:
+                    raise
+            if layer == "arxiv" and (code == 403 or code >= 500 or not body):
+                abs_url = f"https://arxiv.org/abs/{arxiv_m.group(1)}"
+                code, body = await getter(abs_url)
+                probe_url = abs_url
             verified = 200 <= code < 400 and bool(body)
-            if layer == "arxiv" and "<entry>" not in body and "title" not in body.lower():
-                verified = False
+            if layer == "arxiv":
+                if "export.arxiv.org" in probe_url:
+                    has_entry = "<entry>" in body
+                    is_err = "<title>error" in body.lower() or "incorrect id" in body.lower()
+                    verified = verified and has_entry and not is_err
+                else:
+                    verified = verified and ("arxiv" in body.lower()) and ("identifier not recognized" not in body.lower())
             results.append({
                 "citation": text,
                 "layer": layer,
@@ -237,4 +256,18 @@ class DeepResearchSolver:
         report["duration_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
         report["artifact_dir"] = str(out_dir)
         (out_dir / "report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        self._prune_old_runs(keep=30)
         return report
+
+    def _prune_old_runs(self, *, keep: int = 30) -> None:
+        try:
+            import shutil
+
+            dirs = [d for d in self.runs_dir.iterdir() if d.is_dir() and d.name.startswith("res-")]
+            if len(dirs) <= keep:
+                return
+            dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+            for old in dirs[keep:]:
+                shutil.rmtree(old, ignore_errors=True)
+        except Exception:
+            pass

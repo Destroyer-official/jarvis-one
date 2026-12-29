@@ -623,11 +623,32 @@ def create_brain_mcp_app(
             )
         if method in {"notifications/initialized", "initialized"} or (req_id is None and method.startswith("notifications/")):
             return Response(status_code=202, headers=headers)
+        req_meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+        resp_meta = {"protocolVersion": MCP_PROTOCOL_VERSION, "stateless": True}
+        if req_meta:
+            resp_meta["clientMeta"] = req_meta
+
         if method == "ping":
             return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": {}}, headers=headers)
+        if method == "server/discover":
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "supportedVersions": list(SUPPORTED_MCP_PROTOCOL_VERSIONS),
+                        "serverInfo": {"name": "jarvis-brain-mcp", "version": "1.1.0"},
+                        "capabilities": {"tools": {"listChanged": False}},
+                        "tools": BRAIN_TOOL_DEFINITIONS,
+                        "_meta": resp_meta,
+                    },
+                },
+                headers=headers,
+            )
         if method == "tools/list":
             return JSONResponse(
-                {"jsonrpc": "2.0", "id": req_id, "result": {"tools": BRAIN_TOOL_DEFINITIONS}},
+                {"jsonrpc": "2.0", "id": req_id, "result": {"tools": BRAIN_TOOL_DEFINITIONS, "_meta": resp_meta}},
                 headers=headers,
             )
         if method == "tools/call":
@@ -650,6 +671,7 @@ def create_brain_mcp_app(
                             "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False, default=str)}],
                             "structuredContent": res,
                             "isError": False,
+                            "_meta": resp_meta,
                         },
                     },
                     headers=headers,
