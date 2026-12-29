@@ -221,7 +221,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "deliberate",
-            "description": "Deep reasoning or 2-tier local model council.",
+            "description": "Reason or consult local council.",
             "parameters": {
                 "type": "object",
                 "properties": {
