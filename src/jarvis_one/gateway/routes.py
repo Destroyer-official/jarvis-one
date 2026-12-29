@@ -1416,6 +1416,62 @@ async def browser_close_endpoint():
     return await handle_browser_tool("browser_close", {})
 
 
+@router.get("/api/browser/live")
+async def browser_live_state(screenshot: bool = True):
+    """Return live BrowserOS state, action trace, refs, WebMCP tools, and optional viewport screenshot."""
+    import base64
+
+    from jarvis_one.platform import playwright_mcp
+    from jarvis_one.platform.browser_daemon import get_browser_daemon
+
+    st = playwright_mcp._STATE  # noqa: SLF001
+    page = st.get("page")
+    active = False
+    if page is not None:
+        try:
+            active = not (page.is_closed() if hasattr(page, "is_closed") else False)
+        except Exception:  # noqa: BLE001
+            active = False
+
+    url = ""
+    title = ""
+    shot_b64 = ""
+    if active and page is not None:
+        try:
+            url = str(getattr(page, "url", "") or "")
+            title = str(await page.title() or "")
+        except Exception:  # noqa: BLE001
+            pass
+        if screenshot:
+            try:
+                raw = await page.screenshot(type="png")
+                shot_b64 = base64.b64encode(raw).decode("ascii")
+            except Exception:  # noqa: BLE001
+                shot_b64 = ""
+
+    refs = st.get("refs") or {}
+    ref_lines = [playwright_mcp._format_ref_line(v) for v in list(refs.values())[:60]]  # noqa: SLF001
+    daemon_st = get_browser_daemon().status()
+    return {
+        "ok": True,
+        "active": active,
+        "url": url,
+        "title": title,
+        "profile": st.get("profile") or daemon_st.get("active_profile") or "research",
+        "driver": st.get("driver") or daemon_st.get("active_driver") or "playwright",
+        "generation_id": int(st.get("generation_id") or 0),
+        "ref_count": len(refs),
+        "refs_preview": "\n".join(ref_lines),
+        "cdp_sources": (st.get("cdp_meta") or {}).get("sources") or [],
+        "webmcp_tools": list(st.get("webmcp_tools") or []),
+        "action_trace": list(st.get("action_trace") or [])[-20:],
+        "console_errors": list(st.get("console_errors") or [])[-10:],
+        "network_errors": list(st.get("network_errors") or [])[-10:],
+        "pending_handoffs": daemon_st.get("pending_handoffs") or [],
+        "screenshot_b64": shot_b64,
+    }
+
+
 @router.post("/api/flows/run/{flow_name}")
 async def run_deterministic_flow(flow_name: str, escalate: bool = False):
     """Execute a deterministic zero-LLM HEARTBEAT.md Flow."""

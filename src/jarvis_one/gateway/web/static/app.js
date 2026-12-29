@@ -210,6 +210,66 @@ async function resolveApproval(approved) {
   }
 }
 
+async function loadBrowserLive() {
+  try {
+    const d = await api("/api/browser/live?screenshot=1");
+    const meta = $("#browser-live-meta");
+    const urlEl = $("#browser-live-url");
+    const img = $("#browser-live-img");
+    const empty = $("#browser-live-empty");
+    const traceList = $("#browser-trace-list");
+    const traceCnt = $("#browser-trace-count");
+    const refCnt = $("#browser-ref-count");
+    const refsPre = $("#browser-refs-pre");
+    const hBox = $("#browser-handoff-box");
+    const hTxt = $("#browser-handoff-text");
+    const hBtn = $("#browser-handoff-resume-btn");
+
+    if (meta) meta.textContent = d.active ? `ACTIVE · ${d.profile} · ${d.driver} · gen=${d.generation_id}` : `IDLE · ${d.profile} · ${d.driver}`;
+    if (urlEl) urlEl.textContent = d.active ? `${d.title || "Untitled"} — ${d.url || ""}` : "No active page";
+    if (img && empty) {
+      if (d.active && d.screenshot_b64) {
+        img.src = `data:image/png;base64,${d.screenshot_b64}`;
+        img.style.display = "block";
+        empty.style.display = "none";
+      } else {
+        img.style.display = "none";
+        empty.style.display = "inline";
+      }
+    }
+    if (hBox && hTxt && hBtn) {
+      const pend = (d.pending_handoffs || [])[0];
+      if (pend) {
+        hBox.classList.remove("hidden");
+        hTxt.textContent = `${pend.kind || "handoff"}: ${pend.reason || ""} (${pend.url || ""})`;
+        hBtn.dataset.sessionId = pend.session_id || "";
+      } else {
+        hBox.classList.add("hidden");
+      }
+    }
+    const actions = d.action_trace || [];
+    if (traceCnt) traceCnt.textContent = `${actions.length} steps`;
+    if (traceList) {
+      traceList.replaceChildren();
+      if (!actions.length) {
+        traceList.append(node("li", "muted", "No browser actions yet."));
+      } else {
+        for (const a of [...actions].reverse()) {
+          const desc = `${a.action || "act"} ${a.css_selector || ""} ${a.value ? `val=${String(a.value).slice(0, 40)}` : ""}`.trim();
+          traceList.append(node("li", "mono", `${desc} — ${a.url || ""}`));
+        }
+      }
+    }
+    if (refCnt) refCnt.textContent = `${d.ref_count || 0} refs · ${(d.webmcp_tools || []).length} WebMCP`;
+    if (refsPre) {
+      const wm = (d.webmcp_tools || []).map((t) => `[WebMCP] ${t.name} (${t.kind}): ${t.description || ""}`).join("\n");
+      refsPre.textContent = [wm, d.refs_preview || ""].filter(Boolean).join("\n\n") || "No indexed refs yet.";
+    }
+  } catch (e) {
+    if ($("#browser-live-meta")) $("#browser-live-meta").textContent = `ERR: ${e.message || e}`;
+  }
+}
+
 // ── Navigation Views ──────────────────────────────────────────────────────────
 
 function switchView(name) {
@@ -242,6 +302,8 @@ function switchView(name) {
     loadSchedules();
     loadWatcher();
     loadForgeAudit();
+  } else if (name === "browser") {
+    loadBrowserLive();
   }
 }
 
@@ -2210,6 +2272,11 @@ function connectEventsWs() {
       loadWhatsAppTrace();
     } else if (type === "system.alert" || type === "schedule.failed") {
       showAlert(`${type}: ${prettyJson(p, 160)}`);
+    } else if (type === "browser_handoff_required") {
+      switchView("browser");
+      loadBrowserLive();
+    } else if (state.activeView === "browser" && (type === "agent.tool_done" || type === "agent.step")) {
+      loadBrowserLive();
     }
   };
 
@@ -2228,6 +2295,21 @@ function bindUI() {
   if ($("#session-label")) $("#session-label").textContent = state.sessionId;
 
   $$(".nav-btn").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
+
+  $("#refresh-browser-btn")?.addEventListener("click", () => loadBrowserLive());
+  $("#close-browser-btn")?.addEventListener("click", async () => {
+    try { await api("/api/browser/close", { method: "POST", body: "{}" }); } catch {}
+    loadBrowserLive();
+  });
+  $("#browser-handoff-resume-btn")?.addEventListener("click", async () => {
+    const sid = $("#browser-handoff-resume-btn")?.dataset.sessionId;
+    if (!sid) return;
+    try { await api(`/api/browser/handoff/resume/${encodeURIComponent(sid)}`, { method: "POST", body: "{}" }); } catch {}
+    loadBrowserLive();
+  });
+  setInterval(() => {
+    if (state.activeView === "browser") loadBrowserLive();
+  }, 2500);
 
   $("#sleep-wake-btn")?.addEventListener("click", async () => {
     const btn = $("#sleep-wake-btn");
