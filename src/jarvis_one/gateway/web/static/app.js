@@ -2229,6 +2229,37 @@ function bindUI() {
 
   $$(".nav-btn").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
 
+  $("#sleep-wake-btn")?.addEventListener("click", async () => {
+    const btn = $("#sleep-wake-btn");
+    if (!btn || btn.disabled) return;
+    const isSleeping = btn.dataset.sleeping === "1";
+    btn.disabled = true;
+    try {
+      if (!isSleeping) {
+        btn.textContent = "Sleeping…";
+        await api("/api/models/sleep", { method: "POST", body: JSON.stringify({}) });
+        btn.dataset.sleeping = "1";
+        btn.textContent = "Wake Model";
+        showAlert("LLM hibernated to NVMe — model RAM freed (0 MB).");
+      } else {
+        btn.textContent = "Waking…";
+        const res = await api("/api/models/wake", { method: "POST", body: JSON.stringify({}) });
+        btn.dataset.sleeping = "0";
+        btn.textContent = "Sleep / Free RAM";
+        const info = res?.restored
+          ? `NVMe reload ${res.nvme_reload_ms ?? "--"} ms, KV restore ${res.kv_restore_ms ?? "--"} ms`
+          : `reload ${res?.nvme_reload_ms ?? "--"} ms`;
+        showAlert(`LLM awake (${info}).`);
+      }
+      loadModels();
+    } catch (err) {
+      btn.textContent = isSleeping ? "Wake Model" : "Sleep / Free RAM";
+      showAlert(`Sleep/Wake failed: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   $("#token-btn")?.addEventListener("click", () => {
     $("#auth-banner")?.classList.toggle("hidden");
     $("#token-input")?.focus();

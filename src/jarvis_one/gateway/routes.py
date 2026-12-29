@@ -1388,6 +1388,26 @@ async def unified_agent_resume(run_id: str):
     }
 
 
+@router.post("/api/browser/handoff/resume/{session_id}")
+async def browser_handoff_resume(session_id: str, note: str = ""):
+    """Resume a paused JIT human handoff browser session."""
+    from jarvis_one.platform.browser_daemon import get_browser_daemon
+
+    daemon = get_browser_daemon()
+    res = daemon.handoff.resume_handoff(session_id, note=note, events=get_events())
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error") or "handoff session not found")
+    return res
+
+
+@router.get("/api/browser/handoff/status")
+async def browser_handoff_status():
+    """Return active/recent browser daemon & JIT human handoff status."""
+    from jarvis_one.platform.browser_daemon import get_browser_daemon
+
+    return get_browser_daemon().status()
+
+
 @router.post("/api/flows/run/{flow_name}")
 async def run_deterministic_flow(flow_name: str, escalate: bool = False):
     """Execute a deterministic zero-LLM HEARTBEAT.md Flow."""
@@ -2287,6 +2307,38 @@ async def models_status():
     if tool is None:
         raise HTTPException(status_code=503, detail="Model backends plugin not available")
     return await tool.handler()
+
+
+@router.post("/api/models/sleep")
+async def models_sleep():
+    """Save Turn-0 KV prefix to NVMe and unload all llama-swap models to free RAM (0 MB)."""
+    uni = get_unified_agent()
+    if uni is not None and hasattr(uni, "sleep_models"):
+        res = await uni.sleep_models()
+        if not res.get("ok"):
+            raise HTTPException(status_code=502, detail=res.get("reason") or "Failed to sleep models")
+        return res
+    import httpx
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0)) as client:
+        r = await client.post("http://127.0.0.1:8080/api/models/unload")
+        r.raise_for_status()
+    return {"ok": True, "sleeping": True, "kv_saved": {"ok": False, "reason": "no_unified_agent"}}
+
+
+@router.post("/api/models/wake")
+async def models_wake():
+    """Reload gguf-local from NVMe and restore Turn-0 KV snapshot."""
+    uni = get_unified_agent()
+    if uni is not None and hasattr(uni, "wake_models"):
+        res = await uni.wake_models()
+        if not res.get("ok"):
+            raise HTTPException(status_code=502, detail=res.get("reason") or "Failed to wake model")
+        return res
+    import httpx
+    async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
+        r = await client.get("http://127.0.0.1:8080/upstream/gguf-local/health")
+        r.raise_for_status()
+    return {"ok": True, "sleeping": False, "restored": False}
 
 
 @router.get("/api/mcp/servers")

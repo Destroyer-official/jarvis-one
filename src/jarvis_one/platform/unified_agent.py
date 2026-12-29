@@ -11,6 +11,7 @@ Phase 2 additions:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import sqlite3
@@ -348,11 +349,150 @@ class UnifiedAgent:
         self._session_prefixes[session_id] = prefix
         return prefix
 
+    def _llama_swap_root(self) -> str:
+        base = self.llama_swap_url.rstrip("/")
+        return base[:-3] if base.endswith("/v1") else base
+
+    def _kv_cache_dir(self) -> Path:
+        d = DATA_DIR / "kv_cache"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _compute_turn0_meta(self, prefix: str) -> dict[str, Any]:
+        payload = prefix + "\n--TOOLS--\n" + json.dumps(UNIVERSAL_TOOL_SCHEMAS, sort_keys=True, ensure_ascii=False)
+        return {
+            "prefix_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+            "ctx_size": 8192,
+            "flash_attn": "off",
+            "model": self.model,
+        }
+
+    def _is_turn0_snapshot_valid(self, meta: dict[str, Any]) -> bool:
+        kv_dir = self._kv_cache_dir()
+        bin_path = kv_dir / "turn0_prefix.bin"
+        meta_path = kv_dir / "turn0_prefix.meta.json"
+        if not bin_path.is_file() or not meta_path.is_file():
+            return False
+        if bin_path.stat().st_size < 1_000_000:
+            return False
+        try:
+            stored = json.loads(meta_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return False
+        return (
+            stored.get("prefix_sha256") == meta.get("prefix_sha256")
+            and stored.get("ctx_size") == meta.get("ctx_size")
+            and stored.get("flash_attn") == meta.get("flash_attn")
+            and stored.get("model") == meta.get("model")
+        )
+
+    async def save_kv_slot0(
+        self,
+        filename: str = "turn0_prefix.bin",
+        *,
+        prefix: Optional[str] = None,
+        write_meta: bool = False,
+    ) -> dict[str, Any]:
+        """Save llama-server slot 0 KV cache to NVMe (--slot-save-path)."""
+        t0 = time.perf_counter()
+        if self._llm_call is not None:
+            return {"ok": True, "filename": filename, "mocked": True, "elapsed_ms": 0.0}
+        try:
+            client = self._get_http_client()
+            url = f"{self._llama_swap_root()}/upstream/{self.model}/slots/0?action=save"
+            resp = await client.post(url, json={"filename": filename})
+            resp.raise_for_status()
+            data = resp.json() if resp.content else {}
+            n_saved = int(data.get("n_saved") or 0) if isinstance(data, dict) else 0
+            if filename == "turn0_prefix.bin" and n_saved < 100:
+                return {
+                    "ok": False,
+                    "filename": filename,
+                    "reason": f"empty_slot_n_saved={n_saved}",
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+            if write_meta:
+                pfx = prefix or self._get_or_create_session_prefix("default", "save-meta")
+                meta = self._compute_turn0_meta(pfx)
+                meta["saved_at"] = _now_iso()
+                meta["n_saved"] = n_saved
+                meta_name = Path(filename).with_suffix(".meta.json").name
+                (self._kv_cache_dir() / meta_name).write_text(
+                    json.dumps(meta, indent=2), encoding="utf-8"
+                )
+            return {
+                "ok": True,
+                "filename": filename,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "response": data,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "filename": filename,
+                "reason": str(exc),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+    async def restore_kv_slot0(
+        self,
+        filename: str = "turn0_prefix.bin",
+        *,
+        check_meta: bool = True,
+        prefix: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Restore llama-server slot 0 KV cache from NVMe (--slot-save-path)."""
+        t0 = time.perf_counter()
+        if self._llm_call is not None:
+            return {"ok": True, "filename": filename, "mocked": True, "elapsed_ms": 0.0}
+        if check_meta and filename == "turn0_prefix.bin":
+            pfx = prefix or self._get_or_create_session_prefix("default", "restore-meta")
+            if not self._is_turn0_snapshot_valid(self._compute_turn0_meta(pfx)):
+                return {"ok": False, "filename": filename, "reason": "turn0_prefix_invalid_or_missing"}
+        try:
+            client = self._get_http_client()
+            url = f"{self._llama_swap_root()}/upstream/{self.model}/slots/0?action=restore"
+            resp = await client.post(url, json={"filename": filename})
+            resp.raise_for_status()
+            data = resp.json() if resp.content else {}
+            n_restored = int(data.get("n_restored") or 0) if isinstance(data, dict) else 0
+            if isinstance(data, dict) and "n_restored" in data and n_restored == 0:
+                return {
+                    "ok": False,
+                    "filename": filename,
+                    "reason": "empty_kv_restore_0_tokens",
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+            return {
+                "ok": True,
+                "filename": filename,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "response": data,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "filename": filename,
+                "reason": str(exc),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
     async def prewarm_kv_slot0(self, session_id: str = "default") -> dict[str, Any]:
-        """Pre-warm shell/python/catalog and prime llama-server KV slot-0 prefix."""
+        """Pre-warm shell/python/catalog and prime/restore llama-server KV slot-0 prefix."""
         t0 = time.perf_counter()
         warmup_info = await self.tools.warmup()
         prefix = self._get_or_create_session_prefix(session_id, "prewarm-slot0")
+        meta = self._compute_turn0_meta(prefix)
+        if self._llm_call is None and self._is_turn0_snapshot_valid(meta):
+            restored = await self.restore_kv_slot0("turn0_prefix.bin", check_meta=False)
+            if restored.get("ok"):
+                return {
+                    "ok": True,
+                    "restored": True,
+                    "restore_ms": restored.get("elapsed_ms"),
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "warmup": warmup_info,
+                }
         messages = [
             {"role": "system", "content": prefix},
             {"role": "user", "content": "hi"},
@@ -360,6 +500,7 @@ class UnifiedAgent:
         try:
             if self._llm_call is not None:
                 data = await self._llm_call(messages, UNIVERSAL_TOOL_SCHEMAS)
+                kv_saved: dict[str, Any] = {"ok": True, "mocked": True}
             else:
                 client = self._get_http_client()
                 resp = await client.post(
@@ -378,9 +519,12 @@ class UnifiedAgent:
                 )
                 resp.raise_for_status()
                 data = resp.json()
+                kv_saved = await self.save_kv_slot0("turn0_prefix.bin", prefix=prefix, write_meta=True)
             timings = data.get("timings") if isinstance(data, dict) else {}
             return {
                 "ok": True,
+                "restored": False,
+                "kv_saved": kv_saved,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "timings": timings,
                 "warmup": warmup_info,
@@ -388,6 +532,95 @@ class UnifiedAgent:
         except Exception as exc:  # noqa: BLE001
             logger.debug("KV slot-0 prewarm skipped: %s", exc)
             return {"ok": False, "reason": str(exc), "warmup": warmup_info}
+
+    async def sleep_models(self) -> dict[str, Any]:
+        """Save Turn-0 KV prefix to NVMe and unload all llama-swap models to free RAM (0 MB)."""
+        t0 = time.perf_counter()
+        prefix = self._get_or_create_session_prefix("default", "sleep-save")
+        kv_saved: dict[str, Any] = {"ok": False, "reason": "skipped"}
+        if self._llm_call is None:
+            try:
+                client = self._get_http_client()
+                meta = self._compute_turn0_meta(prefix)
+                if not self._is_turn0_snapshot_valid(meta):
+                    running_resp = await client.get(f"{self._llama_swap_root()}/running")
+                    running_models = [
+                        str(item.get("model") or "")
+                        for item in (running_resp.json().get("running") or [])
+                        if isinstance(item, dict)
+                    ] if running_resp.status_code == 200 else []
+                    if any(m in running_models for m in (self.model, "gguf-brain", "gguf-local")):
+                        kv_saved = await self.save_kv_slot0("turn0_prefix.bin", prefix=prefix, write_meta=True)
+                else:
+                    kv_saved = {"ok": True, "filename": "turn0_prefix.bin", "cached": True}
+                unload_resp = await client.post(f"{self._llama_swap_root()}/api/models/unload")
+                unload_resp.raise_for_status()
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "ok": False,
+                    "sleeping": False,
+                    "kv_saved": kv_saved,
+                    "reason": str(exc),
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+        return {
+            "ok": True,
+            "sleeping": True,
+            "kv_saved": kv_saved,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    async def wake_models(self, session_id: str = "default") -> dict[str, Any]:
+        """Reload gguf-local from NVMe and restore Turn-0 KV snapshot."""
+        t0 = time.perf_counter()
+        if self._llm_call is not None:
+            return {"ok": True, "sleeping": False, "mocked": True, "elapsed_ms": 0.0}
+        prefix = self._get_or_create_session_prefix(session_id, "wake-restore")
+        meta = self._compute_turn0_meta(prefix)
+        client = self._get_http_client()
+        t_reload0 = time.perf_counter()
+        last_exc: Optional[Exception] = None
+        for attempt in range(4):
+            try:
+                # Accessing /upstream/<model>/health triggers llama-swap to load gguf-local cleanly.
+                h_resp = await client.get(f"{self._llama_swap_root()}/upstream/{self.model}/health")
+                h_resp.raise_for_status()
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if attempt < 3:
+                    await asyncio.sleep(1.5)
+        reload_ms = round((time.perf_counter() - t_reload0) * 1000.0, 2)
+        if last_exc is not None:
+            return {
+                "ok": False,
+                "sleeping": True,
+                "reason": str(last_exc),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        if self._is_turn0_snapshot_valid(meta):
+            restored = await self.restore_kv_slot0("turn0_prefix.bin", check_meta=False)
+            if restored.get("ok"):
+                return {
+                    "ok": True,
+                    "sleeping": False,
+                    "restored": True,
+                    "nvme_reload_ms": reload_ms,
+                    "kv_restore_ms": restored.get("elapsed_ms"),
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+
+        pw = await self.prewarm_kv_slot0(session_id)
+        return {
+            "ok": bool(pw.get("ok")),
+            "sleeping": False,
+            "restored": False,
+            "nvme_reload_ms": reload_ms,
+            "prewarm": pw,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
 
     async def _call_llm(
         self,

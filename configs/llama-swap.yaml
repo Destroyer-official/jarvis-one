@@ -14,21 +14,21 @@ macros:
 
 models:
   gguf-fast:
-    ttl: 90
+    ttl: 60
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/fast/MiniCPM5-1B-Q4_K_M.gguf
       -fa on -c 4096 -b 512 -ub 512 --jinja --ctx-checkpoints 8 --checkpoint-min-step 0 --cache-reuse 256 -cram 256 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning off
 
   gguf-lfm:
-    ttl: 90
+    ttl: 60
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf
       -fa on -c 8192 -b 512 -ub 512 --jinja --swa-full --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 512 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning off
 
   gguf-coder:
-    ttl: 90
+    ttl: 60
     aliases:
       - gguf-thinker
     cmd: >-
@@ -45,13 +45,13 @@ models:
             enable_thinking: true
 
   gguf-brain:
-    ttl: 0
+    ttl: 600
     aliases:
       - gguf-local
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      -fa off -c 8192 -b 512 -ub 512 --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 --spec-type ngram-mod --spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 48 --spec-ngram-mod-n-match 16 --reasoning-budget 768
+      -fa off -c 8192 -b 512 -ub 512 --slot-save-path D:/code/Side_projects/ai/data/kv_cache --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 --reasoning-budget 768
     filters:
       setParamsByID:
         gguf-local:
@@ -62,15 +62,22 @@ models:
             enable_thinking: true
 
   vision_vlm:
-    ttl: 90
+    ttl: 60
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf
       --mmproj D:/code/Side_projects/ai/models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf
       -fa on -c 4096 -b 512 -ub 128 -cram 256 --no-mmproj-offload --reasoning off
+  # Plug-and-play Tier 3 BrowserOS VLM presets (uncomment/swap inside exclusive_slot matrix `v`, 0 Python edits):
+  # MolmoWeb2-2B:  -m .../MolmoWeb2-2B-Q4_K_M.gguf --mmproj .../mmproj-MolmoWeb2-2B-Q8_0.gguf -c 4096 -ngl 99
+  # LFM3-VL-2B:    -m .../LFM3-VL-2B-QAD-Q4_0.gguf --mmproj .../mmproj-LFM3-VL-2B-Q8_0.gguf -c 4096 -ngl 99
+  # Qwen3.5-2B:    -m .../Qwen3.5-2B-VL-Q4_K_M.gguf --mmproj .../mmproj-Qwen3.5-2B-VL-Q8_0.gguf -c 4096 -ngl 99
+  # MiniCPM-V-4.7-1B: -m .../MiniCPM-V-4.7-1B-Q4_K_M.gguf --mmproj .../mmproj-MiniCPM-V-4.7-1B-Q8_0.gguf -c 4096 -ngl 99
+  # MolmoWeb2-4B:  -m .../MolmoWeb2-4B-Q4_K_M.gguf --mmproj .../mmproj-MolmoWeb2-4B-Q8_0.gguf -c 4096 -ngl 99
+  # Fara1.5-4B:    -m .../Fara1.5-4B-Q4_K_M.gguf --mmproj .../mmproj-Fara1.5-4B-Q8_0.gguf -c 4096 -ngl 99
 
   reranker:
-    ttl: 90
+    ttl: 60
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/reranker/qwen3-reranker-0.6b-q8_0.gguf
@@ -95,20 +102,21 @@ matrix:
     f: gguf-fast
     l: gguf-lfm
     c: gguf-coder
-    b: gguf-brain
+    q: gguf-brain
     v: vision_vlm
     r: reranker
   evict_costs:
     e: 60
-    b: 55
+    q: 55
     l: 50
     f: 15
     r: 10
     v: 5
     c: 5
   sets:
-    brain_slot: "e & b"
-    brain_lfm: "e & b & l"
-    coder_slot: "e & b & c"
-    vision_slot: "e & b & v"
-    fast_slot: "e & b & f"
+    # Strict 1-heavy-model exclusivity: only ONE heavy model may reside in RAM alongside embedder (240 MB).
+    # Note: gguf-local aliases gguf-brain (q); gguf-thinker aliases gguf-coder (c).
+    exclusive_slot: "e & (q | c | v | r | f | l)"
+    # Solo set for future 8B+ / MoE models that evict embedder too when added:
+    # solo_heavy: "large_model"
+    solo_embedder: "e"

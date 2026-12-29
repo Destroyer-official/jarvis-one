@@ -4,23 +4,28 @@ Implements DynaFlow (arXiv:2610.34467) + TTEL (arXiv:2607.21453) + ADIAS (arXiv:
   - "deep_think":   extended step-by-step reasoning on resident gguf-local (0 MB extra RAM).
   - "self_council": 2-role adversarial debate (Pragmatist vs. Skeptic -> Synthesizer) on gguf-local.
   - "model_council": cross-architecture local council consulting a Tier-2 specialist
-                     (gguf-thinker / gguf-coder / vision_vlm) with a RAM < 76% safety valve.
+                     (gguf-thinker / gguf-coder / vision_vlm) via Exclusive Sequential Swap
+                     with NVMe KV-cache save/restore and an emergency > 92% single-model RAM guard.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import time
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 import psutil
 
+from .paths import DATA_DIR
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_LLAMA_SWAP_URL = "http://127.0.0.1:8080/v1"
 RESIDENT_MODEL = "gguf-local"
-RAM_SAFETY_THRESHOLD_PCT = 76.0
+RAM_SAFETY_THRESHOLD_PCT = 92.0
 
 CouncilLLMCallable = Callable[[str, list[dict[str, Any]], int], Awaitable[str]]
 
@@ -54,6 +59,53 @@ class DeliberateEngine:
         self.ram_threshold_pct = float(ram_threshold_pct)
         self._llm_call = llm_call
         self._ram_pct_fn = ram_pct_fn or (lambda: float(psutil.virtual_memory().percent))
+
+    def _llama_swap_root(self) -> str:
+        base = self.llama_swap_url.rstrip("/")
+        return base[:-3] if base.endswith("/v1") else base
+
+    async def _save_resident_kv(self, filename: str) -> dict[str, Any]:
+        if self._llm_call is not None:
+            return {"ok": True, "filename": filename, "mocked": True}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0)) as client:
+                r_run = await client.get(f"{self._llama_swap_root()}/running")
+                running = [
+                    str(item.get("model") or "")
+                    for item in (r_run.json().get("running") or [])
+                    if isinstance(item, dict)
+                ] if r_run.status_code == 200 else []
+                if not any(m in running for m in (self.resident_model, "gguf-brain", "gguf-local")):
+                    return {"ok": False, "reason": "resident_not_running"}
+                resp = await client.post(
+                    f"{self._llama_swap_root()}/upstream/{self.resident_model}/slots/0?action=save",
+                    json={"filename": filename},
+                )
+                resp.raise_for_status()
+                return {"ok": True, "filename": filename}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "reason": str(exc)}
+
+    async def _wake_and_restore_resident_kv(self, session_filename: str) -> dict[str, Any]:
+        if self._llm_call is not None:
+            return {"ok": True, "filename": session_filename, "mocked": True}
+        kv_dir = DATA_DIR / "kv_cache"
+        candidates = [session_filename, "turn0_prefix.bin"]
+        target = next((name for name in candidates if (kv_dir / name).is_file()), None)
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
+                h = await client.get(f"{self._llama_swap_root()}/upstream/{self.resident_model}/health")
+                h.raise_for_status()
+                if target is None:
+                    return {"ok": True, "restored": False, "reason": "no_kv_snapshot"}
+                resp = await client.post(
+                    f"{self._llama_swap_root()}/upstream/{self.resident_model}/slots/0?action=restore",
+                    json={"filename": target},
+                )
+                resp.raise_for_status()
+                return {"ok": True, "restored": True, "filename": target}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "restored": False, "reason": str(exc)}
 
     async def _ask_model(
         self,
@@ -90,6 +142,7 @@ class DeliberateEngine:
         question: str,
         context: str = "",
         image_path: str = "",
+        session_id: str = "default",
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         clean_mode = str(mode or "deep_think").strip().lower()
@@ -118,8 +171,10 @@ class DeliberateEngine:
 
         if clean_mode == "model_council":
             ram_pct = self._ram_pct_fn()
-            if ram_pct < self.ram_threshold_pct:
+            if ram_pct <= self.ram_threshold_pct:
                 specialist = select_specialist_model(q, image_path=image_path)
+                safe_sid = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(session_id or "default"))[:48] or "default"
+                session_kv_file = f"session_{safe_sid}.bin"
                 try:
                     p1 = await self._ask_model(
                         self.resident_model,
@@ -129,6 +184,10 @@ class DeliberateEngine:
                         ],
                         max_tokens=384,
                     )
+                    # Exclusive Sequential Swap:
+                    # (a) Save resident slot-0 KV cache to NVMe before llama-swap evicts gguf-local.
+                    kv_save = await self._save_resident_kv(session_kv_file)
+                    # (b) Request Tier-2 specialist: llama-swap unloads gguf-local first, then loads specialist.
                     p2 = await self._ask_model(
                         specialist,
                         [
@@ -137,6 +196,8 @@ class DeliberateEngine:
                         ],
                         max_tokens=384,
                     )
+                    # (c) Swap back to gguf-local and restore NVMe KV cache before synthesis.
+                    kv_restore = await self._wake_and_restore_resident_kv(session_kv_file)
                     verdict = await self._ask_model(
                         self.resident_model,
                         [
@@ -148,6 +209,9 @@ class DeliberateEngine:
                     return {
                         "ok": True,
                         "mode": "model_council",
+                        "exclusive_swap": True,
+                        "kv_save": kv_save,
+                        "kv_restore": kv_restore,
                         "ram_pct": ram_pct,
                         "models_used": [self.resident_model, specialist],
                         "perspectives": [
@@ -160,7 +224,7 @@ class DeliberateEngine:
                 except Exception as exc:  # noqa: BLE001
                     fallback_reason = f"specialist {specialist} failed ({exc}); degraded to self_council"
             else:
-                fallback_reason = f"host RAM {ram_pct:.1f}% >= {self.ram_threshold_pct:.0f}% safety valve; degraded to self_council"
+                fallback_reason = f"host RAM {ram_pct:.1f}% > {self.ram_threshold_pct:.0f}% emergency guard; degraded to self_council"
         else:
             fallback_reason = ""
 
