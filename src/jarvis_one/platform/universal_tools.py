@@ -24,6 +24,7 @@ import socketserver
 import subprocess
 import sys
 import threading
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -113,6 +114,21 @@ def validate_codemode_ast(
                     return False, text, f"Unknown jarvis.call tool {tname!r}.{hint}"
 
     return True, text, ""
+
+_ACTIVE_SURFACES: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def invalidate_catalog_cache() -> int:
+    """Invalidate ``discover_tools`` catalog cache across all active surfaces."""
+    count = 0
+    for surf in list(_ACTIVE_SURFACES):
+        try:
+            surf._tool_catalog_cache = None  # noqa: SLF001
+            count += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return count
+
 
 UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -279,6 +295,7 @@ class UniversalToolSurface:
         self._bridge_token: str = secrets.token_hex(16)
         self._bridge_lock = threading.Lock()
         self._tool_catalog_cache: Optional[list[dict[str, Any]]] = None
+        _ACTIVE_SURFACES.add(self)
 
     async def warmup(self) -> dict[str, Any]:
         """Pre-warm shell/python workers and build the in-memory discover_tools catalog."""
@@ -432,7 +449,25 @@ class UniversalToolSurface:
                 macro_path = self.web_macros_dir / f"{slug}.json"
                 if not macro_path.is_file():
                     return {"ok": False, "error": f"web_macro not found: {slug}"}
-                res = json.loads(macro_path.read_text(encoding="utf-8"))
+                from .playwright_mcp import _ensure_page
+                from .web_macro_compiler import replay_compiled_macro
+
+                async def _run_macro():
+                    page, err = await _ensure_page()
+                    if page is None:
+                        return {"ok": False, "error": err or "browser unavailable"}
+                    return await replay_compiled_macro(
+                        macro_path,
+                        page,
+                        variables=dict(ctx.arguments),
+                        macros_dir=self.web_macros_dir,
+                    )
+
+                coro = _run_macro()
+                if self._event_loop is not None and self._event_loop.is_running():
+                    res = asyncio.run_coroutine_threadsafe(coro, self._event_loop).result(timeout=60.0)
+                else:
+                    res = asyncio.run(coro)
             elif (skill_res := self._run_learned_skill_if_exists(tool_name, ctx.arguments)) is not None:
                 res = skill_res
             elif self.plugin_registry is not None:

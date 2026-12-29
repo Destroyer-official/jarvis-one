@@ -80,27 +80,43 @@ _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 _BIDI_OVERRIDE_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
 _HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _HIDDEN_HTML_RE = re.compile(
-    r"<([a-z][a-z0-9]*)\b[^>]*style\s*=\s*[\"'][^\"']*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\b|font-size\s*:\s*0(?:px|pt|em|rem)?\b)[^\"']*[\"'][^>]*>[\s\S]*?</\1>",
+    r"<([a-z][a-z0-9]*)\b[^>]*(?:style\s*=\s*[\"'][^\"']*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\b|font-size\s*:\s*0(?:px|pt|em|rem)?\b)[^\"']*[\"']|aria-hidden\s*=\s*[\"']true[\"'])[^>]*>[\s\S]*?</\1>",
     re.IGNORECASE,
 )
 _MD_IMG_EXFIL_RE = re.compile(r"!\[[^\]]*\]\(\s*https?://[^)\s]+\s*\)", re.IGNORECASE)
 
 
+def _extract_origin_str(source: str) -> str:
+    from urllib.parse import urlparse
+
+    raw = str(source or "").strip()
+    if not raw.lower().startswith(("http://", "https://")):
+        return ""
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.hostname:
+        return ""
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme.lower()}://{parsed.hostname.lower()}{port}"
+
+
 def sanitize_external_text(text: str) -> str:
-    """Strip invisible Unicode, HTML comments, hidden CSS blocks, and markdown image exfil."""
+    """Strip invisible Unicode, HTML comments, hidden CSS/aria-hidden blocks, and markdown image exfil."""
     out = str(text or "")
     out = _HIDDEN_HTML_RE.sub(" ", out)
     out = _HTML_COMMENT_RE.sub(" ", out)
     out = _MD_IMG_EXFIL_RE.sub("[image removed]", out)
     out = _ZERO_WIDTH_RE.sub("", out)
+    out = _BIDI_OVERRIDE_RE.sub("", out)
     return out.strip()
 
 
-def wrap_untrusted_reference(text: str, *, source: str = "external") -> str:
+def wrap_untrusted_reference(text: str, *, source: str = "external", origin: str = "") -> str:
     """Explicit OWASP LLM01:2026 delimiter framing for Ring-3 reference data."""
     safe_src = re.sub(r'["<>]', "", str(source or "external")).strip()[:200]
+    resolved_origin = re.sub(r'["<>]', "", str(origin or _extract_origin_str(safe_src))).strip()[:200]
     body = sanitize_external_text(text).replace("</untrusted_reference_data>", "&lt;/untrusted_reference_data&gt;")
-    return f'<untrusted_reference_data source="{safe_src}">\n{body}\n</untrusted_reference_data>'
+    origin_attr = f' origin="{resolved_origin}"' if resolved_origin else ""
+    return f'<untrusted_reference_data source="{safe_src}"{origin_attr}>\n{body}\n</untrusted_reference_data>'
 
 _SEVERITY_WEIGHT = {"low": 0.2, "medium": 0.4, "high": 0.7, "critical": 1.0}
 

@@ -170,6 +170,21 @@ automation_desktop:
   audit_log: data/logs/automation_audit.jsonl
   screenshot_each_step: true
 
+browser:
+  default_profile: research   # research (ephemeral) | personal (persistent/cdp_attach)
+  daemon_ttl_seconds: 180
+  stealth: true               # prefers patchright>=1.64.4 when available, transparent fallback to playwright
+  visual_fallback:
+    enabled: true
+    min_dom_nodes: 3          # escalate ONLY when <3 interactive DOM nodes or >=2 failed DOM attempts
+    max_dom_failures: 2
+    screenshot_width: 1280
+    screenshot_height: 720
+    max_tokens: 512
+    tier2_detector: omniparser_onnx   # omniparser_onnx | vision_rfdetr | disabled
+    tier2_python_exe: ""              # optional Python 3.12 uv worker for DirectML ONNX on Python 3.15 hosts
+    tier3_vlm_model: vision_vlm       # any llama-swap.yaml OpenAI-compatible vision slot (exclusive 1-heavy-model matrix)
+
 desktop_hyperdrive:
   # Decoupled Action Speed (deliberate | balanced | fast) & Model Speed (fast_burst | balanced | deep)
   action_speed: balanced

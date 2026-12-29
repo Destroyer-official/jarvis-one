@@ -336,6 +336,14 @@ def decide_smart_delete_guard(ctx: HookContext) -> HookDecision:
 
 
 def _is_ssrf_blocked_ip(addr: Any) -> bool:
+    import ipaddress
+
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return _is_ssrf_blocked_ip(addr.ipv4_mapped)
+        # RFC 6052 NAT64 well-known prefix 64:ff9b::/96 wraps a 32-bit IPv4 address
+        if (int(addr) >> 32) == 0x0064FF9B0000000000000000:
+            return _is_ssrf_blocked_ip(ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF))
     return bool(
         addr.is_private
         or addr.is_loopback
@@ -385,6 +393,8 @@ def decide_ssrf_guard(ctx: HookContext) -> HookDecision:
                 code="ssrf_blocked",
             )
         host = parsed.hostname.strip().lower().rstrip(".")
+        if ctx.metadata.get("allow_local_fixture") is True and host in {"127.0.0.1", "localhost"}:
+            continue
         if (
             host in {"localhost", "metadata.google.internal"}
             or host.endswith((".localhost", ".local", ".internal"))
@@ -421,12 +431,258 @@ def decide_ssrf_guard(ctx: HookContext) -> HookDecision:
     return HookDecision(allow=True)
 
 
+_READ_ONLY_CDP_METHODS = frozenset({
+    "DOM.getDocument",
+    "DOMSnapshot.captureSnapshot",
+    "Accessibility.getFullAXTree",
+    "Page.getLayoutMetrics",
+    "Page.getNavigationHistory",
+    "Network.getCookies",
+})
+
+_MUTATING_BROWSER_TOOLS = frozenset({
+    "browser_click",
+    "browser_type",
+    "browser_fill_form",
+    "browser_select",
+    "browser_select_option",
+    "browser_file_upload",
+    "browser_upload",
+    "browser_press_key",
+    "browser_mouse_click_xy",
+    "browser_webmcp_call",
+    "browser_compile_macro",
+    "browser_download",
+})
+
+_DESTRUCTIVE_BROWSER_RE = re.compile(
+    r"(?i)\b(?:pay\s*now|checkout|complete\s+purchase|confirm\s+purchase|place\s+order|"
+    r"wire\s+transfer|transfer\s+funds|delete\s+account|delete\s+repo(?:sitory)?|"
+    r"close\s+account|publish\s+now|send\s+(?:message|email|payment)|"
+    r"grant\s+permission|submit\s+credentials|authorize\s+payment)\b"
+)
+
+
+def extract_origin_tuple(url: str) -> Optional[tuple[str, str, int]]:
+    """Return canonical ``(scheme, host, port)`` tuple for an HTTP(S) URL."""
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if scheme not in {"http", "https"} or not host:
+        return None
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, host, int(port))
+
+
+def format_origin_tuple(origin: tuple[str, str, int]) -> str:
+    scheme, host, port = origin
+    default_port = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" if port == default_port else f"{scheme}://{host}:{port}"
+
+
+class OriginTaintLedger:
+    """Per-session origin-label taint ledger for SOPGuard (arXiv:2606.14027)."""
+
+    def __init__(self) -> None:
+        self._active_origin: dict[str, tuple[str, str, int]] = {}
+        self._tainted_tokens: dict[str, list[tuple[tuple[str, str, int], str]]] = {}
+
+    def set_active_origin(self, session_id: str, url_or_origin: str) -> Optional[tuple[str, str, int]]:
+        origin = extract_origin_tuple(url_or_origin)
+        if origin is not None:
+            self._active_origin[session_id] = origin
+        return origin
+
+    def get_active_origin(self, session_id: str) -> Optional[tuple[str, str, int]]:
+        return self._active_origin.get(session_id)
+
+    def record_extraction(self, session_id: str, url_or_origin: str, text: str) -> None:
+        origin = extract_origin_tuple(url_or_origin)
+        if origin is None:
+            return
+        self._active_origin[session_id] = origin
+        cleaned = str(text or "").strip()
+        if len(cleaned) < 8:
+            return
+        bucket = self._tainted_tokens.setdefault(session_id, [])
+        # Keep bounded sensitive/distinctive snippets (>=10 chars) for cross-origin tracking
+        for token in re.findall(r"[A-Za-z0-9_@.:/+=-]{10,}", cleaned)[:40]:
+            bucket.append((origin, token))
+        if len(bucket) > 200:
+            del bucket[:-200]
+
+    def check_cross_origin(
+        self,
+        session_id: str,
+        target_url: str,
+        payload_texts: list[str],
+        *,
+        explicit_source_origin: str = "",
+        allowed_origins: Optional[set[str]] = None,
+    ) -> Optional[dict[str, str]]:
+        target_origin = extract_origin_tuple(target_url)
+        if target_origin is None:
+            return None
+        target_str = format_origin_tuple(target_origin)
+        allowed = {s.lower() for s in (allowed_origins or set())}
+        if target_str.lower() in allowed:
+            return None
+
+        if explicit_source_origin:
+            src_origin = extract_origin_tuple(explicit_source_origin)
+            if src_origin is not None and src_origin != target_origin:
+                return {
+                    "source_origin": format_origin_tuple(src_origin),
+                    "target_origin": target_str,
+                    "reason": "explicit tainted source origin differs from target origin",
+                }
+
+        joined = "\n".join(str(p or "") for p in payload_texts if p)
+        if not joined:
+            return None
+        for src_origin, token in self._tainted_tokens.get(session_id, []):
+            if src_origin != target_origin and token in joined:
+                return {
+                    "source_origin": format_origin_tuple(src_origin),
+                    "target_origin": target_str,
+                    "reason": f"tainted datum from {format_origin_tuple(src_origin)} carried into {target_str}",
+                }
+        return None
+
+
+_DEFAULT_ORIGIN_LEDGER = OriginTaintLedger()
+
+
+def get_origin_taint_ledger() -> OriginTaintLedger:
+    return _DEFAULT_ORIGIN_LEDGER
+
+
+def decide_sop_guard(ctx: HookContext) -> HookDecision:
+    """SOPGuard: block cross-origin exfiltration of tainted webpage data unless approved."""
+    tool = ctx.tool_name.removeprefix("mcp.playwright.")
+    if not tool.startswith("browser_"):
+        return HookDecision(allow=True)
+    args = ctx.arguments or {}
+    if args.get("approved") is True:
+        return HookDecision(allow=True)
+
+    ledger = ctx.metadata.get("origin_ledger") or _DEFAULT_ORIGIN_LEDGER
+    target_url = str(args.get("target_url") or args.get("url") or "").strip()
+    if not target_url:
+        active = ledger.get_active_origin(ctx.session_id)
+        if active is not None:
+            target_url = format_origin_tuple(active)
+    if not target_url:
+        return HookDecision(allow=True)
+
+    payloads: list[str] = []
+    for k in ("text", "value", "url", "target_url"):
+        if isinstance(args.get(k), str):
+            payloads.append(args[k])
+    if isinstance(args.get("args"), dict):
+        payloads.append(str(args["args"]))
+    if isinstance(args.get("fields"), list):
+        payloads.append(str(args["fields"]))
+    if isinstance(args.get("params"), dict):
+        payloads.append(str(args["params"]))
+
+    # Also check URL query string on navigation
+    parsed_nav = urlparse(target_url)
+    if tool in {"browser_open", "browser_navigate"} and parsed_nav.query:
+        payloads.append(parsed_nav.query)
+
+    if tool not in {
+        "browser_type",
+        "browser_fill_form",
+        "browser_file_upload",
+        "browser_upload",
+        "browser_webmcp_call",
+        "browser_cdp",
+        "browser_open",
+        "browser_navigate",
+    }:
+        return HookDecision(allow=True)
+
+    allowed = set(args.get("allowed_origins") or []) | set(ctx.metadata.get("allowed_origins") or [])
+    hit = ledger.check_cross_origin(
+        ctx.session_id,
+        target_url,
+        payloads,
+        explicit_source_origin=str(args.get("source_origin") or ctx.metadata.get("source_origin") or ""),
+        allowed_origins=allowed,
+    )
+    if hit is not None:
+        return HookDecision(
+            allow=False,
+            reason=(
+                f"cross_origin_exfil_guard: blocked carrying tainted data from "
+                f"{hit['source_origin']} to unauthorized origin {hit['target_origin']} "
+                f"({hit['reason']}). Pass approved=True to confirm."
+            ),
+            code="cross_origin_exfil_guard",
+        )
+    return HookDecision(allow=True)
+
+
+def decide_destructive_browser_guard(ctx: HookContext) -> HookDecision:
+    """Block irreversible/destructive browser actions unless explicitly approved."""
+    tool = ctx.tool_name.removeprefix("mcp.playwright.")
+    if not tool.startswith("browser_"):
+        return HookDecision(allow=True)
+    args = ctx.arguments or {}
+    if args.get("approved") is True:
+        return HookDecision(allow=True)
+
+    if tool not in {
+        "browser_click",
+        "browser_type",
+        "browser_fill_form",
+        "browser_webmcp_call",
+        "browser_cdp",
+    }:
+        return HookDecision(allow=True)
+
+    haystack = " ".join(
+        str(args.get(k) or "")
+        for k in ("target_label", "label", "name", "selector", "tool_name", "text", "value")
+    )
+    m = _DESTRUCTIVE_BROWSER_RE.search(haystack)
+    if m:
+        return HookDecision(
+            allow=False,
+            reason=(
+                f"destructive_browser_gate: action targets irreversible/destructive control "
+                f"({m.group(0)!r}); explicit user confirmation (approved=True) required."
+            ),
+            code="destructive_browser_action",
+        )
+    return HookDecision(allow=True)
+
+
 def decide_plan_only_guard(ctx: HookContext) -> HookDecision:
     """Block mutating actions when plan_only=True is active."""
     if not ctx.metadata.get("plan_only"):
         return HookDecision(allow=True)
     tool = ctx.tool_name
     args = ctx.arguments or {}
+    pw_tool = tool.removeprefix("mcp.playwright.")
+    if pw_tool in _MUTATING_BROWSER_TOOLS:
+        return HookDecision(
+            allow=False,
+            reason=f"plan_only_guard: mutating browser tool {pw_tool} is blocked in read-only Plan mode.",
+            code="plan_only_blocked",
+        )
+    if pw_tool == "browser_cdp":
+        method = str(args.get("method") or "").strip()
+        if method not in _READ_ONLY_CDP_METHODS:
+            return HookDecision(
+                allow=False,
+                reason=f"plan_only_guard: mutating CDP method {method!r} is blocked in read-only Plan mode.",
+                code="plan_only_blocked",
+            )
     if tool in {"forge_skill", "cron.add", "cron.toggle", "cron.delete"}:
         return HookDecision(
             allow=False,
@@ -527,6 +783,8 @@ def build_default_hook_engine(
     engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_fixtures_guard, name="fixtures_guard", priority=10)
     engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_smart_delete_guard, name="smart_delete_guard", priority=20)
     engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_ssrf_guard, name="ssrf_guard", priority=30)
+    engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_sop_guard, name="sop_guard", priority=35)
+    engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_destructive_browser_guard, name="destructive_browser_guard", priority=40)
 
     # Transform filters (modifying)
     engine.register(HookPoint.POST_TOOL_CALL, HookTier.TRANSFORM, transform_redact_and_compact, name="redact_wrap_compact", priority=50)

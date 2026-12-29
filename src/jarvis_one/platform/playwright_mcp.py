@@ -36,13 +36,30 @@ from jarvis_one.desktop.browser_profiles import (
     BROWSER_SESSION_MODES,
     validate_cdp_endpoint,
 )
+from jarvis_one.platform.browser_cdp_indexer import (
+    collect_3source_cdp_elements,
+    discover_webmcp_tools,
+    execute_webmcp_tool,
+    precheck_action_target,
+)
+from jarvis_one.platform.browser_daemon import (
+    attach_research_route_filter,
+    build_launch_kwargs,
+    cleanup_stale_daemon_lock,
+    clear_daemon_lock,
+    detect_handoff_gate,
+    get_async_playwright,
+    get_browser_daemon,
+    resolve_profile_config,
+    write_daemon_lock,
+)
 from jarvis_one.platform.injection_guard import wrap_untrusted_reference
 from jarvis_one.platform.paths import DATA_DIR
 
 DEFAULT_IDLE_TIMEOUT_SECONDS = 120.0
 CLOSE_TIMEOUT_SECONDS = 5.0
-SNAPSHOT_MAX_TOKENS = 800
-SNAPSHOT_MAX_CHARS = SNAPSHOT_MAX_TOKENS * 4  # 3,200 chars (~800 tokens)
+SNAPSHOT_MAX_TOKENS = 1500
+SNAPSHOT_MAX_CHARS = SNAPSHOT_MAX_TOKENS * 4  # 6,000 chars (<=1,500 tokens)
 DEFAULT_SNAPSHOT_MAX_ITEMS = 80
 PLAYWRIGHT_PIN = "playwright>=1.40,<2"
 
@@ -250,10 +267,21 @@ _STATE: dict[str, Any] = {
     "reaper_task": None,
     "child_pids": set(),
     "mode": None,
+    "profile": "research",
+    "driver": "playwright",
     "user_data_dir": "",
     "cdp_endpoint": "",
     "refs": {},
     "snapshot_elements": [],
+    "generation_id": 0,
+    "refs_stale": False,
+    "console_errors": [],
+    "network_errors": [],
+    "console_listeners_attached": False,
+    "action_trace": [],
+    "webmcp_tools": [],
+    "cdp_meta": {},
+    "dom_failures": {},
     "last_dialog": None,
     "dialog_policy": {"accept": True, "prompt_text": None},
     "dialog_handler_attached": False,
@@ -263,6 +291,102 @@ _STATE: dict[str, Any] = {
 def _clear_refs() -> None:
     _STATE["refs"] = {}
     _STATE["snapshot_elements"] = []
+    _STATE["refs_stale"] = True
+    _STATE["generation_id"] = int(_STATE.get("generation_id") or 0) + 1
+
+
+def _ensure_console_network_listeners(page: Any) -> None:
+    if _STATE.get("console_listeners_attached") or not hasattr(page, "on"):
+        return
+
+    def _on_console(msg: Any) -> None:
+        mtype = str(getattr(msg, "type", "") or "").lower()
+        if mtype in {"error", "warning"}:
+            bucket = _STATE.setdefault("console_errors", [])
+            bucket.append({
+                "type": mtype,
+                "text": str(getattr(msg, "text", "") or "")[:400],
+                "ts": time.time(),
+            })
+            if len(bucket) > 100:
+                del bucket[:-100]
+
+    def _on_pageerror(err: Any) -> None:
+        bucket = _STATE.setdefault("console_errors", [])
+        bucket.append({"type": "pageerror", "text": str(err)[:400], "ts": time.time()})
+        if len(bucket) > 100:
+            del bucket[:-100]
+
+    def _on_requestfailed(req: Any) -> None:
+        bucket = _STATE.setdefault("network_errors", [])
+        failure = getattr(req, "failure", "")
+        bucket.append({
+            "kind": "requestfailed",
+            "url": str(getattr(req, "url", "") or "")[:300],
+            "method": str(getattr(req, "method", "") or ""),
+            "error": str(failure)[:200],
+            "ts": time.time(),
+        })
+        if len(bucket) > 100:
+            del bucket[:-100]
+
+    def _on_response(resp: Any) -> None:
+        status = int(getattr(resp, "status", 200) or 200)
+        if status >= 400:
+            bucket = _STATE.setdefault("network_errors", [])
+            bucket.append({
+                "kind": "http_error",
+                "status": status,
+                "url": str(getattr(resp, "url", "") or "")[:300],
+                "ts": time.time(),
+            })
+            if len(bucket) > 100:
+                del bucket[:-100]
+
+    try:
+        page.on("console", _on_console)
+        page.on("pageerror", _on_pageerror)
+        page.on("requestfailed", _on_requestfailed)
+        page.on("response", _on_response)
+        _STATE["console_listeners_attached"] = True
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_action_trace(
+    action: str,
+    *,
+    page: Any,
+    entry: Optional[dict[str, Any]] = None,
+    selector: str = "",
+    value: Any = "",
+    key: str = "",
+    submit: bool = False,
+) -> None:
+    trace = _STATE.setdefault("action_trace", [])
+    fp: dict[str, Any] = {}
+    if entry:
+        fp = {
+            "role": str(entry.get("role") or ""),
+            "name": str(entry.get("name") or ""),
+            "aria_label": str(entry.get("aria_label") or ""),
+            "placeholder": str(entry.get("placeholder") or ""),
+            "tag": str(entry.get("tag") or ""),
+            "text_snippet": str(entry.get("text_snippet") or ""),
+            "parent_role": str(entry.get("parent_role") or ""),
+        }
+    trace.append({
+        "action": action,
+        "url": str(getattr(page, "url", "") or ""),
+        "css_selector": str((entry or {}).get("selector") or selector or ""),
+        "a11y_fingerprint": fp,
+        "value": value,
+        "key": key,
+        "submit": submit,
+        "ts": time.time(),
+    })
+    if len(trace) > 100:
+        del trace[:-100]
 
 
 def _get_cdp_endpoint() -> Optional[str]:
@@ -496,6 +620,8 @@ def _format_ref_line(entry: dict[str, Any]) -> str:
     if name:
         parts.append(f'"{name}"')
     flags: list[str] = []
+    if entry.get("visible") is True:
+        flags.append("visible")
     if entry.get("checked") is True:
         flags.append("checked")
     if entry.get("disabled") is True:
@@ -505,11 +631,14 @@ def _format_ref_line(entry: dict[str, Any]) -> str:
     if str(entry.get("selected") or "").lower() == "true":
         flags.append("selected")
     if flags:
-        parts.append(f"[{','.join(flags)}]")
+        parts.append(f"({','.join(flags)})")
+    opts_cnt = entry.get("options_count")
+    if isinstance(opts_cnt, int) and opts_cnt > 0:
+        parts.append(f"options={opts_cnt}")
     val = str(entry.get("value") or "").replace("\n", " ").strip()
-    if val and role in {"textbox", "searchbox", "combobox", "spinbutton", "slider"}:
+    if val and role in {"textbox", "searchbox", "combobox", "spinbutton", "slider", "select", "date"}:
         short_val = val[:30] + "..." if len(val) > 30 else val
-        parts.append(f"val={short_val!r}")
+        parts.append(f'value="{short_val}"')
     return " ".join(parts)
 
 
@@ -586,6 +715,13 @@ def _register_elements(elements: list[dict[str, Any]], page: Any) -> list[dict[s
 
 
 async def _collect_page_elements(page: Any, *, interactive_only: bool) -> list[dict[str, Any]]:
+    try:
+        elements, cdp_meta = await collect_3source_cdp_elements(page, interactive_only=interactive_only)
+        _STATE["cdp_meta"] = cdp_meta
+        if elements:
+            return elements
+    except Exception:  # noqa: BLE001
+        pass
     raw = await page.evaluate(_COLLECT_ARIA_ELEMENTS_JS, {"interactive_only": bool(interactive_only)})
     if not isinstance(raw, list):
         return []
@@ -691,9 +827,19 @@ def _resolve_download_path(dest_path: str, suggested_filename: str) -> tuple[Opt
     return target, None
 
 
-async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing: bool = True) -> tuple[Any, Optional[str]]:
+async def _ensure_page(
+    width: int = 1280,
+    height: int = 800,
+    *,
+    resize_existing: bool = True,
+    profile: Optional[str] = None,
+    stealth: bool = True,
+    cdp_url: Optional[str] = None,
+    block_heavy_resources: Optional[bool] = None,
+) -> tuple[Any, Optional[str]]:
+    requested_profile = str(profile or _STATE.get("profile") or "research").strip().lower()
     existing = _STATE.get("page")
-    if existing is not None:
+    if existing is not None and (profile is None or requested_profile == _STATE.get("profile")):
         try:
             is_closed = existing.is_closed() if hasattr(existing, "is_closed") else False
             if not is_closed:
@@ -703,14 +849,30 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
         except Exception:  # noqa: BLE001
             pass
         await _close_browser()
+    elif existing is not None and profile is not None and requested_profile != _STATE.get("profile"):
+        await _close_browser()
+
+    cleanup_stale_daemon_lock()
     try:
-        from playwright.async_api import async_playwright
+        async_pw_fn, driver_name = get_async_playwright(stealth=stealth)
     except Exception as exc:  # noqa: BLE001
         return None, f"playwright package unavailable: {exc}"
 
+    prof_cfg = resolve_profile_config(
+        profile=requested_profile if profile is not None else None,
+        cdp_url=cdp_url,
+        block_heavy_resources=block_heavy_resources,
+    )
     mode = _get_session_mode()
-    cdp_endpoint = _get_cdp_endpoint()
-    user_data_dir = _get_user_data_dir()
+    if profile is not None:
+        mode = prof_cfg["mode"]
+    cdp_endpoint = prof_cfg["cdp_url"] or _get_cdp_endpoint()
+    user_data_dir = prof_cfg["user_data_dir"] or _get_user_data_dir()
+
+    daemon = get_browser_daemon()
+    daemon.active_profile = prof_cfg["profile"]
+    daemon.active_driver = driver_name
+    daemon.stealth_enabled = bool(stealth)
 
     if mode == "cdp_attach":
         if not cdp_endpoint:
@@ -720,7 +882,7 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
         except ValueError as exc:
             return None, str(exc)
         try:
-            pw = await async_playwright().start()
+            pw = await async_pw_fn().start()
             browser = await pw.chromium.connect_over_cdp(validated_endpoint)
             contexts = list(getattr(browser, "contexts", None) or [])
             context = contexts[0] if contexts else await browser.new_context(viewport={"width": width, "height": height})
@@ -733,10 +895,14 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
             _STATE["tabs"] = pages if pages else [page]
             _STATE["active_tab"] = 0
             _STATE["mode"] = "cdp_attach"
+            _STATE["profile"] = prof_cfg["profile"]
+            _STATE["driver"] = driver_name
             _STATE["cdp_endpoint"] = validated_endpoint
             # Never track or sweep user browser PIDs in cdp_attach mode.
             _STATE["child_pids"] = set()
             _STATE["dialog_handler_attached"] = False
+            _STATE["console_listeners_attached"] = False
+            _ensure_console_network_listeners(page)
             _clear_refs()
             _touch_activity()
             ensure_idle_reaper()
@@ -746,7 +912,7 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
 
     before_pids = _snapshot_child_pids()
     try:
-        pw = await async_playwright().start()
+        pw = await async_pw_fn().start()
         browser = None
         context = None
         last_err: Optional[Exception] = None
@@ -754,12 +920,15 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
             Path(user_data_dir).mkdir(parents=True, exist_ok=True)
             for channel in ("chrome", "msedge", None):
                 try:
-                    kwargs_p: dict[str, Any] = {
-                        "headless": True,
-                        "viewport": {"width": width, "height": height},
-                    }
-                    if channel is not None:
-                        kwargs_p["channel"] = channel
+                    kwargs_p = build_launch_kwargs(
+                        stealth=stealth,
+                        driver=driver_name,
+                        headless=True,
+                        channel=channel,
+                        width=width,
+                        height=height,
+                        persistent=True,
+                    )
                     context = await pw.chromium.launch_persistent_context(user_data_dir, **kwargs_p)
                     break
                 except Exception as exc:  # noqa: BLE001
@@ -780,9 +949,15 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
         else:
             for channel in ("chrome", "msedge", None):
                 try:
-                    kwargs: dict[str, Any] = {"headless": True}
-                    if channel is not None:
-                        kwargs["channel"] = channel
+                    kwargs = build_launch_kwargs(
+                        stealth=stealth,
+                        driver=driver_name,
+                        headless=True,
+                        channel=channel,
+                        width=width,
+                        height=height,
+                        persistent=False,
+                    )
                     browser = await pw.chromium.launch(**kwargs)
                     break
                 except Exception as exc:  # noqa: BLE001
@@ -801,6 +976,8 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
             try:
                 if hasattr(browser, "new_context"):
                     context = await browser.new_context(viewport={"width": width, "height": height})
+                    if prof_cfg["profile"] == "research" and prof_cfg["block_heavy_resources"]:
+                        await attach_research_route_filter(context)
                     page = await context.new_page()
                 else:
                     page = await browser.new_page(viewport={"width": width, "height": height})
@@ -821,6 +998,9 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
         tracked = set(_STATE.get("child_pids") or ())
         tracked.update(after_pids - before_pids)
         tracked.update(_extract_object_pids(pw, browser, context, page))
+        if tracked:
+            primary_pid = sorted(tracked)[0]
+            write_daemon_lock(primary_pid, profile=prof_cfg["profile"], driver=driver_name)
         _STATE["pw"] = pw
         _STATE["browser"] = browser
         _STATE["context"] = context
@@ -828,8 +1008,12 @@ async def _ensure_page(width: int = 1280, height: int = 800, *, resize_existing:
         _STATE["tabs"] = [page]
         _STATE["active_tab"] = 0
         _STATE["mode"] = resolved_mode
+        _STATE["profile"] = prof_cfg["profile"]
+        _STATE["driver"] = driver_name
         _STATE["child_pids"] = tracked
         _STATE["dialog_handler_attached"] = False
+        _STATE["console_listeners_attached"] = False
+        _ensure_console_network_listeners(page)
         _clear_refs()
         _touch_activity()
         ensure_idle_reaper()
@@ -906,6 +1090,10 @@ async def _close_browser(close_timeout: float = CLOSE_TIMEOUT_SECONDS) -> dict[s
     finally:
         if close_failed and tracked_pids:
             swept_pids = _sweep_orphan_pids(tracked_pids)
+    clear_daemon_lock()
+    _STATE["console_listeners_attached"] = False
+    _STATE["cdp_session"] = None
+    _STATE["cdp_session_page"] = None
     return {
         "ok": True,
         "closed": True,
@@ -1157,7 +1345,15 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         height = max(240, min(int(args.get("height") or 800), 2160))
     except (TypeError, ValueError):
         return {"ok": False, "error": "width and height must be integers"}
-    page, err = await _ensure_page(width=width, height=height, resize_existing=has_explicit_vp)
+    page, err = await _ensure_page(
+        width=width,
+        height=height,
+        resize_existing=has_explicit_vp,
+        profile=args.get("profile"),
+        stealth=bool(args.get("stealth", True)),
+        cdp_url=args.get("cdp_url"),
+        block_heavy_resources=args.get("block_heavy_resources"),
+    )
     if page is None:
         return {"ok": False, "available": False, "error": err or "browser unavailable"}
 
@@ -1216,8 +1412,23 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         except (TypeError, ValueError):
             return {"ok": False, "error": "max_items must be an integer"}
         elements = await _collect_page_elements(page, interactive_only=interactive_only)
+        _STATE["refs_stale"] = False
+        _STATE["generation_id"] = int(_STATE.get("generation_id") or 0) + 1
+        gen_id = _STATE["generation_id"]
         registered = _register_elements(elements, page)
-        lines = [_format_ref_line(entry) for entry in registered[:max_items]]
+        for ent in registered:
+            ent["generation_id"] = gen_id
+
+        webmcp_tools = await discover_webmcp_tools(page)
+        _STATE["webmcp_tools"] = webmcp_tools
+
+        lines: list[str] = []
+        if webmcp_tools:
+            lines.append(f"[WEBMCP_TOOLS count={len(webmcp_tools)}]")
+            for wt in webmcp_tools[:5]:
+                lines.append(f"webmcp {wt.get('name')} ({wt.get('kind')}): schema={json.dumps(wt.get('inputSchema') or {}, separators=(',', ':'))[:240]}")
+        lines.extend(_format_ref_line(entry) for entry in registered[:max_items])
+
         page_url = str(getattr(page, "url", "") or "")
         title = ""
         try:
@@ -1236,22 +1447,46 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         )
         if len(registered) > max_items:
             truncated = True
+
+        # Track origin in SOPGuard ledger
+        try:
+            from jarvis_one.platform.hooks import get_origin_taint_ledger
+
+            ledger = get_origin_taint_ledger()
+            ledger.set_active_origin(str(args.get("session_id") or "default"), page_url)
+            if body_text:
+                ledger.record_extraction(str(args.get("session_id") or "default"), page_url, body_text[:2000])
+        except Exception:  # noqa: BLE001
+            pass
+
+        interactive_count = sum(1 for e in registered if e.get("role") not in {"heading", "img", "navigation", "main", "article", "table"})
         result: dict[str, Any] = {
             "ok": True,
             "url": page_url,
             "title": title,
             "snapshot": wrapped,
+            "generation_id": gen_id,
             "ref_count": shown_count,
             "total_elements": len(registered),
+            "interactive_dom_count": interactive_count,
             "truncated": truncated,
             "interactive_only": interactive_only,
             "estimated_tokens": (len(wrapped) + 3) // 4,
+            "cdp_sources": (_STATE.get("cdp_meta") or {}).get("sources", ["js_dom"]),
+            "webmcp_tools": webmcp_tools,
+            "visual_fallback_recommended": interactive_count < 3,
         }
-        gate = detect_human_gate(page_url, title, body_text)
+        gate = detect_human_gate(page_url, title, body_text) or detect_handoff_gate(page_url, title, body_text)
         if gate is not None:
+            sess = get_browser_daemon().handoff.request_handoff(
+                url=page_url,
+                reason=gate["reason"],
+                kind=gate["kind"],
+            )
             result["status"] = gate["status"]
             result["human_handoff_message"] = gate["human_handoff_message"]
             result["human_gate"] = gate["kind"]
+            result["handoff_session_id"] = sess.session_id
         return result
 
     if name == "browser_find":
@@ -1389,21 +1624,66 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         return result
 
     if name == "browser_click":
+        if args.get("ref") and (
+            _STATE.get("refs_stale")
+            or (args.get("generation_id") is not None and int(args["generation_id"]) != int(_STATE.get("generation_id") or 0))
+        ):
+            return {"ok": False, "stale_ref": True, "error": "stale_ref: re-run browser_snapshot"}
         loc, entry, loc_err = _resolve_target_locator(page, ref=args.get("ref"), selector=args.get("selector"))
         if loc_err:
             return {"ok": False, "error": loc_err}
+        if entry and not args.get("approved"):
+            from jarvis_one.platform.hooks import _DESTRUCTIVE_BROWSER_RE
+
+            label_haystack = f"{entry.get('name', '')} {entry.get('aria_label', '')} {entry.get('text_snippet', '')}"
+            m = _DESTRUCTIVE_BROWSER_RE.search(label_haystack)
+            if m:
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "code": "destructive_browser_action",
+                    "error": f"destructive_browser_gate: control {m.group(0)!r} requires approved=True",
+                }
+        ok_pre, pre_err = await precheck_action_target(page, loc, action="click")
+        if not ok_pre and pre_err is not None:
+            return pre_err
         await loc.click(timeout=10_000)
         clicked = entry["ref"] if entry else str(args.get("selector") or "").strip()
+        _record_action_trace("click", page=page, entry=entry, selector=str(args.get("selector") or ""))
         return {"ok": True, "url": page.url, "title": await page.title(), "clicked": clicked}
 
     if name == "browser_type":
+        if args.get("ref") and (
+            _STATE.get("refs_stale")
+            or (args.get("generation_id") is not None and int(args["generation_id"]) != int(_STATE.get("generation_id") or 0))
+        ):
+            return {"ok": False, "stale_ref": True, "error": "stale_ref: re-run browser_snapshot"}
         loc, entry, loc_err = _resolve_target_locator(page, ref=args.get("ref"), selector=args.get("selector"))
         if loc_err:
             return {"ok": False, "error": loc_err}
+        ok_pre, pre_err = await precheck_action_target(page, loc, action="type")
+        if not ok_pre and pre_err is not None:
+            return pre_err
         text = str(args.get("text") or "")
-        await loc.fill(text, timeout=10_000)
-        if bool(args.get("submit", False)):
+        if entry and entry.get("contenteditable") and hasattr(loc, "click"):
+            await loc.click(timeout=10_000)
+            if hasattr(page, "keyboard") and hasattr(page.keyboard, "type"):
+                await page.keyboard.type(text)
+            else:
+                await loc.fill(text, timeout=10_000)
+        else:
+            await loc.fill(text, timeout=10_000)
+        submit = bool(args.get("submit", False))
+        if submit:
             await loc.press("Enter")
+        _record_action_trace(
+            "type",
+            page=page,
+            entry=entry,
+            selector=str(args.get("selector") or ""),
+            value=text,
+            submit=submit,
+        )
         res = {"ok": True, "url": page.url, "typed_chars": len(text)}
         if entry:
             res["ref"] = entry["ref"]
@@ -1479,18 +1759,46 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
             "errors": errors,
         }
 
-    if name == "browser_select_option":
+    if name in {"browser_select_option", "browser_select"}:
+        if args.get("ref") and (
+            _STATE.get("refs_stale")
+            or (args.get("generation_id") is not None and int(args["generation_id"]) != int(_STATE.get("generation_id") or 0))
+        ):
+            return {"ok": False, "stale_ref": True, "error": "stale_ref: re-run browser_snapshot"}
         loc, entry, loc_err = _resolve_target_locator(page, ref=args.get("ref"), selector=args.get("selector"))
         if loc_err:
             return {"ok": False, "error": loc_err}
-        if "value" in args and args.get("value") is not None:
-            selected = await loc.select_option(str(args["value"]), timeout=10_000)
-        elif "label" in args and args.get("label") is not None:
-            selected = await loc.select_option(label=str(args["label"]), timeout=10_000)
-        elif "index" in args and args.get("index") is not None:
-            selected = await loc.select_option(index=int(args["index"]), timeout=10_000)
-        else:
-            return {"ok": False, "error": "value, label, or index is required"}
+        ok_pre, pre_err = await precheck_action_target(page, loc, action="select")
+        if not ok_pre and pre_err is not None:
+            return pre_err
+        val_arg = args.get("value")
+        lbl_arg = args.get("label")
+        idx_arg = args.get("index")
+        try:
+            if val_arg is not None:
+                selected = await loc.select_option(str(val_arg), timeout=10_000)
+            elif lbl_arg is not None:
+                selected = await loc.select_option(label=str(lbl_arg), timeout=10_000)
+            elif idx_arg is not None:
+                selected = await loc.select_option(index=int(idx_arg), timeout=10_000)
+            else:
+                return {"ok": False, "error": "value, label, or index is required"}
+        except Exception:
+            # Fallback for custom ARIA cascading dropdowns
+            target_text = str(lbl_arg or val_arg or "")
+            if not target_text:
+                raise
+            await loc.click(timeout=5_000)
+            opt = page.get_by_role("option", name=target_text).first
+            await opt.click(timeout=5_000)
+            selected = [target_text]
+        _record_action_trace(
+            "select",
+            page=page,
+            entry=entry,
+            selector=str(args.get("selector") or ""),
+            value=str(val_arg if val_arg is not None else (lbl_arg or idx_arg or "")),
+        )
         return {
             "ok": True,
             "selected": selected,
@@ -1510,13 +1818,20 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         await page.keyboard.press(key)
         return {"ok": True, "key": key}
 
-    if name == "browser_file_upload":
+    if name in {"browser_file_upload", "browser_upload"}:
+        if args.get("ref") and (
+            _STATE.get("refs_stale")
+            or (args.get("generation_id") is not None and int(args["generation_id"]) != int(_STATE.get("generation_id") or 0))
+        ):
+            return {"ok": False, "stale_ref": True, "error": "stale_ref: re-run browser_snapshot"}
         loc, entry, loc_err = _resolve_target_locator(page, ref=args.get("ref"), selector=args.get("selector"))
         if loc_err:
             return {"ok": False, "error": loc_err}
         raw_paths = args.get("file_paths")
+        if raw_paths is None and args.get("file_path"):
+            raw_paths = [args["file_path"]]
         if not isinstance(raw_paths, list) or not raw_paths:
-            return {"ok": False, "error": "file_paths must be a non-empty list"}
+            return {"ok": False, "error": "file_paths or file_path must be provided"}
         resolved_paths: list[str] = []
         missing: list[str] = []
         for raw_p in raw_paths:
@@ -1635,6 +1950,96 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         out_path.parent.mkdir(parents=True, exist_ok=True)
         await page.screenshot(path=str(out_path), full_page=bool(args.get("full_page", False)))
         return {"ok": True, "path": str(out_path), "bytes": out_path.stat().st_size}
+
+    if name == "browser_cdp":
+        method = str(args.get("method") or "").strip()
+        if not method:
+            return {"ok": False, "error": "method is required"}
+        params = args.get("params") if isinstance(args.get("params"), dict) else {}
+        ctx = getattr(page, "context", None)
+        if ctx is None or not hasattr(ctx, "new_cdp_session"):
+            return {"ok": False, "error": "CDP session unavailable on current browser context"}
+        cdp = _STATE.get("cdp_session")
+        if cdp is None or _STATE.get("cdp_session_page") is not page:
+            cdp = await ctx.new_cdp_session(page)
+            _STATE["cdp_session"] = cdp
+            _STATE["cdp_session_page"] = page
+        res = await cdp.send(method, params)
+        return {"ok": True, "method": method, "result": res}
+
+    if name in {"browser_webmcp", "browser_webmcp_call"}:
+        tool_name = str(args.get("tool_name") or args.get("name") or "").strip()
+        if not tool_name:
+            tools = await discover_webmcp_tools(page)
+            return {"ok": True, "tools": tools, "count": len(tools)}
+        call_args = args.get("args") if isinstance(args.get("args"), dict) else {}
+        return await execute_webmcp_tool(page, tool_name, call_args)
+
+    if name == "browser_console_network":
+        limit = max(1, min(int(args.get("limit") or 50), 200))
+        console_errs = list(_STATE.get("console_errors") or [])[-limit:]
+        net_errs = list(_STATE.get("network_errors") or [])[-limit:]
+        if bool(args.get("clear", False)):
+            _STATE["console_errors"] = []
+            _STATE["network_errors"] = []
+        return {
+            "ok": True,
+            "url": str(getattr(page, "url", "") or ""),
+            "console_errors": console_errs,
+            "network_errors": net_errs,
+            "console_count": len(console_errs),
+            "network_count": len(net_errs),
+        }
+
+    if name == "browser_compile_macro":
+        from jarvis_one.platform.web_macro_compiler import compile_web_macro
+
+        mname = str(args.get("name") or "").strip()
+        if not mname:
+            return {"ok": False, "error": "name is required"}
+        trace = list(args.get("trace") or _STATE.get("action_trace") or [])
+        params = args.get("params") if isinstance(args.get("params"), dict) else None
+        return compile_web_macro(
+            mname,
+            trace,
+            params=params,
+            url=str(args.get("url") or getattr(page, "url", "") or ""),
+            description=str(args.get("description") or ""),
+            safety_blocked=bool(args.get("safety_blocked", False)),
+            has_untrusted_injection=bool(args.get("has_untrusted_injection", False)),
+        )
+
+    if name == "browser_handoff":
+        daemon = get_browser_daemon()
+        action = str(args.get("action") or "status").strip().lower()
+        if action == "request":
+            sess = daemon.handoff.request_handoff(
+                url=str(args.get("url") or getattr(page, "url", "") or ""),
+                reason=str(args.get("reason") or "Human verification required"),
+                kind=str(args.get("kind") or "human_gate"),
+                session_id=args.get("session_id"),
+            )
+            return {"ok": True, **sess.to_dict()}
+        if action == "resume":
+            sid = str(args.get("session_id") or "").strip()
+            return daemon.handoff.resume_handoff(sid, note=str(args.get("note") or ""))
+        if action == "wait":
+            sid = str(args.get("session_id") or "").strip()
+            timeout = float(args.get("timeout") or 300.0)
+            return await daemon.handoff.wait_for_resume(sid, timeout=timeout)
+        return daemon.status()
+
+    if name == "browser_visual_ground":
+        from jarvis_one.platform.browser_visual_fallback import escalate_visual_grounding
+
+        dom_cnt = int(args.get("interactive_dom_count") if args.get("interactive_dom_count") is not None else len(_STATE.get("snapshot_elements") or []))
+        dom_fails = int(args.get("dom_failures") or 0)
+        return await escalate_visual_grounding(
+            page,
+            query=str(args.get("query") or ""),
+            interactive_dom_count=dom_cnt,
+            dom_failures=dom_fails,
+        )
 
     return {"ok": False, "error": f"unknown browser tool {name!r}"}
 
@@ -1936,6 +2341,106 @@ _TOOLS: list[types.Tool] = [
             "type": "object",
             "properties": {"index": {"type": "integer", "minimum": 0}},
             "required": ["index"],
+        },
+    ),
+    types.Tool(
+        name="browser_select",
+        description="Select an option in a <select> or ARIA combobox by value, label, or index.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "value": {"type": "string"},
+                "label": {"type": "string"},
+                "index": {"type": "integer", "minimum": 0},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_upload",
+        description="Upload a local file (file_path or file_paths) into a file input element.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "selector": {"type": "string"},
+                "file_path": {"type": "string"},
+                "file_paths": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_cdp",
+        description="Direct raw CDP escape hatch (browser_cdp(method, params={})) gated by HookEngine.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "method": {"type": "string"},
+                "params": {"type": "object"},
+            },
+            "required": ["method"],
+        },
+    ),
+    types.Tool(
+        name="browser_webmcp_call",
+        description="Discover or execute a WebMCP imperative/declarative page tool in 1 step.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "tool_name": {"type": "string"},
+                "args": {"type": "object"},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_console_network",
+        description="Return recent JS console errors and failed XHR/fetch network requests.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "clear": {"type": "boolean"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_compile_macro",
+        description="Compile the verified browser action trace into a 0-LLM SHA-256-signed web macro.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "params": {"type": "object"},
+                "url": {"type": "string"},
+                "description": {"type": "string"},
+            },
+            "required": ["name"],
+        },
+    ),
+    types.Tool(
+        name="browser_handoff",
+        description="Check, request, or await JIT human handoff (login/2FA/CAPTCHA/checkout).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["status", "request", "resume", "wait"]},
+                "session_id": {"type": "string"},
+                "url": {"type": "string"},
+                "reason": {"type": "string"},
+            },
+        },
+    ),
+    types.Tool(
+        name="browser_visual_ground",
+        description="Config-driven Tier 2 ONNX / Tier 3 VLM visual fallback when DOM+A11y is sparse (<3 nodes) or fails.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "interactive_dom_count": {"type": "integer"},
+                "dom_failures": {"type": "integer"},
+            },
         },
     ),
 ]
