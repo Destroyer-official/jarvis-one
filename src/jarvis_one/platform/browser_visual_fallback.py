@@ -377,7 +377,7 @@ def run_tier3_vlm(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=30.0) as resp:
+        with urllib.request.urlopen(req, timeout=180.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         content = str((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "")
         m = _XY_JSON_RE.search(content) or _XY_PAIR_RE.search(content)
