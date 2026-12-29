@@ -2130,34 +2130,6 @@ class MemoryAPI:
         }
 
         with self._lock:
-            # Active Evolution Lessons (lessons.sqlite)
-            if tier in {"all", "procedural", "lessons"} and cross_session:
-                try:
-                    from .evolution_loop import EvolutionLoop  # noqa: PLC0415
-
-                    evo_lessons = EvolutionLoop().list_active_lessons(query, limit=min(3, limit))
-                    for l_row in evo_lessons:
-                        lmid = f"lesson:{l_row['id']}"
-                        if lmid in seen_ids:
-                            continue
-                        seen_ids.add(lmid)
-                        ltext = str(l_row.get("lesson") or "").strip()
-                        if ltext:
-                            results.append(
-                                MemoryItem(
-                                    id=lmid,
-                                    tier="lesson",
-                                    content=ltext,
-                                    summary=ltext[:120],
-                                    timestamp=str(l_row.get("created_at") or self._now()),
-                                    session_id=session_id,
-                                    metadata={"source": "lessons.sqlite"},
-                                    relevance=0.82,
-                                )
-                            )
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug("Lessons recall skipped: %s", exc)
-
             # Core memory
             try:
                 core = getattr(self.core, "core_memory", {}) or {}
