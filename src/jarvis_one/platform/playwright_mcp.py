@@ -58,9 +58,9 @@ from jarvis_one.platform.paths import DATA_DIR
 
 DEFAULT_IDLE_TIMEOUT_SECONDS = 180.0
 CLOSE_TIMEOUT_SECONDS = 5.0
-SNAPSHOT_MAX_TOKENS = 1500
-SNAPSHOT_MAX_CHARS = SNAPSHOT_MAX_TOKENS * 4  # 6,000 chars (<=1,500 tokens)
-DEFAULT_SNAPSHOT_MAX_ITEMS = 80
+SNAPSHOT_MAX_TOKENS = 1200
+SNAPSHOT_MAX_CHARS = SNAPSHOT_MAX_TOKENS * 4  # 4,800 chars (<=1,200 tokens)
+DEFAULT_SNAPSHOT_MAX_ITEMS = 60
 PLAYWRIGHT_PIN = "playwright>=1.40,<2"
 
 _REF_TOKEN_RE = re.compile(r"^\s*\[?\s*(?:ref\s*=\s*)?(e\d+)\s*\]?\s*$", re.IGNORECASE)
@@ -715,6 +715,30 @@ def _format_wrapped_refs(
     return wrapped, len(chosen), truncated
 
 
+_PRIORITY_ROLES = frozenset({
+    "textbox", "input", "checkbox", "radio", "combobox", "select",
+    "button", "submit", "heading", "table", "article", "main", "searchbox",
+})
+_PRIORITY_TAGS = frozenset({"input", "textarea", "select", "button", "table", "h1", "h2", "h3", "main", "article"})
+_NAV_CHROME_NAMES = frozenset({"about", "privacy", "terms", "contact", "help", "faq", "menu", "skip to content", "home"})
+
+
+def _prioritize_snapshot_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prioritize primary content (forms, inputs, buttons, tables, headings) over header/footer nav links."""
+    def _rank(el: dict[str, Any]) -> int:
+        role = str(el.get("role") or "").lower()
+        tag = str(el.get("tag") or "").lower()
+        sel = str(el.get("selector") or "").lower()
+        name = str(el.get("name") or "").strip().lower()
+        if role in _PRIORITY_ROLES or tag in _PRIORITY_TAGS:
+            return 0
+        if "nav" in sel or "header" in sel or "footer" in sel or name in _NAV_CHROME_NAMES:
+            return 2
+        return 1
+
+    return [el for _, el in sorted(enumerate(elements), key=lambda pair: (_rank(pair[1]), pair[0]))]
+
+
 def _register_elements(elements: list[dict[str, Any]], page: Any) -> list[dict[str, Any]]:
     refs: dict[str, dict[str, Any]] = {}
     registered: list[dict[str, Any]] = []
@@ -747,17 +771,23 @@ def _register_elements(elements: list[dict[str, Any]], page: Any) -> list[dict[s
 
 
 async def _collect_page_elements(page: Any, *, interactive_only: bool) -> list[dict[str, Any]]:
+    elems: list[dict[str, Any]] = []
     try:
         elements, cdp_meta = await collect_3source_cdp_elements(page, interactive_only=interactive_only)
         _STATE["cdp_meta"] = cdp_meta
         if elements:
-            return elements
+            elems = elements
     except Exception:  # noqa: BLE001
         pass
-    raw = await page.evaluate(_COLLECT_ARIA_ELEMENTS_JS, {"interactive_only": bool(interactive_only)})
-    if not isinstance(raw, list):
-        return []
-    return [dict(item) for item in raw if isinstance(item, dict)]
+    if not elems:
+        raw = await page.evaluate(_COLLECT_ARIA_ELEMENTS_JS, {"interactive_only": bool(interactive_only)})
+        if isinstance(raw, list):
+            elems = [dict(item) for item in raw if isinstance(item, dict)]
+    if interactive_only and elems:
+        vis = [e for e in elems if e.get("visible") is not False]
+        if vis:
+            elems = vis
+    return elems
 
 
 def _resolve_target_locator(
@@ -1454,6 +1484,7 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         except (TypeError, ValueError):
             return {"ok": False, "error": "max_items must be an integer"}
         elements = await _collect_page_elements(page, interactive_only=interactive_only)
+        elements = _prioritize_snapshot_elements(elements)
         _STATE["refs_stale"] = False
         _STATE["generation_id"] = int(_STATE.get("generation_id") or 0) + 1
         gen_id = _STATE["generation_id"]
@@ -1726,7 +1757,7 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
                 waited += 0.25
             if dl_task is not None:
                 try:
-                    await asyncio.wait_for(dl_task, timeout=120.0)
+                    await asyncio.wait_for(dl_task, timeout=240.0)
                 except Exception:  # noqa: BLE001
                     pass
         finally:

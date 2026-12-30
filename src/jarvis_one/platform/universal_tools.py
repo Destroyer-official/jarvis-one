@@ -18,6 +18,7 @@ import hashlib
 import inspect
 import json
 import logging
+import os
 import re
 import secrets
 import socketserver
@@ -62,11 +63,24 @@ def scan_memory_write(text: str) -> tuple[bool, str]:
     return True, ""
 
 
+_ANSI_STRIP_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_CMD_ENV_RE = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%")
+
+
+def _strip_ansi(text: Any) -> str:
+    return _ANSI_STRIP_RE.sub("", str(text or ""))
+
+
+def _expand_windows_env_vars(command: str) -> str:
+    """Expand %VAR% Windows CMD-style env vars for pwsh 7."""
+    return _CMD_ENV_RE.sub(lambda m: os.environ.get(m.group(1), m.group(0)), str(command or ""))
+
+
 def validate_codemode_ast(
     code: str,
     known_tools: Optional[set[str]] = None,
 ) -> tuple[bool, str, str]:
-    """EMNLP 2026 AST pre-execution validator + escaped-newline auto-repair (< 2ms)."""
+    """EMNLP 2026 AST pre-execution validator + escaped-newline & env-var auto-repair (< 2ms)."""
     text = str(code or "")
     if not text.strip():
         return False, text, "codemode code must not be empty"
@@ -80,6 +94,16 @@ def validate_codemode_ast(
         except SyntaxError:
             pass
 
+    # Auto-rewrite os.path.expanduser('%TEMP%...') -> os.path.expandvars('%TEMP%...')
+    if "expanduser" in text and "%" in text:
+        rewritten = re.sub(
+            r"os\.path\.expanduser\(\s*(['\"][^'\"]*%[^'\"]+['\"])\s*\)",
+            r"os.path.expandvars(\1)",
+            text,
+        )
+        if rewritten != text:
+            text = rewritten
+
     if _WMIC_RE.search(text):
         return (
             False,
@@ -91,6 +115,16 @@ def validate_codemode_ast(
         tree = ast.parse(text)
     except SyntaxError as exc:
         return False, text, f"AST SyntaxError at line {exc.lineno}: {exc.msg}"
+
+    # Reject literal '%TEMP%' path usage outside os.path.expandvars / os.environ
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "%TEMP%" in node.value.upper():
+            if "expandvars" not in text and "environ" not in text:
+                return (
+                    False,
+                    text,
+                    "Use os.environ['TEMP'] or os.path.expandvars('%TEMP%'), never literal '%TEMP%'.",
+                )
 
     if known_tools:
         for node in ast.walk(tree):
@@ -135,7 +169,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "browser",
-            "description": "Browser: open/snapshot/click/type/download/close.",
+            "description": "Browser: open/snapshot/click/type/download(ref|url)/close.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -571,11 +605,17 @@ class UniversalToolSurface:
                     session_id=session_id,
                 )
             elif tool_name == "shell":
+                norm_cmd = _expand_windows_env_vars(str(args.get("command") or ""))
                 res = await asyncio.to_thread(
                     self.shell_worker.execute,
-                    str(args.get("command") or ""),
+                    norm_cmd,
                     cwd=str(REPO_ROOT),
                 )
+                if isinstance(res, dict):
+                    if "stdout" in res:
+                        res["stdout"] = _strip_ansi(res["stdout"])
+                    if "stderr" in res:
+                        res["stderr"] = _strip_ansi(res["stderr"])
             elif tool_name == "codemode":
                 raw_code = str(args.get("code") or "")
                 catalog = await self._build_tool_catalog(force=False)
@@ -656,6 +696,17 @@ class UniversalToolSurface:
         from .playwright_mcp import handle_browser_tool
 
         act = action.strip().lower()
+        if act in {"click", "type", "download"} and ref:
+            if not re.match(r"^e\d+$", ref.strip(), re.I):
+                from .playwright_mcp import _STATE as _PW_STATE
+                valid_refs = [str(e.get("ref")) for e in (_PW_STATE.get("snapshot_elements") or [])[:10] if e.get("ref")]
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Invalid ref {ref!r}; pass an exact numeric ref id from the latest snapshot (e.g. 'e4'). "
+                        f"Current valid refs: {valid_refs}"
+                    ),
+                }
         if act == "open":
             if not url:
                 return {"ok": False, "error": "url is required for browser(action='open')"}
@@ -663,13 +714,15 @@ class UniversalToolSurface:
             if not nav.get("ok"):
                 err_low = str(nav.get("error") or "").lower()
                 if "download" in err_low or "err_aborted" in err_low:
-                    dl_res = await handle_browser_tool("browser_download", {"url": url, "timeout_ms": 120_000})
+                    dl_res = await handle_browser_tool("browser_download", {"url": url, "timeout_ms": 240_000})
                     if dl_res.get("ok") and dl_res.get("saved_path"):
                         sp = Path(str(dl_res["saved_path"]))
                         dl_res["verified_on_disk"] = sp.is_file() and sp.stat().st_size > 0
                         if dl_res["verified_on_disk"]:
                             dl_res["verified_bytes"] = sp.stat().st_size
                     return dl_res
+                if "404" in str(nav.get("error") or ""):
+                    nav["hint"] = "Do not guess /downloads URLs; re-open the main page and use download with an exact ref from the snapshot (e.g. ref='e4')."
                 return nav
             snap = await handle_browser_tool("browser_snapshot", {"interactive_only": True, "max_items": 60, "session_id": session_id})
             return {
@@ -690,6 +743,9 @@ class UniversalToolSurface:
             res = await handle_browser_tool("browser_click", kw)
             if res.get("ok"):
                 snap = await handle_browser_tool("browser_snapshot", {"interactive_only": True, "max_items": 60, "session_id": session_id})
+                if snap.get("ref_count", 0) == 0:
+                    await asyncio.sleep(0.4)
+                    snap = await handle_browser_tool("browser_snapshot", {"interactive_only": True, "max_items": 60, "session_id": session_id})
                 res["snapshot"] = snap.get("snapshot", "")
                 res["ref_count"] = snap.get("ref_count", 0)
             return res
@@ -698,7 +754,7 @@ class UniversalToolSurface:
                 return {"ok": False, "error": "ref is required for browser(action='type')"}
             return await handle_browser_tool("browser_type", {"ref": ref, "text": text, "submit": False})
         if act == "download":
-            kw_dl: dict[str, Any] = {"timeout_ms": 120_000}
+            kw_dl: dict[str, Any] = {"timeout_ms": 240_000}
             if ref:
                 kw_dl["ref"] = ref
             if url:
@@ -764,7 +820,8 @@ class UniversalToolSurface:
         from .system_ops import edit_text_file
 
         act = action.strip().lower()
-        p = Path(path).expanduser()
+        expanded_path = os.path.expandvars(os.path.expanduser(str(path or "")))
+        p = Path(expanded_path)
         if not p.is_absolute():
             p = (REPO_ROOT / p).resolve()
         else:
@@ -1164,10 +1221,11 @@ class UniversalToolSurface:
         try:
             from .research_swarm import ParallelSearchRouter
 
-            swarm = ParallelSearchRouter()
-            hits = await swarm.search_lane_c(q, "general", limit=limit)
-            if not hits:
-                hits = await swarm.search_lane_a(q, "general")
+            swarm = getattr(self, "_search_router", None)
+            if swarm is None:
+                swarm = ParallelSearchRouter()
+                self._search_router = swarm
+            hits = await swarm.search(q, intent="general", limit=limit)
             results = [
                 {
                     "title": str(getattr(h, "title", "") or "")[:120],
