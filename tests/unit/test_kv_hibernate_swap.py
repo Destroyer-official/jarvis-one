@@ -22,7 +22,8 @@ def test_llama_swap_yaml_strict_exclusive_matrix() -> None:
     models = cfg["models"]
     brain_cmd = models["gguf-brain"]["cmd"]
     assert "--slot-save-path" in brain_cmd
-    assert "-fa off" in brain_cmd
+    assert "-fa on" in brain_cmd
+    assert "-ctk q8_0" in brain_cmd
     assert "-c 8192" in brain_cmd
     assert "-lm none" in brain_cmd
     assert models["gguf-brain"]["ttl"] == 600

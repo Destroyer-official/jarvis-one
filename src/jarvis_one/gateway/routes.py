@@ -1291,7 +1291,7 @@ async def chat(req: ChatRequest, request: Request):
 
 
 @router.post("/api/chat/stream")
-async def chat_stream(req: ChatRequest, request: Request):
+async def chat_stream(req: ChatRequest, request: Request = None):  # type: ignore[assignment]
     """Stream tool badges and response tokens via SSE."""
     policy_response = _unverifiable_absence_response(req.message)
     if policy_response is not None:
@@ -1326,22 +1326,27 @@ async def chat_stream(req: ChatRequest, request: Request):
                     await queue.put(None)
 
             task = asyncio.create_task(_runner())
+            last_emit = time.monotonic()
             try:
                 while True:
-                    if await request.is_disconnected():
+                    if request is not None and await request.is_disconnected():
                         task.cancel()
                         break
                     try:
                         ev = await asyncio.wait_for(queue.get(), timeout=0.5)
                     except asyncio.TimeoutError:
+                        if time.monotonic() - last_emit >= 15.0:
+                            yield ": keepalive\n\n"
+                            last_emit = time.monotonic()
                         continue
                     if ev is None:
                         break
                     yield f"data: {json.dumps(ev, default=str)}\n\n"
+                    last_emit = time.monotonic()
                 if not task.cancelled():
                     res = await task
                     t_meta = res.timings or {}
-                    yield f"data: {json.dumps({'type': 'done', 'run_id': res.run_id, 'backend': res.backend, 'model': res.model, 'available': res.available, 'thinking': res.thinking, 'steps': res.steps, 'trace': res.trace, 'timings': t_meta, 'effort_tier': t_meta.get('effort_tier'), 'budget_cap': t_meta.get('budget_cap'), 'reasoning_tokens': t_meta.get('reasoning_tokens'), 'llm_cache_n': t_meta.get('llm_cache_n'), 'llm_prompt_n': t_meta.get('llm_prompt_n'), 'prompt_tps': t_meta.get('prompt_tps'), 'eval_tps': t_meta.get('eval_tps'), 'host_ram_pct': t_meta.get('host_ram_pct'), 'response': res.response})}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'run_id': res.run_id, 'backend': res.backend, 'model': res.model, 'available': res.available, 'thinking': res.thinking, 'steps': res.steps, 'trace': res.trace, 'timings': t_meta, 'effort_tier': t_meta.get('effort_tier'), 'peak_effort_tier': t_meta.get('peak_effort_tier'), 'final_effort_tier': t_meta.get('final_effort_tier'), 'budget_cap': t_meta.get('budget_cap'), 'reasoning_tokens': t_meta.get('reasoning_tokens'), 'llm_cache_n': t_meta.get('llm_cache_n'), 'llm_prompt_n': t_meta.get('llm_prompt_n'), 'prompt_tps': t_meta.get('prompt_tps'), 'eval_tps': t_meta.get('eval_tps'), 'host_ram_pct': t_meta.get('host_ram_pct'), 'response': res.response})}\n\n"
             except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError):
                 task.cancel()
             except OSError as exc:

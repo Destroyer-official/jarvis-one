@@ -151,6 +151,7 @@ class AgentCheckpointStore:
                     steps_json TEXT NOT NULL DEFAULT '[]',
                     response TEXT NOT NULL DEFAULT '',
                     effort_tier TEXT NOT NULL DEFAULT 'off',
+                    peak_effort_tier TEXT NOT NULL DEFAULT 'off',
                     budget_cap INTEGER NOT NULL DEFAULT 0,
                     reasoning_tokens INTEGER NOT NULL DEFAULT 0,
                     llm_cache_n INTEGER NOT NULL DEFAULT 0,
@@ -168,6 +169,8 @@ class AgentCheckpointStore:
             }
             if "effort_tier" not in cols:
                 conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN effort_tier TEXT NOT NULL DEFAULT 'off'")
+            if "peak_effort_tier" not in cols:
+                conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN peak_effort_tier TEXT NOT NULL DEFAULT 'off'")
             if "budget_cap" not in cols:
                 conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN budget_cap INTEGER NOT NULL DEFAULT 0")
             if "reasoning_tokens" not in cols:
@@ -197,6 +200,7 @@ class AgentCheckpointStore:
         steps: list[dict[str, Any]],
         response: str = "",
         effort_tier: str = "off",
+        peak_effort_tier: str = "off",
         budget_cap: int = 0,
         reasoning_tokens: int = 0,
         llm_cache_n: int = 0,
@@ -210,10 +214,10 @@ class AgentCheckpointStore:
                 """
                 INSERT INTO agent_checkpoints (
                     run_id, session_id, step_idx, status, messages_json, steps_json,
-                    response, effort_tier, budget_cap, reasoning_tokens,
+                    response, effort_tier, peak_effort_tier, budget_cap, reasoning_tokens,
                     llm_cache_n, llm_prompt_n, prompt_tps, eval_tps, host_ram_pct, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     step_idx=excluded.step_idx,
                     status=excluded.status,
@@ -221,6 +225,7 @@ class AgentCheckpointStore:
                     steps_json=excluded.steps_json,
                     response=excluded.response,
                     effort_tier=excluded.effort_tier,
+                    peak_effort_tier=excluded.peak_effort_tier,
                     budget_cap=excluded.budget_cap,
                     reasoning_tokens=excluded.reasoning_tokens,
                     llm_cache_n=excluded.llm_cache_n,
@@ -239,6 +244,7 @@ class AgentCheckpointStore:
                     json.dumps(steps, ensure_ascii=False, default=str),
                     response,
                     str(effort_tier or "off"),
+                    str(peak_effort_tier or effort_tier or "off"),
                     int(budget_cap or 0),
                     int(reasoning_tokens or 0),
                     int(llm_cache_n or 0),
@@ -268,6 +274,7 @@ class AgentCheckpointStore:
                 "steps": json.loads(row["steps_json"] or "[]"),
                 "response": row["response"] or "",
                 "effort_tier": row["effort_tier"] if "effort_tier" in keys else "off",
+                "peak_effort_tier": row["peak_effort_tier"] if "peak_effort_tier" in keys else (row["effort_tier"] if "effort_tier" in keys else "off"),
                 "budget_cap": int(row["budget_cap"] or 0) if "budget_cap" in keys else 0,
                 "reasoning_tokens": int(row["reasoning_tokens"] or 0) if "reasoning_tokens" in keys else 0,
                 "llm_cache_n": int(row["llm_cache_n"] or 0) if "llm_cache_n" in keys else 0,
@@ -458,11 +465,14 @@ def _build_state_address_diagnostic(
     if tool_name == "shell":
         cmd = str(args.get("command") or "")
         target = cmd[:160]
-        m_ps = _PS_CMDLET_RE.search(cmd)
-        if m_ps:
-            hint = f"Hint: run `Get-Help {m_ps.group(1)} -Examples` or pipe to `Get-Member` to inspect valid parameters/properties."
+        if "-recurse" in cmd.lower() or "measure-object" in cmd.lower() or "is denied" in raw_err.lower():
+            hint = "Hint: avoid slow Get-ChildItem -Recurse pipelines over large trees; use a single fast codemode os.scandir Python pass (< 3s) with try/except PermissionError."
         else:
-            hint = "Hint: run `<bin> --help` or check exact path/flags before retrying."
+            m_ps = _PS_CMDLET_RE.search(cmd)
+            if m_ps:
+                hint = f"Hint: run `Get-Help {m_ps.group(1)} -Examples` or pipe to `Get-Member` to inspect valid parameters/properties."
+            else:
+                hint = "Hint: run `<bin> --help` or check exact path/flags before retrying."
     elif tool_name == "browser":
         target = str(args.get("ref") or args.get("url") or args.get("action") or "")
         if "ref" in raw_err.lower() or "stale" in raw_err.lower():
@@ -643,7 +653,13 @@ def _update_run_context(
             verified = sp.is_file() and sp.stat().st_size > 0
             fbytes = sp.stat().st_size if verified else 0
             run_ctx["downloaded_files"].append({"path": str(sp), "bytes": fbytes, "verified": verified})
-            notes.append(f"downloaded: {sp} ({fbytes} bytes, verified={verified})")
+            if verified:
+                size_mb = round(fbytes / (1024 * 1024), 2)
+                notes.append(
+                    f"download_verified: {sp} ({size_mb} MB) — file is saved on disk; report path and size cleanly unless more steps were requested"
+                )
+            else:
+                notes.append(f"downloaded: {sp} (0 bytes, verified=False)")
         elif run_ctx["browser_url"]:
             notes.append(f"active_url: {run_ctx['browser_url']} (refs={run_ctx['browser_last_refs_count']})")
     elif tool_name == "file_op" and str(args.get("action") or "").lower() in {"write", "edit"}:
@@ -1222,6 +1238,13 @@ class UnifiedAgent:
         url = f"{self.llama_swap_url}/chat/completions"
 
         async def _stream_once(req_payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            if not hasattr(client, "stream"):
+                non_stream_payload = dict(req_payload, stream=False)
+                resp = await client.post(url, json=non_stream_payload)
+                if resp.status_code == 500 and len(req_payload.get("messages") or []) > 2:
+                    return 500, {}
+                resp.raise_for_status()
+                return 200, resp.json()
             content_parts: list[str] = []
             reasoning_parts: list[str] = []
             tc_acc: dict[int, dict[str, Any]] = {}
@@ -1549,6 +1572,8 @@ class UnifiedAgent:
         consecutive_error_turns = 0
         masc_drift = False
         last_effort_tier = "off"
+        peak_effort_tier = "off"
+        effort_rank = {"off": 0, "low": 1, "medium": 2, "high": 3}
         last_budget_cap = 0
         total_reasoning_tokens = 0
         effort_history: list[dict[str, Any]] = []
@@ -1581,6 +1606,8 @@ class UnifiedAgent:
                         deep_cap=deep_budget_cap,
                     )
                 last_effort_tier = turn_tier
+                if effort_rank.get(turn_tier, 0) > effort_rank.get(peak_effort_tier, 0):
+                    peak_effort_tier = turn_tier
                 last_budget_cap = turn_budget
                 turn_had_friction = False
                 turn_had_masc_drift = False
@@ -1964,6 +1991,7 @@ class UnifiedAgent:
                     messages=messages,
                     steps=steps,
                     effort_tier=turn_tier,
+                    peak_effort_tier=peak_effort_tier,
                     budget_cap=turn_budget,
                     reasoning_tokens=total_reasoning_tokens,
                     llm_cache_n=int(last_cache_n or 0),
@@ -2002,6 +2030,7 @@ class UnifiedAgent:
                 steps=steps,
                 response=err_detail,
                 effort_tier=last_effort_tier,
+                peak_effort_tier=peak_effort_tier,
                 budget_cap=last_budget_cap,
                 reasoning_tokens=total_reasoning_tokens,
             )
@@ -2020,6 +2049,8 @@ class UnifiedAgent:
                     "llm_wall_ms": round(llm_wall_ms, 2),
                     "effort_mode": effort_mode,
                     "effort_tier": last_effort_tier,
+                    "final_effort_tier": last_effort_tier,
+                    "peak_effort_tier": peak_effort_tier,
                     "budget_cap": last_budget_cap,
                     "reasoning_tokens": total_reasoning_tokens,
                     "effort_history": effort_history,
@@ -2038,6 +2069,7 @@ class UnifiedAgent:
             steps=steps,
             response=final_text,
             effort_tier=last_effort_tier,
+            peak_effort_tier=peak_effort_tier,
             budget_cap=last_budget_cap,
             reasoning_tokens=total_reasoning_tokens,
             llm_cache_n=int(last_cache_n or 0),
@@ -2052,6 +2084,8 @@ class UnifiedAgent:
             "status": "completed",
             "final_answer": final_text,
             "effort_tier": last_effort_tier,
+            "final_effort_tier": last_effort_tier,
+            "peak_effort_tier": peak_effort_tier,
             "budget_cap": last_budget_cap,
             "reasoning_tokens": total_reasoning_tokens,
             "llm_cache_n": last_cache_n,
@@ -2114,6 +2148,8 @@ class UnifiedAgent:
                 "host_ram_pct": last_host_ram_pct,
                 "effort_mode": effort_mode,
                 "effort_tier": last_effort_tier,
+                "final_effort_tier": last_effort_tier,
+                "peak_effort_tier": peak_effort_tier,
                 "budget_cap": last_budget_cap,
                 "reasoning_tokens": total_reasoning_tokens,
                 "effort_history": effort_history,

@@ -738,6 +738,8 @@ def _prioritize_snapshot_elements(elements: list[dict[str, Any]]) -> list[dict[s
             return 0
         if (role == "link" or tag == "a") and (_DOWNLOAD_HINT_RE.search(href) or _DOWNLOAD_HINT_RE.search(name)):
             return 0
+        if "score" in sel or "subtext" in sel or "points" in name:
+            return 0
         if "nav" in sel or "header" in sel or "footer" in sel or name in _NAV_CHROME_NAMES:
             return 2
         return 1
@@ -2122,9 +2124,19 @@ async def handle_browser_tool(name: str, args: dict[str, Any]) -> dict[str, Any]
         return await execute_webmcp_tool(page, tool_name, call_args)
 
     if name == "browser_console_network":
-        limit = max(1, min(int(args.get("limit") or 50), 200))
-        console_errs = list(_STATE.get("console_errors") or [])[-limit:]
-        net_errs = list(_STATE.get("network_errors") or [])[-limit:]
+        limit = max(1, min(int(args.get("limit") or 10), 50))
+        raw_console = list(_STATE.get("console_errors") or [])[-limit:]
+        raw_net = list(_STATE.get("network_errors") or [])[-limit:]
+        console_errs = [
+            {k: (str(v)[:240] if k == "text" else v) for k, v in item.items()}
+            if isinstance(item, dict) else str(item)[:240]
+            for item in raw_console
+        ]
+        net_errs = [
+            {k: (str(v)[:240] if k in {"url", "status_text", "failure"} else v) for k, v in item.items()}
+            if isinstance(item, dict) else str(item)[:240]
+            for item in raw_net
+        ]
         if bool(args.get("clear", False)):
             _STATE["console_errors"] = []
             _STATE["network_errors"] = []

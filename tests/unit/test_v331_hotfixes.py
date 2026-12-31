@@ -124,4 +124,5 @@ async def test_fast_vs_deep_thinking_payload_and_no_raw_json_synthesis() -> None
         reason_hint="max steps reached",
     )
     assert not _looks_like_raw_tool_json(prose)
-    assert "Checked shell" in prose
+    assert "shell" in prose
+    assert "Worked:" in prose

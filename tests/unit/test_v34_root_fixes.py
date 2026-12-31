@@ -137,7 +137,7 @@ def test_browser_action_console_wiring() -> None:
         res = asyncio.run(surface._exec_browser(action="console"))
         assert res["ok"] is True
         assert res["console_errors"] == ["TypeError: x"]
-        mock_pw.assert_awaited_once_with("browser_console_network", {})
+        mock_pw.assert_awaited_once_with("browser_console_network", {"limit": 10})
 
 
 def test_deterministic_sources_footer_and_run_context() -> None:

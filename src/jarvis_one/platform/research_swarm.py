@@ -43,7 +43,7 @@ class SearchResult:
 class ParallelSearchRouter:
     """Four-lane failover router with per-backend circuit breakers and SQLite cache."""
 
-    BACKENDS = ("yahoo", "startpage", "wikipedia", "duckduckgo", "mojeek", "brave")
+    BACKENDS = ("auto", "duckduckgo", "yahoo", "startpage", "brave", "mojeek", "wikipedia")
 
     def __init__(
         self,
@@ -449,20 +449,24 @@ class ParallelSearchRouter:
 
         attempted: set[str] = set()
         t_lane_start = time.monotonic()
-        while len(attempted) < min(4, len(self.BACKENDS)) and (time.monotonic() - t_lane_start) < 20.0:
+        while len(attempted) < len(self.BACKENDS) and (time.monotonic() - t_lane_start) < 20.0:
             backend = await self._claim_backend(attempted)
             if backend is None:
                 break
             attempted.add(backend)
             try:
                 rows = await asyncio.wait_for(asyncio.to_thread(_run, backend), timeout=7.0)
-                return rows
+                if rows:
+                    return rows
+                self.trip_breaker(backend)
+                await asyncio.sleep(0.2)
             except Exception as exc:
                 text = str(exc).lower()
                 if ("dnserror" in text or "error resolving dns" in text or "query refused" in text) and self._install_httpx_ddgs_client():
                     try:
                         rows = await asyncio.wait_for(asyncio.to_thread(_run, backend), timeout=7.0)
-                        return rows
+                        if rows:
+                            return rows
                     except Exception as retry_exc:
                         exc = retry_exc
                         text = str(exc).lower()
@@ -472,7 +476,32 @@ class ParallelSearchRouter:
                 ):
                     self.trip_breaker(backend)
                 logger.warning("Search backend %s failed: %s", backend, exc)
-        return []
+                await asyncio.sleep(0.2)
+        return await self._http_fallback_search(search_query, intent, limit)
+
+    async def _http_fallback_search(self, query: str, intent: str, limit: int = 5) -> list[SearchResult]:
+        """Resilient non-DDGS HTTP fallback (Bing RSS / DuckDuckGo Lite) on 429/empty hits."""
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        results: list[SearchResult] = []
+        try:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, headers=headers) as client:
+                resp = await client.get("https://www.bing.com/search", params={"q": query, "format": "rss"})
+                if resp.status_code == 200 and "<item>" in resp.text:
+                    import xml.etree.ElementTree as ET
+
+                    root = ET.fromstring(resp.text)
+                    for item in root.findall(".//item")[:limit]:
+                        title = str(item.findtext("title") or "").strip()
+                        link = str(item.findtext("link") or "").strip()
+                        desc = str(item.findtext("description") or "").strip()
+                        if link.startswith(("http://", "https://")):
+                            results.append(SearchResult(title, link, desc[:220], lane="http_fallback:bing_rss", intent=intent))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Bing RSS fallback failed: %s", exc)
+        return results[:limit]
 
     async def search(
         self,
@@ -506,6 +535,12 @@ class ParallelSearchRouter:
                 logger.warning("Search lane %s failed: %s", lane, outcome)
                 continue
             results.extend(outcome)
+        if not results:
+            try:
+                fb = await self._http_fallback_search(search_query, intent, limit)
+                results.extend(fb)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("HTTP fallback search failed: %s", exc)
         if not results and intent != "general":
             try:
                 results.extend(await self.search_lane_a(search_query, "general"))

@@ -169,7 +169,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "browser",
-            "description": "Browser: open/snapshot/click/type/download(ref|url)/console/close.",
+            "description": "Browser: open/snapshot/click/type/download/console/close",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -289,7 +289,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "deliberate",
-            "description": "Deep think/council.",
+            "description": "Think/council.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -728,7 +728,7 @@ class UniversalToolSurface:
                 if "404" in str(nav.get("error") or ""):
                     nav["hint"] = "Do not guess /downloads URLs; re-open the main page and use download with an exact ref from the snapshot (e.g. ref='e4')."
                 return nav
-            snap = await handle_browser_tool("browser_snapshot", {"interactive_only": True, "max_items": 60, "session_id": session_id})
+            snap = await handle_browser_tool("browser_snapshot", {"interactive_only": False, "max_items": 60, "session_id": session_id})
             return {
                 "ok": True,
                 "action": "open",
@@ -746,10 +746,10 @@ class UniversalToolSurface:
             kw: dict[str, Any] = {"ref": ref} if ref else {"selector": text}
             res = await handle_browser_tool("browser_click", kw)
             if res.get("ok"):
-                snap = await handle_browser_tool("browser_snapshot", {"interactive_only": True, "max_items": 60, "session_id": session_id})
+                snap = await handle_browser_tool("browser_snapshot", {"interactive_only": False, "max_items": 60, "session_id": session_id})
                 if snap.get("ref_count", 0) == 0:
                     await asyncio.sleep(0.4)
-                    snap = await handle_browser_tool("browser_snapshot", {"interactive_only": True, "max_items": 60, "session_id": session_id})
+                    snap = await handle_browser_tool("browser_snapshot", {"interactive_only": False, "max_items": 60, "session_id": session_id})
                 res["snapshot"] = snap.get("snapshot", "")
                 res["ref_count"] = snap.get("ref_count", 0)
             return res
@@ -776,7 +776,7 @@ class UniversalToolSurface:
             dy = -500 if str(text).lower().strip() == "up" else 500
             return await handle_browser_tool("browser_mouse_wheel", {"dx": 0, "dy": dy})
         if act == "console":
-            return await handle_browser_tool("browser_console_network", {})
+            return await handle_browser_tool("browser_console_network", {"limit": 10})
         if act == "close":
             return await handle_browser_tool("browser_close", {})
         return {"ok": False, "error": f"unknown browser action {action!r}; use open|snapshot|click|type|download|scroll|console|close"}
@@ -827,6 +827,8 @@ class UniversalToolSurface:
 
         act = action.strip().lower()
         expanded_path = os.path.expandvars(os.path.expanduser(str(path or "")))
+        if os.name != "nt" and "\\" in expanded_path:
+            expanded_path = expanded_path.replace("\\", "/")
         p = Path(expanded_path)
         if not p.is_absolute():
             p = (REPO_ROOT / p).resolve()

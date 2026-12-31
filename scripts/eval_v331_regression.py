@@ -68,6 +68,9 @@ def _call_stream(
                     errors.append("idle_progress_timeout")
                     break
                 line = raw.decode("utf-8", errors="replace").strip()
+                if line.startswith(": keepalive"):
+                    last_progress = time.perf_counter()
+                    continue
                 if not line.startswith("data: "):
                     continue
                 try:
