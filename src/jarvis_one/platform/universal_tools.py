@@ -826,7 +826,8 @@ class UniversalToolSurface:
         from .system_ops import edit_text_file
 
         act = action.strip().lower()
-        expanded_path = os.path.expandvars(os.path.expanduser(str(path or "")))
+        norm_path = _expand_windows_env_vars(str(path or ""))
+        expanded_path = os.path.expandvars(os.path.expanduser(norm_path))
         if os.name != "nt" and "\\" in expanded_path:
             expanded_path = expanded_path.replace("\\", "/")
         p = Path(expanded_path)

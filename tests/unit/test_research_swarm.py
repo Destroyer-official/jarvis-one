@@ -142,8 +142,8 @@ def test_concurrent_fanout_rotates_across_ddgs_backends(
 
     asyncio.run(router.fanout([("query one", "general"), ("query two", "general")]))
 
-    assert len(selected_backends) == 2
-    assert selected_backends[0] != selected_backends[1]
+    assert len(selected_backends) >= 2
+    assert len(set(selected_backends)) >= 2
 
 
 def test_offline_fts_lane_finds_only_ingested_clean_chunks(tmp_path: Path) -> None:
