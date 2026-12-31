@@ -169,7 +169,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "browser",
-            "description": "Browser: open/snapshot/click/type/download(ref|url)/close.",
+            "description": "Browser: open/snapshot/click/type/download(ref|url)/console/close.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -630,6 +630,10 @@ class UniversalToolSurface:
                         session_id=session_id,
                         run_id=run_id,
                     )
+                    if isinstance(res, dict) and not res.get("ok"):
+                        err_txt = str(res.get("stderr") or res.get("error") or "")
+                        if "win32clipboard" in err_txt or "SetClipboardData" in err_txt:
+                            res["hint"] = "Call win32clipboard.EmptyClipboard() after OpenClipboard() and before SetClipboardData(), or use shell: Set-Clipboard -Value '...'."
             elif tool_name == "file_op":
                 res = await asyncio.to_thread(
                     self._exec_file_op,
@@ -771,9 +775,11 @@ class UniversalToolSurface:
         if act == "scroll":
             dy = -500 if str(text).lower().strip() == "up" else 500
             return await handle_browser_tool("browser_mouse_wheel", {"dx": 0, "dy": dy})
+        if act == "console":
+            return await handle_browser_tool("browser_console_network", {})
         if act == "close":
             return await handle_browser_tool("browser_close", {})
-        return {"ok": False, "error": f"unknown browser action {action!r}; use open|snapshot|click|type|download|scroll|close"}
+        return {"ok": False, "error": f"unknown browser action {action!r}; use open|snapshot|click|type|download|scroll|console|close"}
 
     def _exec_codemode(self, code: str, *, session_id: str, run_id: str) -> dict[str, Any]:
         port = self._ensure_bridge_server()

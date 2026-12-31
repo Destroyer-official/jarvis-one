@@ -10,7 +10,7 @@ macros:
   "vulkan-base": >-
     D:/code/Side_projects/ai/artifacts/tools/llama-swap/llama-server.exe
     --host 127.0.0.1 --port ${PORT}
-    -ngl all -np 1 -t 3 --metrics
+    -ngl all -np 1 -t 4 --metrics
 
 models:
   gguf-fast:
@@ -51,15 +51,33 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      -fa off -c 8192 -b 512 -ub 512 -lm none --slot-save-path D:/code/Side_projects/ai/data/kv_cache --chat-template-file D:/code/Side_projects/ai/configs/templates/qwen35_fixed.jinja --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 --reasoning-budget 768
+      -fa on -c 8192 -b 512 -ub 512 -ctk q8_0 -ctv q8_0 -lm none --slot-save-path D:/code/Side_projects/ai/data/kv_cache --chat-template-file D:/code/Side_projects/ai/configs/templates/qwen35_fixed.jinja --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 --reasoning-format deepseek --no-reasoning-preserve --reasoning-budget-message "Budget reached. Conclude cleanly and output the final answer or one valid tool call now."
     filters:
       setParamsByID:
         gguf-local:
+          reasoning_budget_tokens: 0
+          thinking_budget_tokens: 0
           chat_template_kwargs:
             enable_thinking: false
         gguf-brain:
           chat_template_kwargs:
             enable_thinking: true
+
+  gguf-fast-agent:
+    ttl: 60
+    cmd: >-
+      ${vulkan-base}
+      -m D:/code/Side_projects/ai/models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
+      -fa on -c 8192 -b 512 -ub 512 -ctk q8_0 -ctv q8_0 -lm none --jinja --ctx-checkpoints 16 --checkpoint-min-step 0 --cache-reuse 256 -cram 512 --min-p 0.0 --repeat-penalty 1.15 --no-reasoning-preserve --reasoning off
+    filters:
+      setParamsByID:
+        gguf-fast-agent:
+          min_p: 0.0
+          repeat_penalty: 1.15
+          reasoning_budget_tokens: 0
+          thinking_budget_tokens: 0
+          chat_template_kwargs:
+            enable_thinking: false
 
   vision_vlm:
     ttl: 60
@@ -105,6 +123,7 @@ matrix:
     q: gguf-brain
     v: vision_vlm
     r: reranker
+    fa: gguf-fast-agent
   evict_costs:
     e: 60
     q: 55
@@ -113,10 +132,11 @@ matrix:
     r: 10
     v: 5
     c: 5
+    fa: 5
   sets:
     # Strict 1-heavy-model exclusivity: only ONE heavy model may reside in RAM alongside embedder (240 MB).
     # Note: gguf-local aliases gguf-brain (q); gguf-thinker aliases gguf-coder (c).
-    exclusive_slot: "e & (q | c | v | r | f | l)"
+    exclusive_slot: "e & (q | c | v | r | f | l | fa)"
     # Solo set for future 8B+ / MoE models that evict embedder too when added:
     # solo_heavy: "large_model"
     solo_embedder: "e"

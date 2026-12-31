@@ -259,6 +259,26 @@ async def lifespan(app: FastAPI):
             os.environ["JARVIS_PROFILE"] = default_profile
             settings = load_settings()
     ensure_runtime_dirs()
+    # Suppress benign Windows IocpProactor WinError 64/995 on closed SSE client sockets.
+    if os.name == "nt":
+        try:
+            loop = asyncio.get_running_loop()
+            prev_handler = loop.get_exception_handler()
+
+            def _win_sse_exception_handler(lp: asyncio.AbstractEventLoop, ctx: dict[str, Any]) -> None:
+                exc = ctx.get("exception")
+                if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+                    return
+                if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (64, 995, 10053, 10054):
+                    return
+                if prev_handler is not None:
+                    prev_handler(lp, ctx)
+                else:
+                    lp.default_exception_handler(ctx)
+
+            loop.set_exception_handler(_win_sse_exception_handler)
+        except Exception:  # noqa: BLE001
+            pass
     # Enforce PER_MONITOR_AWARE_V2 DPI scaling on Windows at gateway startup.
     if os.name == "nt":
         try:
@@ -732,6 +752,7 @@ async def lifespan(app: FastAPI):
             orchestrator=orchestrator,
             unified_agent=_state.get("unified_agent"),
             events=events,
+            peak_shift=_state.get("peak_shift"),
             notify_fn=_notify_hud,
         )
         _state["heartbeat"] = heartbeat_inst

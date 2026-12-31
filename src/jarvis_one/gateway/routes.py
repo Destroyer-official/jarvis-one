@@ -1291,7 +1291,7 @@ async def chat(req: ChatRequest, request: Request):
 
 
 @router.post("/api/chat/stream")
-async def chat_stream(req: ChatRequest):
+async def chat_stream(req: ChatRequest, request: Request):
     """Stream tool badges and response tokens via SSE."""
     policy_response = _unverifiable_absence_response(req.message)
     if policy_response is not None:
@@ -1326,13 +1326,32 @@ async def chat_stream(req: ChatRequest):
                     await queue.put(None)
 
             task = asyncio.create_task(_runner())
-            while True:
-                ev = await queue.get()
-                if ev is None:
-                    break
-                yield f"data: {json.dumps(ev, default=str)}\n\n"
-            res = await task
-            yield f"data: {json.dumps({'type': 'done', 'run_id': res.run_id, 'backend': res.backend, 'model': res.model, 'available': res.available, 'thinking': res.thinking, 'steps': res.steps, 'trace': res.trace, 'timings': res.timings, 'response': res.response})}\n\n"
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        task.cancel()
+                        break
+                    try:
+                        ev = await asyncio.wait_for(queue.get(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        continue
+                    if ev is None:
+                        break
+                    yield f"data: {json.dumps(ev, default=str)}\n\n"
+                if not task.cancelled():
+                    res = await task
+                    t_meta = res.timings or {}
+                    yield f"data: {json.dumps({'type': 'done', 'run_id': res.run_id, 'backend': res.backend, 'model': res.model, 'available': res.available, 'thinking': res.thinking, 'steps': res.steps, 'trace': res.trace, 'timings': t_meta, 'effort_tier': t_meta.get('effort_tier'), 'budget_cap': t_meta.get('budget_cap'), 'reasoning_tokens': t_meta.get('reasoning_tokens'), 'llm_cache_n': t_meta.get('llm_cache_n'), 'llm_prompt_n': t_meta.get('llm_prompt_n'), 'prompt_tps': t_meta.get('prompt_tps'), 'eval_tps': t_meta.get('eval_tps'), 'host_ram_pct': t_meta.get('host_ram_pct'), 'response': res.response})}\n\n"
+            except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError):
+                task.cancel()
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in (64, 995, 10053, 10054):
+                    raise
+                task.cancel()
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
         return StreamingResponse(unified_event_generator(), media_type="text/event-stream")
 
@@ -1718,9 +1737,25 @@ async def agent_run_detail(run_id: str):
     if orchestrator is None:
         raise HTTPException(status_code=503, detail="Worklist orchestrator not available")
     run = orchestrator.get_run(run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail=f"unknown run_id: {run_id}")
-    return run.to_dict()
+    if run is not None:
+        return run.to_dict()
+    uni = get_unified_agent()
+    if uni is not None and str(run_id).startswith("uni-"):
+        cp = uni.checkpoints.load(run_id)
+        if cp is not None:
+            steps = [
+                {**s, "title": f"{s.get('tool', 'tool')} (turn {s.get('turn', '?')})"}
+                for s in (cp.get("steps") or [])
+            ]
+            return {
+                "run_id": cp["run_id"],
+                "session_id": cp.get("session_id"),
+                "status": cp.get("status") or "done",
+                "final_answer": cp.get("response") or "",
+                "steps": steps,
+                "blackboard": {"xray": {"backend": getattr(uni, "model", "gguf-local"), "model": getattr(uni, "model", "gguf-local"), "intent": "auto"}},
+            }
+    raise HTTPException(status_code=404, detail=f"unknown run_id: {run_id}")
 
 
 @router.get("/api/activity")
@@ -3257,10 +3292,36 @@ async def whatsapp_trace(limit: int = 40):
     for item in items:
         row = dict(item)
         rid = row.get("run_id")
-        if rid and orchestrator is not None:
-            run_obj = orchestrator.get_run(str(rid))
+        if rid:
+            run_obj = orchestrator.get_run(str(rid)) if orchestrator is not None else None
             if run_obj is not None:
                 row["run"] = run_obj.to_dict()
+            elif str(rid).startswith("uni-"):
+                uni = get_unified_agent()
+                cp = uni.checkpoints.load(str(rid)) if uni is not None else None
+                if cp is not None:
+                    steps = [
+                        {**s, "title": f"{s.get('tool', 'tool')} (turn {s.get('turn', '?')})"}
+                        for s in (cp.get("steps") or [])
+                    ]
+                    tool_ms = sum(float(s.get("duration_ms") or 0.0) for s in steps)
+                    row["run"] = {
+                        "run_id": cp["run_id"],
+                        "session_id": cp.get("session_id"),
+                        "goal": row.get("message") or "",
+                        "status": cp.get("status") or "done",
+                        "final_answer": cp.get("response") or row.get("reply") or "",
+                        "steps": steps,
+                        "blackboard": {
+                            "xray": {
+                                "backend": getattr(uni, "model", "gguf-local"),
+                                "model": getattr(uni, "model", "gguf-local"),
+                                "intent": "auto",
+                                "tool_ms": tool_ms,
+                                "total_ms": float(row.get("latency_ms") or tool_ms),
+                            }
+                        },
+                    }
         elif orchestrator is not None and row.get("message"):
             # Fallback match historical/timeout WhatsApp rows whose run_id was null (RAM + disk checkpoints)
             if recent_runs_cache is None:

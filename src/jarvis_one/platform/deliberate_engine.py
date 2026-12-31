@@ -10,6 +10,7 @@ Implements DynaFlow (arXiv:2610.34467) + TTEL (arXiv:2607.21453) + ADIAS (arXiv:
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -112,28 +113,53 @@ class DeliberateEngine:
         model: str,
         messages: list[dict[str, Any]],
         *,
-        max_tokens: int = 512,
+        max_tokens: int = 384,
+        reasoning_budget_tokens: int = 0,
     ) -> str:
         if self._llm_call is not None:
             return await self._llm_call(model, messages, max_tokens)
 
+        budget = max(0, int(reasoning_budget_tokens))
+        is_resident = model in {self.resident_model, "gguf-local", "gguf-brain"}
+        target_model = "gguf-brain" if (is_resident and budget > 0) else model
+        # Cap each persona call strictly at <= 512 tokens (no budget+512 inflation)
+        effective_max_tokens = max(64, min(512, int(max_tokens)))
+
         payload: dict[str, Any] = {
-            "model": model,
+            "model": target_model,
             "messages": messages,
             "temperature": 0.3,
-            "max_tokens": int(max_tokens),
-            "stream": False,
+            "max_tokens": effective_max_tokens,
+            "stream": True,
             "cache_prompt": True,
         }
-        if model == self.resident_model:
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        if is_resident:
+            payload["reasoning_budget_tokens"] = budget
+            payload["thinking_budget_tokens"] = budget
+            payload["chat_template_kwargs"] = {"enable_thinking": budget > 0}
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
-            resp = await client.post(f"{self.llama_swap_url}/chat/completions", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            choices = data.get("choices") or []
-            return str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
+        timeout = httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0)
+        content_parts: list[str] = []
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream("POST", f"{self.llama_swap_url}/chat/completions", json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
+                    raw_ev = line[6:].strip()
+                    if raw_ev == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(raw_ev)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    if delta.get("content"):
+                        content_parts.append(str(delta["content"]))
+        return "".join(content_parts).strip()
 
     async def deliberate(
         self,
@@ -143,6 +169,7 @@ class DeliberateEngine:
         context: str = "",
         image_path: str = "",
         session_id: str = "default",
+        reasoning_budget_tokens: int = 256,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         clean_mode = str(mode or "deep_think").strip().lower()
@@ -150,6 +177,7 @@ class DeliberateEngine:
         if not q:
             return {"ok": False, "error": "deliberate question must not be empty"}
         ctx_block = f"\n\nContext:\n{context[:900]}" if context else ""
+        capped_budget = max(0, min(256, int(reasoning_budget_tokens)))
 
         if clean_mode == "deep_think":
             ans = await self._ask_model(
@@ -158,7 +186,8 @@ class DeliberateEngine:
                     {"role": "system", "content": "Think step by step, check edge cases, and give a concise actionable conclusion."},
                     {"role": "user", "content": f"Question: {q}{ctx_block}"},
                 ],
-                max_tokens=640,
+                max_tokens=512,
+                reasoning_budget_tokens=capped_budget,
             )
             return {
                 "ok": True,
@@ -204,7 +233,7 @@ class DeliberateEngine:
                             {"role": "system", "content": "Synthesize both perspectives into one clear, verified decision."},
                             {"role": "user", "content": f"Problem: {q}\n\n{self.resident_model}: {p1}\n\n{specialist}: {p2}"},
                         ],
-                        max_tokens=448,
+                        max_tokens=512,
                     )
                     return {
                         "ok": True,
@@ -228,14 +257,14 @@ class DeliberateEngine:
         else:
             fallback_reason = ""
 
-        # self_council (either requested directly or graceful RAM-gated fallback)
+        # self_council (<= 2 rounds total: 1 critique round + 1 synthesis, <= 512 tokens/call)
         pragmatist = await self._ask_model(
             self.resident_model,
             [
                 {"role": "system", "content": "Role: Pragmatist Solver. Propose the strongest direct solution in <= 5 bullets."},
                 {"role": "user", "content": f"Problem: {q}{ctx_block}"},
             ],
-            max_tokens=320,
+            max_tokens=384,
         )
         skeptic = await self._ask_model(
             self.resident_model,
@@ -243,7 +272,7 @@ class DeliberateEngine:
                 {"role": "system", "content": "Role: Skeptic Auditor. Expose hidden assumptions, failure modes, and counterexamples in <= 5 bullets."},
                 {"role": "user", "content": f"Problem: {q}{ctx_block}\n\nPragmatist Proposal:\n{pragmatist}"},
             ],
-            max_tokens=320,
+            max_tokens=384,
         )
         verdict = await self._ask_model(
             self.resident_model,
@@ -251,7 +280,7 @@ class DeliberateEngine:
                 {"role": "system", "content": "Role: Synthesizer. Combine Pragmatist and Skeptic into one final actionable verdict."},
                 {"role": "user", "content": f"Problem: {q}\n\nPragmatist:\n{pragmatist}\n\nSkeptic:\n{skeptic}"},
             ],
-            max_tokens=384,
+            max_tokens=512,
         )
         out: dict[str, Any] = {
             "ok": True,

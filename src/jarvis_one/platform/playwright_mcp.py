@@ -723,14 +723,20 @@ _PRIORITY_TAGS = frozenset({"input", "textarea", "select", "button", "table", "h
 _NAV_CHROME_NAMES = frozenset({"about", "privacy", "terms", "contact", "help", "faq", "menu", "skip to content", "home"})
 
 
+_DOWNLOAD_HINT_RE = re.compile(r"(?:\.exe|\.msi|\.zip|\.tar\.gz|\bdownload\b|\binsiders\b|\binstaller\b)", re.I)
+
+
 def _prioritize_snapshot_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Prioritize primary content (forms, inputs, buttons, tables, headings) over header/footer nav links."""
+    """Prioritize primary content (forms, inputs, buttons, tables, headings, download links) over header/footer nav links."""
     def _rank(el: dict[str, Any]) -> int:
         role = str(el.get("role") or "").lower()
         tag = str(el.get("tag") or "").lower()
         sel = str(el.get("selector") or "").lower()
         name = str(el.get("name") or "").strip().lower()
+        href = str(el.get("href") or "").strip().lower()
         if role in _PRIORITY_ROLES or tag in _PRIORITY_TAGS:
+            return 0
+        if (role == "link" or tag == "a") and (_DOWNLOAD_HINT_RE.search(href) or _DOWNLOAD_HINT_RE.search(name)):
             return 0
         if "nav" in sel or "header" in sel or "footer" in sel or name in _NAV_CHROME_NAMES:
             return 2

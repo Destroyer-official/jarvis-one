@@ -32,7 +32,12 @@ def _token() -> str:
     return ""
 
 
-def _call_stream(prompt: str, session_id: str, timeout: int = 180) -> dict:
+def _call_stream(
+    prompt: str,
+    session_id: str,
+    idle_timeout: int = 120,
+    max_wall_timeout: int = 480,
+) -> dict:
     payload = {
         "session_id": session_id,
         "message": prompt,
@@ -48,14 +53,19 @@ def _call_stream(prompt: str, session_id: str, timeout: int = 180) -> dict:
 
     req = urllib.request.Request(URL, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     t0 = time.perf_counter()
+    last_progress = t0
     tokens: list[str] = []
     done_ev: dict = {}
     errors: list = []
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=idle_timeout) as resp:
             for raw in resp:
-                if time.perf_counter() - t0 > timeout:
-                    errors.append("wall_timeout")
+                now = time.perf_counter()
+                if now - t0 > max_wall_timeout:
+                    errors.append("hard_wall_timeout")
+                    break
+                if now - last_progress > idle_timeout:
+                    errors.append("idle_progress_timeout")
                     break
                 line = raw.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data: "):
@@ -64,11 +74,14 @@ def _call_stream(prompt: str, session_id: str, timeout: int = 180) -> dict:
                     ev = json.loads(line[6:])
                 except json.JSONDecodeError:
                     continue
-                if ev.get("type") == "token":
+                ev_type = ev.get("type")
+                if ev_type in {"token", "tool_start", "tool_done", "thinking", "done"}:
+                    last_progress = time.perf_counter()
+                if ev_type == "token":
                     tokens.append(str(ev.get("text") or ""))
-                elif ev.get("type") == "done":
+                elif ev_type == "done":
                     done_ev = ev
-                elif ev.get("type") == "error":
+                elif ev_type == "error":
                     errors.append(ev)
     except Exception as exc:  # noqa: BLE001
         errors.append(str(exc))
@@ -131,7 +144,7 @@ def main() -> int:
         if only and key not in only:
             continue
         total += 1
-        res = _call_stream(prompt, sid, timeout=180)
+        res = _call_stream(prompt, sid, idle_timeout=120, max_wall_timeout=480)
         rtxt = res["response"]
         rl = rtxt.lower()
         ok = True

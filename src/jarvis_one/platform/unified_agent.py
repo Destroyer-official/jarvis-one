@@ -25,10 +25,11 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Optional
 
 import httpx
+import psutil
 
 from .hooks import HookContext, HookEngine, HookPoint, build_default_hook_engine
 from .paths import CONFIG_DIR, DATA_DIR
-from .universal_tools import UNIVERSAL_TOOL_SCHEMAS, UniversalToolSurface
+from .universal_tools import UNIVERSAL_TOOL_SCHEMAS, UniversalToolSurface, scan_memory_write
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +153,11 @@ class AgentCheckpointStore:
                     effort_tier TEXT NOT NULL DEFAULT 'off',
                     budget_cap INTEGER NOT NULL DEFAULT 0,
                     reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                    llm_cache_n INTEGER NOT NULL DEFAULT 0,
+                    llm_prompt_n INTEGER NOT NULL DEFAULT 0,
+                    prompt_tps REAL NOT NULL DEFAULT 0.0,
+                    eval_tps REAL NOT NULL DEFAULT 0.0,
+                    host_ram_pct REAL NOT NULL DEFAULT 0.0,
                     updated_at TEXT NOT NULL
                 )
                 """
@@ -166,6 +172,16 @@ class AgentCheckpointStore:
                 conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN budget_cap INTEGER NOT NULL DEFAULT 0")
             if "reasoning_tokens" not in cols:
                 conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0")
+            if "llm_cache_n" not in cols:
+                conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN llm_cache_n INTEGER NOT NULL DEFAULT 0")
+            if "llm_prompt_n" not in cols:
+                conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN llm_prompt_n INTEGER NOT NULL DEFAULT 0")
+            if "prompt_tps" not in cols:
+                conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN prompt_tps REAL NOT NULL DEFAULT 0.0")
+            if "eval_tps" not in cols:
+                conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN eval_tps REAL NOT NULL DEFAULT 0.0")
+            if "host_ram_pct" not in cols:
+                conn.execute("ALTER TABLE agent_checkpoints ADD COLUMN host_ram_pct REAL NOT NULL DEFAULT 0.0")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_ckpt_session ON agent_checkpoints(session_id, updated_at)"
             )
@@ -183,15 +199,21 @@ class AgentCheckpointStore:
         effort_tier: str = "off",
         budget_cap: int = 0,
         reasoning_tokens: int = 0,
+        llm_cache_n: int = 0,
+        llm_prompt_n: int = 0,
+        prompt_tps: float = 0.0,
+        eval_tps: float = 0.0,
+        host_ram_pct: float = 0.0,
     ) -> None:
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO agent_checkpoints (
                     run_id, session_id, step_idx, status, messages_json, steps_json,
-                    response, effort_tier, budget_cap, reasoning_tokens, updated_at
+                    response, effort_tier, budget_cap, reasoning_tokens,
+                    llm_cache_n, llm_prompt_n, prompt_tps, eval_tps, host_ram_pct, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(run_id) DO UPDATE SET
                     step_idx=excluded.step_idx,
                     status=excluded.status,
@@ -201,6 +223,11 @@ class AgentCheckpointStore:
                     effort_tier=excluded.effort_tier,
                     budget_cap=excluded.budget_cap,
                     reasoning_tokens=excluded.reasoning_tokens,
+                    llm_cache_n=excluded.llm_cache_n,
+                    llm_prompt_n=excluded.llm_prompt_n,
+                    prompt_tps=excluded.prompt_tps,
+                    eval_tps=excluded.eval_tps,
+                    host_ram_pct=excluded.host_ram_pct,
                     updated_at=excluded.updated_at
                 """,
                 (
@@ -214,6 +241,11 @@ class AgentCheckpointStore:
                     str(effort_tier or "off"),
                     int(budget_cap or 0),
                     int(reasoning_tokens or 0),
+                    int(llm_cache_n or 0),
+                    int(llm_prompt_n or 0),
+                    float(prompt_tps or 0.0),
+                    float(eval_tps or 0.0),
+                    float(host_ram_pct or 0.0),
                     _now_iso(),
                 ),
             )
@@ -238,6 +270,11 @@ class AgentCheckpointStore:
                 "effort_tier": row["effort_tier"] if "effort_tier" in keys else "off",
                 "budget_cap": int(row["budget_cap"] or 0) if "budget_cap" in keys else 0,
                 "reasoning_tokens": int(row["reasoning_tokens"] or 0) if "reasoning_tokens" in keys else 0,
+                "llm_cache_n": int(row["llm_cache_n"] or 0) if "llm_cache_n" in keys else 0,
+                "llm_prompt_n": int(row["llm_prompt_n"] or 0) if "llm_prompt_n" in keys else 0,
+                "prompt_tps": float(row["prompt_tps"] or 0.0) if "prompt_tps" in keys else 0.0,
+                "eval_tps": float(row["eval_tps"] or 0.0) if "eval_tps" in keys else 0.0,
+                "host_ram_pct": float(row["host_ram_pct"] or 0.0) if "host_ram_pct" in keys else 0.0,
                 "updated_at": row["updated_at"],
             }
 
@@ -394,10 +431,181 @@ def _new_run_context() -> dict[str, Any]:
         "browser_last_refs_count": 0,
         "downloaded_files": [],
         "written_files": [],
+        "search_sources": [],
         "last_shell_exit_code": None,
         "executed_tools": [],
         "unresolved_errors": [],
     }
+
+
+_EVAL_OR_LOG_PATH_RE = re.compile(r"(?i)(?:eval_blind|jarvis\.log|audit\.sqlite|blind_200)")
+_PS_CMDLET_RE = re.compile(r"\b((?:Get|Set|New|Remove|Invoke|Test|Select|Measure)-[A-Za-z]+)\b")
+
+
+def _build_state_address_diagnostic(
+    tool_name: str,
+    args: dict[str, Any],
+    obs: dict[str, Any],
+    step_id: int,
+    already_tried: str,
+) -> dict[str, Any]:
+    """Build EvoUndo-style exact state-address error grounding + 1-line deterministic hint."""
+    raw_err = str(obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed")
+    stderr_tail = "\n".join(str(obs.get("stderr") or "").splitlines()[-4:])[:240]
+    rc = obs.get("returncode")
+    target = ""
+    hint = ""
+    if tool_name == "shell":
+        cmd = str(args.get("command") or "")
+        target = cmd[:160]
+        m_ps = _PS_CMDLET_RE.search(cmd)
+        if m_ps:
+            hint = f"Hint: run `Get-Help {m_ps.group(1)} -Examples` or pipe to `Get-Member` to inspect valid parameters/properties."
+        else:
+            hint = "Hint: run `<bin> --help` or check exact path/flags before retrying."
+    elif tool_name == "browser":
+        target = str(args.get("ref") or args.get("url") or args.get("action") or "")
+        if "ref" in raw_err.lower() or "stale" in raw_err.lower():
+            try:
+                from .playwright_mcp import _STATE as _PW_STATE
+                valid_refs = [str(e.get("ref")) for e in (_PW_STATE.get("snapshot_elements") or [])[:10] if e.get("ref")]
+                hint = f"Hint: pass a valid numeric ref from the latest snapshot: {valid_refs}"
+            except Exception:  # noqa: BLE001
+                hint = "Hint: call browser(action='snapshot') to refresh numeric refs (e.g. e4)."
+        else:
+            hint = "Hint: inspect browser(action='snapshot') or browser(action='console') for page state."
+    elif tool_name == "codemode":
+        target = str(args.get("code") or "")[:140]
+        if "win32clipboard" in raw_err or "SetClipboardData" in stderr_tail:
+            hint = "Hint: call win32clipboard.EmptyClipboard() before SetClipboardData(), or use shell Set-Clipboard."
+        else:
+            hint = "Hint: check exact traceback line or run discover_tools() for valid tool names/args."
+    elif tool_name == "file_op":
+        target = str(args.get("path") or "")
+        hint = "Hint: verify exact file path with file_op(action='read') or shell Test-Path first."
+    else:
+        target = str(args)[:120]
+        hint = f"Hint: inspect {tool_name} arguments and error before retrying."
+
+    return {
+        "failed_step": f"step_{step_id}:{tool_name}",
+        "tool": tool_name,
+        "target": target,
+        "returncode": rc,
+        "exact_error": _extract_concise_error(raw_err),
+        "stderr_tail": stderr_tail,
+        "already_tried": already_tried,
+        "discovery_hint": hint,
+    }
+
+
+def _query_common_mistakes(
+    error_sig: str,
+    tool_name: str,
+    *,
+    db_path: Optional[Path] = None,
+) -> list[str]:
+    """Query lessons.sqlite (common_mistakes) for top 1-2 matching verified fixes."""
+    path = Path(db_path) if db_path else (DATA_DIR / "memory" / "lessons.sqlite")
+    if not path.is_file():
+        return []
+    sig_tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9_.-]{3,}", str(error_sig or ""))][:6]
+    try:
+        conn = sqlite3.connect(str(path), timeout=3.0)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            """
+            SELECT lesson, tool_failed, score FROM lessons
+            WHERE status = 'active' AND bucket = 'common_mistakes'
+            ORDER BY score DESC, id DESC LIMIT 40
+            """
+        ).fetchall()
+        conn.close()
+    except Exception:  # noqa: BLE001
+        return []
+
+    scored: list[tuple[int, float, str]] = []
+    t_low = str(tool_name or "").lower()
+    for r in rows:
+        lesson = str(r["lesson"] or "").strip()
+        if not lesson:
+            continue
+        tf = str(r["tool_failed"] or "").lower()
+        hay = f"{tf} {lesson}".lower()
+        hits = sum(1 for tok in sig_tokens if tok in hay)
+        if t_low and (tf == t_low or t_low in hay):
+            hits += 2
+        if hits > 0:
+            scored.append((hits, float(r["score"] or 1.0), lesson[:220]))
+    scored.sort(key=lambda item: (-item[0], -item[1]))
+    return [item[2] for item in scored[:2]]
+
+
+def _record_verified_lesson(
+    tool_name: str,
+    error_sig: str,
+    fix_summary: str,
+    *,
+    run_id: str = "",
+    db_path: Optional[Path] = None,
+) -> bool:
+    """Persist verified (error_signature -> working_fix) into lessons.sqlite (common_mistakes)."""
+    combined = f"{error_sig} {fix_summary}"
+    if _EVAL_OR_LOG_PATH_RE.search(combined):
+        return False
+    lesson_text = f"[{tool_name}] When '{_extract_concise_error(error_sig)[:100]}' -> Fix: {str(fix_summary)[:160]}"
+    ok_safe, _ = scan_memory_write(lesson_text)
+    if not ok_safe:
+        return False
+    path = Path(db_path) if db_path else (DATA_DIR / "memory" / "lessons.sqlite")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path), timeout=5.0)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=3000")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lessons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                lesson_hash TEXT UNIQUE NOT NULL,
+                lesson TEXT NOT NULL,
+                bucket TEXT NOT NULL DEFAULT 'task_skills',
+                tool_failed TEXT NOT NULL DEFAULT '',
+                tool_succeeded TEXT NOT NULL DEFAULT '',
+                source_run_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                score REAL NOT NULL DEFAULT 1.0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        lhash = hashlib.sha256(lesson_text.encode("utf-8")).hexdigest()[:32]
+        with conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO lessons (
+                    lesson_hash, lesson, bucket, tool_failed, tool_succeeded,
+                    source_run_id, status, score, created_at
+                )
+                VALUES (?, ?, 'common_mistakes', ?, ?, ?, 'active', 1.0, ?)
+                """,
+                (lhash, lesson_text, tool_name, tool_name, run_id, _now_iso()),
+            )
+        conn.close()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _append_deterministic_sources(text: str, search_sources: list[str]) -> str:
+    """Guarantee a clean 1-line Sources: footer when web_search returned URLs and prose omitted them."""
+    urls = [u for u in search_sources if isinstance(u, str) and u.startswith(("http://", "https://"))]
+    if not urls or not text.strip():
+        return text
+    if any(u in text for u in urls) or re.search(r"https?://\S+", text):
+        return text
+    unique_urls = list(dict.fromkeys(urls))[:3]
+    return f"{text.rstrip()}\n\nSources: {', '.join(unique_urls)}"
 
 
 _SUBPROCESS_ERR_RE = re.compile(r"(traceback \(most recent call last\)|no module named|modulenotfounderror)", re.I)
@@ -446,6 +654,22 @@ def _update_run_context(
             fbytes = fp.stat().st_size if verified else 0
             run_ctx["written_files"].append({"path": str(fp), "bytes": fbytes, "verified": verified})
             notes.append(f"verified_file: {fp} ({fbytes} bytes, verified={verified})")
+    elif tool_name == "web_search":
+        raw_out = str(obs.get("stdout") or "")
+        new_urls: list[str] = []
+        try:
+            items = json.loads(raw_out) if raw_out.strip().startswith("[") else []
+            for it in items:
+                u = str((it or {}).get("url") or "").strip()
+                if u.startswith(("http://", "https://")) and u not in run_ctx["search_sources"]:
+                    run_ctx["search_sources"].append(u)
+                    new_urls.append(u)
+        except Exception:  # noqa: BLE001
+            pass
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        notes.append(f"[CURRENT_DATE: {today_str}]")
+        if run_ctx["search_sources"]:
+            notes.append(f"[SOURCE_URLS: {', '.join(run_ctx['search_sources'][:4])}]")
     elif tool_name in {"shell", "codemode"}:
         rc = obs.get("returncode")
         stderr_s = str(obs.get("stderr") or "")
@@ -630,7 +854,9 @@ class UnifiedAgent:
 
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
-            self._http_client = httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0))
+            self._http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0)
+            )
         return self._http_client
 
     def clear_session(self, session_id: str) -> None:
@@ -683,7 +909,7 @@ class UnifiedAgent:
         return {
             "prefix_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
             "ctx_size": 8192,
-            "flash_attn": "off",
+            "flash_attn": "on",
             "model": self.model,
         }
 
@@ -948,7 +1174,7 @@ class UnifiedAgent:
         messages: list[dict[str, Any]],
         tools: Optional[list[dict[str, Any]]],
         *,
-        max_tokens: int = 1536,
+        max_tokens: int = 768,
         enable_thinking: bool = False,
         reasoning_budget_tokens: int = 0,
         model_override: Optional[str] = None,
@@ -960,9 +1186,15 @@ class UnifiedAgent:
 
         budget = max(0, int(reasoning_budget_tokens))
         thinking_on = bool(enable_thinking) and budget > 0
-        if model_override:
+        if not thinking_on:
+            target_model = (
+                model_override
+                if (model_override and model_override != DEFAULT_THINKING_MODEL)
+                else DEFAULT_MODEL
+            )
+        elif model_override:
             target_model = model_override
-        elif thinking_on and self.model == DEFAULT_MODEL:
+        elif self.model == DEFAULT_MODEL:
             target_model = DEFAULT_THINKING_MODEL
         else:
             target_model = self.model
@@ -976,9 +1208,10 @@ class UnifiedAgent:
             "messages": sanitized,
             "temperature": 0.25,
             "max_tokens": effective_max_tokens,
-            "stream": bool(stream_cb is not None),
+            "stream": True,
             "cache_prompt": True,
             "reasoning_budget_tokens": budget if thinking_on else 0,
+            "thinking_budget_tokens": budget if thinking_on else 0,
             "chat_template_kwargs": {"enable_thinking": thinking_on},
         }
         if tools:
@@ -988,80 +1221,81 @@ class UnifiedAgent:
         client = self._get_http_client()
         url = f"{self.llama_swap_url}/chat/completions"
 
-        if stream_cb is not None:
+        async def _stream_once(req_payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             content_parts: list[str] = []
             reasoning_parts: list[str] = []
             tc_acc: dict[int, dict[str, Any]] = {}
             timings_out: dict[str, Any] = {}
             usage_out: dict[str, Any] = {}
             tokens_streamed = False
-            async with client.stream("POST", url, json=payload) as resp:
-                if resp.status_code == 500 and len(sanitized) > 2:
-                    pass
-                else:
-                    resp.raise_for_status()
-                    async for line in resp.aiter_lines():
-                        if not line or not line.startswith("data: "):
-                            continue
-                        raw_ev = line[6:].strip()
-                        if raw_ev == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(raw_ev)
-                        except json.JSONDecodeError:
-                            continue
-                        if isinstance(chunk.get("timings"), dict):
-                            timings_out = chunk["timings"]
-                        if isinstance(chunk.get("usage"), dict):
-                            usage_out = chunk["usage"]
-                        choices = chunk.get("choices") or []
-                        if not choices:
-                            continue
-                        delta = choices[0].get("delta") or {}
-                        d_rc = delta.get("reasoning_content")
-                        if d_rc:
-                            reasoning_parts.append(str(d_rc))
-                        d_tcs = delta.get("tool_calls") or []
-                        for dtc in d_tcs:
-                            idx = int(dtc.get("index", 0))
-                            entry = tc_acc.setdefault(
-                                idx,
-                                {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
-                            )
-                            if dtc.get("id"):
-                                entry["id"] = str(dtc["id"])
-                            if dtc.get("type"):
-                                entry["type"] = str(dtc["type"])
-                            dfn = dtc.get("function") or {}
-                            if dfn.get("name"):
-                                entry["function"]["name"] += str(dfn["name"])
-                            if dfn.get("arguments"):
-                                entry["function"]["arguments"] += str(dfn["arguments"])
-                        d_txt = delta.get("content")
-                        if d_txt:
-                            content_parts.append(str(d_txt))
-                            if not tc_acc:
-                                tokens_streamed = True
-                                await stream_cb({"type": "token", "text": str(d_txt)})
+            async with client.stream("POST", url, json=req_payload) as resp:
+                if resp.status_code == 500 and len(req_payload.get("messages") or []) > 2:
+                    return 500, {}
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data: "):
+                        continue
+                    raw_ev = line[6:].strip()
+                    if raw_ev == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(raw_ev)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(chunk.get("timings"), dict):
+                        timings_out = chunk["timings"]
+                    if isinstance(chunk.get("usage"), dict):
+                        usage_out = chunk["usage"]
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    d_rc = delta.get("reasoning_content")
+                    if d_rc:
+                        reasoning_parts.append(str(d_rc))
+                    d_tcs = delta.get("tool_calls") or []
+                    for dtc in d_tcs:
+                        idx = int(dtc.get("index", 0))
+                        entry = tc_acc.setdefault(
+                            idx,
+                            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                        )
+                        if dtc.get("id"):
+                            entry["id"] = str(dtc["id"])
+                        if dtc.get("type"):
+                            entry["type"] = str(dtc["type"])
+                        dfn = dtc.get("function") or {}
+                        if dfn.get("name"):
+                            entry["function"]["name"] += str(dfn["name"])
+                        if dfn.get("arguments"):
+                            entry["function"]["arguments"] += str(dfn["arguments"])
+                    d_txt = delta.get("content")
+                    if d_txt:
+                        content_parts.append(str(d_txt))
+                        if stream_cb is not None and not tc_acc:
+                            tokens_streamed = True
+                            await stream_cb({"type": "token", "text": str(d_txt)})
 
-                    assembled_tcs = [tc_acc[k] for k in sorted(tc_acc)] if tc_acc else []
-                    return {
-                        "choices": [{
-                            "message": {
-                                "role": "assistant",
-                                "content": "".join(content_parts),
-                                "reasoning_content": "".join(reasoning_parts),
-                                "tool_calls": assembled_tcs,
-                            }
-                        }],
-                        "timings": timings_out,
-                        "usage": usage_out,
-                        "_tokens_streamed": tokens_streamed,
+            assembled_tcs = [tc_acc[k] for k in sorted(tc_acc)] if tc_acc else []
+            full_content = "".join(content_parts)
+            if not thinking_on and "<think>" in full_content:
+                full_content = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", full_content).strip()
+            return 200, {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": full_content,
+                        "reasoning_content": "".join(reasoning_parts) if thinking_on else "",
+                        "tool_calls": assembled_tcs,
                     }
+                }],
+                "timings": timings_out,
+                "usage": usage_out,
+                "_tokens_streamed": tokens_streamed,
+            }
 
-        payload["stream"] = False
-        resp = await client.post(url, json=payload)
-        if resp.status_code == 500 and len(sanitized) > 2:
+        status_code, result_data = await _stream_once(payload)
+        if status_code == 500 and len(sanitized) > 2:
             pruned = [sanitized[0]]
             for m in sanitized[-2:]:
                 if m.get("role") == "user":
@@ -1070,9 +1304,8 @@ class UnifiedAgent:
                 pruned.append({"role": "user", "content": "Please continue and summarize the answer."})
             retry_payload = dict(payload)
             retry_payload["messages"] = pruned
-            resp = await client.post(url, json=retry_payload)
-        resp.raise_for_status()
-        return resp.json()
+            _, result_data = await _stream_once(retry_payload)
+        return result_data
 
     def _emit_hud(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.events is not None and hasattr(self.events, "publish"):
@@ -1152,7 +1385,7 @@ class UnifiedAgent:
             if eff not in {"auto", "fast", "deep"}:
                 eff = "auto"
             turn_cap = max(self.max_turns, 12) if eff == "deep" else self.max_turns
-            tok_cap = 2048 if eff == "deep" else 1536
+            tok_cap = 1024 if eff == "deep" else 768
 
             return await self._execute_loop(
                 run_id=run_id,
@@ -1221,21 +1454,39 @@ class UnifiedAgent:
         reason_hint: str,
         enable_thinking: bool = False,
         model_override: Optional[str] = None,
+        run_ctx: Optional[dict[str, Any]] = None,
     ) -> tuple[str, float]:
-        """Run one no-tools synthesis pass (dropped back to off/0 budget) and guarantee plain prose."""
+        """Run one no-tools synthesis pass (effort='off', 0 thinking) with 4-part failure explanation."""
+        ctx = run_ctx or {}
+        ok_tools = [f"{t.get('tool')}" for t in trace if t.get("ok")]
+        worked_facts: list[str] = []
+        if ok_tools:
+            worked_facts.append(f"tools succeeded: {', '.join(ok_tools[-4:])}")
+        for df in (ctx.get("downloaded_files") or [])[:2]:
+            worked_facts.append(f"downloaded {df.get('path')} ({df.get('bytes')} bytes)")
+        for wf in (ctx.get("written_files") or [])[:2]:
+            worked_facts.append(f"written {wf.get('path')} ({wf.get('bytes')} bytes)")
+        worked_str = "; ".join(worked_facts) if worked_facts else "none"
+        last_fail = failure_ledger[-1] if failure_ledger else {}
+        failed_str = str(last_fail.get("exact_error") or reason_hint)
+        tried_str = str(last_fail.get("already_tried") or ", ".join(sorted({str(t.get('tool') or '') for t in trace if t.get('tool')})) or "none")
+
         synth_msgs = list(messages) + [{
             "role": "user",
             "content": (
-                f"Tool execution stopped ({reason_hint}). Do NOT output JSON or tool calls. "
-                "Summarize clearly in plain prose what was checked, exact observed results, "
-                "any empty outputs, or any errors encountered."
+                f"Execution stopped ({reason_hint}). Do NOT output JSON or tool calls. "
+                "Reply in plain prose using EXACTLY these 4 crisp lines grounded only in observed facts:\n"
+                "Worked: <verified facts, exit-0 outputs, or exact absolute paths, or 'none'>\n"
+                "Failed: <exact error, exit code, or security guard>\n"
+                "Tried: <recovery actions attempted>\n"
+                "Next: <concrete recommended fix or user action>"
             ),
         }]
         llm_t0 = time.perf_counter()
         data = await self._call_llm(
             synth_msgs,
             None,
-            max_tokens=512,
+            max_tokens=1024,
             enable_thinking=False,
             reasoning_budget_tokens=EFFORT_BUDGET_OFF,
             model_override=model_override,
@@ -1245,18 +1496,16 @@ class UnifiedAgent:
         raw_txt = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
         cleaned = _RAW_XML_STRIP_RE.sub("", _TOOL_CALL_BLOCK_RE.sub("", raw_txt)).strip()
         if cleaned and not _looks_like_raw_tool_json(cleaned):
-            return cleaned, wall_ms
-        # Deterministic prose fallback (never raw tool JSON)
-        ok_tools = [t.get("tool") for t in trace if t.get("ok")]
-        last_err = failure_ledger[-1]["exact_error"] if failure_ledger else ""
-        if ok_tools:
-            note = f"Checked {', '.join(str(x) for x in ok_tools[-3:])}, but no additional formatted output was returned ({reason_hint})."
-            if last_err:
-                note += f" Last error: {last_err}."
-            return note, wall_ms
-        if last_err:
-            return f"Unable to complete the request ({reason_hint}). Last error: {last_err}", wall_ms
-        return f"Unable to produce a complete answer ({reason_hint}).", wall_ms
+            if all(lbl in cleaned for lbl in ("Worked:", "Failed:", "Tried:", "Next:")):
+                return cleaned, wall_ms
+        # Deterministic 4-part prose fallback grounded strictly in RunContext + failure_ledger
+        next_hint = str(last_fail.get("discovery_hint") or f"Inspect the error ({reason_hint}) and retry with corrected parameters.")
+        return (
+            f"Worked: {worked_str}\n"
+            f"Failed: {failed_str}\n"
+            f"Tried: {tried_str}\n"
+            f"Next: {next_hint}"
+        ), wall_ms
 
     async def _execute_loop(
         self,
@@ -1268,7 +1517,7 @@ class UnifiedAgent:
         steps: list[dict[str, Any]],
         start_turn: int,
         max_turns: Optional[int] = None,
-        max_tokens: int = 1536,
+        max_tokens: int = 768,
         effort_mode: str = "auto",
         deep_budget_cap: int = EFFORT_BUDGET_DEEP,
         enable_thinking: Optional[bool] = None,
@@ -1283,9 +1532,13 @@ class UnifiedAgent:
         last_cache_n: Optional[int] = None
         last_prompt_n: Optional[int] = None
         last_prompt_ms: Optional[float] = None
+        last_prompt_tps: Optional[float] = None
+        last_eval_tps: Optional[float] = None
+        last_host_ram_pct: float = round(float(psutil.virtual_memory().percent), 1)
         final_text = ""
         seen_calls: set[tuple[str, str]] = set()
         failed_sig_counts: dict[tuple[str, str], int] = {}
+        pending_error_for_lesson: Optional[tuple[str, str]] = None
         web_search_calls = 0
         dup_streak = 0
         thinking_lines: list[str] = []
@@ -1360,6 +1613,11 @@ class UnifiedAgent:
                     last_cache_n = timings.get("cache_n")
                     last_prompt_n = timings.get("prompt_n")
                     last_prompt_ms = timings.get("prompt_ms")
+                    if timings.get("prompt_per_second") is not None:
+                        last_prompt_tps = round(float(timings["prompt_per_second"]), 2)
+                    if timings.get("predicted_per_second") is not None:
+                        last_eval_tps = round(float(timings["predicted_per_second"]), 2)
+                last_host_ram_pct = round(float(psutil.virtual_memory().percent), 1)
 
                 choices = data.get("choices") or []
                 msg = (choices[0].get("message") or {}) if choices else {}
@@ -1413,13 +1671,26 @@ class UnifiedAgent:
                                 reason_hint="raw JSON guard",
                                 enable_thinking=False,
                                 model_override=model_override,
+                                run_ctx=run_ctx,
                             )
                             llm_wall_ms += extra_ms
                             last_effort_tier = "off"
                             last_budget_cap = EFFORT_BUDGET_OFF
+                        final_text = _append_deterministic_sources(
+                            final_text,
+                            list(run_ctx.get("search_sources") or []),
+                        )
                         if stream_cb is not None and final_text and not data.get("_tokens_streamed"):
                             for i in range(0, len(final_text), 48):
                                 await stream_cb({"type": "token", "text": final_text[i : i + 48]})
+                        elif stream_cb is not None and data.get("_tokens_streamed") and run_ctx.get("search_sources"):
+                            # If tokens were already streamed without Sources:, stream the deterministic Sources footer
+                            footer_only = _append_deterministic_sources(
+                                cleaned_content,
+                                list(run_ctx.get("search_sources") or []),
+                            )
+                            if len(footer_only) > len(cleaned_content):
+                                await stream_cb({"type": "token", "text": footer_only[len(cleaned_content):]})
                         break
 
                 if content:
@@ -1561,15 +1832,23 @@ class UnifiedAgent:
                         has_nonzero = rc_val is not None and int(rc_val) != 0
                         err_lower = str(obs.get("error") or obs.get("reason") or "").lower()
                         is_ref_miss = "invalid ref" in err_lower or "ref is required" in err_lower
-                        if not ok or has_nonzero or is_ref_miss:
+                        is_empty_unexpected = (
+                            ok
+                            and not has_nonzero
+                            and tool_name in {"shell", "codemode", "web_search"}
+                            and not str(obs.get("stdout") or "").strip()
+                            and not str(obs.get("output") or "").strip()
+                            and tool_name == "web_search"
+                        )
+                        if not ok or has_nonzero or is_ref_miss or is_empty_unexpected:
                             turn_had_friction = True
                         if not ok and not blocked:
                             sig = (tool_name, json.dumps(args, sort_keys=True, default=str))
                             seen_calls.discard(sig)
                             failed_sig_counts[sig] = failed_sig_counts.get(sig, 0) + 1
                         state_note = _update_run_context(run_ctx, tool_name, args, obs)
-                        if not ok:
-                            err_reason = str(obs.get("reason") or obs.get("error") or obs.get("stderr") or "failed")
+                        if not ok or has_nonzero or is_ref_miss:
+                            err_reason = str(obs.get("reason") or obs.get("error") or obs.get("stderr") or f"returncode={rc_val}")
                             err_ctx = HookContext(
                                 point=HookPoint.TOOL_ERROR_RECOVERY,
                                 session_id=session_id,
@@ -1581,21 +1860,36 @@ class UnifiedAgent:
                             )
                             err_ctx = self.hooks.run_transform(err_ctx)
                             self.hooks.run_inspect(err_ctx)
-                            failure_ledger.append({
-                                "failed_step": f"step_{step_id}:{tool_name}",
-                                "exact_error": _extract_concise_error(err_reason),
-                                "already_tried": ", ".join(sorted({s["tool"] for s in steps} | {tool_name})),
-                            })
+                            already_tried_s = ", ".join(sorted({s["tool"] for s in steps} | {tool_name}))
+                            diag = _build_state_address_diagnostic(
+                                tool_name, args, obs, step_id, already_tried_s
+                            )
+                            known_fixes = _query_common_mistakes(err_reason, tool_name)
+                            if known_fixes:
+                                diag["known_fixes"] = known_fixes
+                            failure_ledger.append(diag)
+                            if not blocked:
+                                pending_error_for_lesson = (tool_name, _extract_concise_error(err_reason))
                             obs_str = json.dumps({
                                 "ok": False,
                                 "blocked": blocked,
-                                "error": _extract_concise_error(err_reason),
-                                "failure_state": failure_ledger[-1],
+                                "error": diag["exact_error"],
+                                "failure_state": diag,
                             }, ensure_ascii=False)
                             messages.append({"role": "tool", "tool_call_id": tc_id, "content": obs_str})
                             if len(parsed_tcs) == 1:
                                 messages = compact_failed_branch(messages, tool_name=tool_name, reason=err_reason)
                         else:
+                            if pending_error_for_lesson is not None:
+                                prev_tool, prev_err = pending_error_for_lesson
+                                fix_target = str(args.get("command") or args.get("action") or args.get("code") or tool_name)[:140]
+                                _record_verified_lesson(
+                                    prev_tool,
+                                    prev_err,
+                                    f"{tool_name}({fix_target})",
+                                    run_id=run_id,
+                                )
+                                pending_error_for_lesson = None
                             if state_note:
                                 obs = {**obs, "run_state": state_note}
                             obs_str = json.dumps(obs, ensure_ascii=False, default=str)
@@ -1606,14 +1900,19 @@ class UnifiedAgent:
                             "turn": turn_idx + 1,
                             "tool": tool_name,
                             "arguments": args,
-                            "status": "blocked" if blocked else ("done" if ok else "error"),
-                            "ok": ok,
+                            "status": "blocked" if blocked else ("done" if (ok and not has_nonzero) else "error"),
+                            "ok": ok and not has_nonzero,
                             "blocked": blocked,
                             "duration_ms": step_ms,
                             "reason": obs.get("reason") if blocked else None,
                             "effort_tier": turn_tier,
                             "budget_cap": turn_budget,
                             "reasoning_tokens": turn_reasoning_tokens,
+                            "llm_cache_n": last_cache_n,
+                            "llm_prompt_n": last_prompt_n,
+                            "prompt_tps": last_prompt_tps,
+                            "eval_tps": last_eval_tps,
+                            "host_ram_pct": last_host_ram_pct,
                         }
                         steps.append(step_record)
                         trace.append({**step_record, "output_preview": obs_str[:300]})
@@ -1636,10 +1935,12 @@ class UnifiedAgent:
                         reason_hint="repeated identical call",
                         enable_thinking=False,
                         model_override=model_override,
+                        run_ctx=run_ctx,
                     )
                     llm_wall_ms += extra_ms
                     last_effort_tier = "off"
                     last_budget_cap = EFFORT_BUDGET_OFF
+                    final_text = _append_deterministic_sources(final_text, list(run_ctx.get("search_sources") or []))
                     if stream_cb is not None and final_text:
                         for i in range(0, len(final_text), 48):
                             await stream_cb({"type": "token", "text": final_text[i : i + 48]})
@@ -1665,6 +1966,11 @@ class UnifiedAgent:
                     effort_tier=turn_tier,
                     budget_cap=turn_budget,
                     reasoning_tokens=total_reasoning_tokens,
+                    llm_cache_n=int(last_cache_n or 0),
+                    llm_prompt_n=int(last_prompt_n or 0),
+                    prompt_tps=float(last_prompt_tps or 0.0),
+                    eval_tps=float(last_eval_tps or 0.0),
+                    host_ram_pct=last_host_ram_pct,
                 )
             else:
                 final_text, extra_ms = await self._synthesize_final_prose(
@@ -1674,10 +1980,12 @@ class UnifiedAgent:
                     reason_hint="max steps reached",
                     enable_thinking=False,
                     model_override=model_override,
+                    run_ctx=run_ctx,
                 )
                 llm_wall_ms += extra_ms
                 last_effort_tier = "off"
                 last_budget_cap = EFFORT_BUDGET_OFF
+                final_text = _append_deterministic_sources(final_text, list(run_ctx.get("search_sources") or []))
                 if stream_cb is not None and final_text:
                     for i in range(0, len(final_text), 48):
                         await stream_cb({"type": "token", "text": final_text[i : i + 48]})
@@ -1732,6 +2040,11 @@ class UnifiedAgent:
             effort_tier=last_effort_tier,
             budget_cap=last_budget_cap,
             reasoning_tokens=total_reasoning_tokens,
+            llm_cache_n=int(last_cache_n or 0),
+            llm_prompt_n=int(last_prompt_n or 0),
+            prompt_tps=float(last_prompt_tps or 0.0),
+            eval_tps=float(last_eval_tps or 0.0),
+            host_ram_pct=last_host_ram_pct,
         )
         self._emit_hud("agent.done", {
             "run_id": run_id,
@@ -1741,6 +2054,11 @@ class UnifiedAgent:
             "effort_tier": last_effort_tier,
             "budget_cap": last_budget_cap,
             "reasoning_tokens": total_reasoning_tokens,
+            "llm_cache_n": last_cache_n,
+            "llm_prompt_n": last_prompt_n,
+            "prompt_tps": last_prompt_tps,
+            "eval_tps": last_eval_tps,
+            "host_ram_pct": last_host_ram_pct,
         })
 
         if user_message:
@@ -1791,6 +2109,9 @@ class UnifiedAgent:
                 "llm_cache_n": last_cache_n,
                 "llm_prompt_n": last_prompt_n,
                 "llm_prompt_ms": last_prompt_ms,
+                "prompt_tps": last_prompt_tps,
+                "eval_tps": last_eval_tps,
+                "host_ram_pct": last_host_ram_pct,
                 "effort_mode": effort_mode,
                 "effort_tier": last_effort_tier,
                 "budget_cap": last_budget_cap,
