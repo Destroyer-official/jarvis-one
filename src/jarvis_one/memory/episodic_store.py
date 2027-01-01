@@ -103,9 +103,19 @@ class EpisodicStore:
             return False
 
         now = time.time()
-        meta = metadata or {}
-        meta["timestamp"] = now
-        meta["importance"] = importance
+        raw_meta = dict(metadata or {})
+        raw_meta["timestamp"] = now
+        raw_meta["importance"] = importance
+        meta: Dict[str, Any] = {}
+        for k, v in raw_meta.items():
+            if v is None:
+                continue
+            if isinstance(v, (str, int, float, bool)):
+                meta[k] = v
+            elif isinstance(v, list) and v and all(isinstance(x, (str, int, float, bool)) for x in v):
+                meta[k] = v
+            else:
+                meta[k] = json.dumps(v, ensure_ascii=False)[:500]
 
         try:
             # Store vector in the persistent vector collection.

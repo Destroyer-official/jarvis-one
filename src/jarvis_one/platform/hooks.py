@@ -374,12 +374,14 @@ def decide_ssrf_guard(ctx: HookContext) -> HookDecision:
     if tool in {"shell", "codemode"}:
         payload = str(args.get("command") or args.get("code") or "")
         if re.search(
-            r"(?i)\b(invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget|requests\.|httpx\.|urllib\.|aiohttp\.)\b",
+            r"(?i)\b(invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget|fetch_url|requests\.|httpx\.|urllib\.|aiohttp\.)\b",
             payload,
         ):
             for raw_u in _URL_RE.findall(payload):
                 urls.append(raw_u.rstrip(".,;:'\"`}])"))
-            if "file://" in payload.lower():
+            for raw_f in re.findall(r"file://[^\s'\"`}\])]+", payload, re.I):
+                urls.append(raw_f.rstrip(".,;:'\"`}])"))
+            if "file://" in payload.lower() and not any(u.lower().startswith("file://") for u in urls):
                 return HookDecision(
                     allow=False,
                     reason="SSRF guard: file:// scheme is blocked; use public http/https URLs.",
@@ -863,29 +865,35 @@ def build_default_hook_engine(
     # Transform filters (modifying)
     engine.register(HookPoint.POST_TOOL_CALL, HookTier.TRANSFORM, transform_redact_and_compact, name="redact_wrap_compact", priority=50)
 
+    def _publish_event(topic: str, payload: dict[str, Any]) -> None:
+        if events is None or not hasattr(events, "publish"):
+            return
+        try:
+            res = events.publish(topic, payload)
+            if inspect.isawaitable(res):
+                try:
+                    asyncio.get_running_loop().create_task(res)
+                except RuntimeError:
+                    if hasattr(res, "close"):
+                        res.close()
+        except Exception:  # noqa: BLE001
+            pass
+
     # Inspect observers (read-only HUD stream + audit log)
     def _inspect_pre_tool(ctx: HookContext) -> None:
-        if events is not None and hasattr(events, "publish"):
-            try:
-                events.publish("agent.tool_start", {
-                    "session_id": ctx.session_id,
-                    "run_id": ctx.run_id,
-                    "tool": ctx.tool_name,
-                })
-            except Exception:  # noqa: BLE001
-                pass
+        _publish_event("agent.tool_start", {
+            "session_id": ctx.session_id,
+            "run_id": ctx.run_id,
+            "tool": ctx.tool_name,
+        })
 
     def _inspect_post_tool(ctx: HookContext) -> None:
-        if events is not None and hasattr(events, "publish"):
-            try:
-                events.publish("agent.tool_done", {
-                    "session_id": ctx.session_id,
-                    "run_id": ctx.run_id,
-                    "tool": ctx.tool_name,
-                    "error": ctx.error,
-                })
-            except Exception:  # noqa: BLE001
-                pass
+        _publish_event("agent.tool_done", {
+            "session_id": ctx.session_id,
+            "run_id": ctx.run_id,
+            "tool": ctx.tool_name,
+            "error": ctx.error,
+        })
         if audit_log is not None and ctx.error and hasattr(audit_log, "write"):
             try:
                 audit_log.write(

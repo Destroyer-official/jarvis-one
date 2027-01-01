@@ -672,9 +672,10 @@ def _update_run_context(
             notes.append(f"verified_file: {fp} ({fbytes} bytes, verified={verified})")
     elif tool_name == "web_search":
         raw_out = str(obs.get("stdout") or "")
+        clean_out = re.sub(r"</?untrusted_reference_data[^>]*>", "", raw_out).strip()
         new_urls: list[str] = []
         try:
-            items = json.loads(raw_out) if raw_out.strip().startswith("[") else []
+            items = json.loads(clean_out) if clean_out.startswith("[") else []
             for it in items:
                 u = str((it or {}).get("url") or "").strip()
                 if u.startswith(("http://", "https://")) and u not in run_ctx["search_sources"]:
@@ -682,6 +683,12 @@ def _update_run_context(
                     new_urls.append(u)
         except Exception:  # noqa: BLE001
             pass
+        if not new_urls:
+            for u in re.findall(r"https?://[^\s\"'<>\\]+", clean_out):
+                u_clean = u.rstrip(".,;:")
+                if u_clean not in run_ctx["search_sources"]:
+                    run_ctx["search_sources"].append(u_clean)
+                    new_urls.append(u_clean)
         today_str = datetime.now().strftime("%Y-%m-%d")
         notes.append(f"[CURRENT_DATE: {today_str}]")
         if run_ctx["search_sources"]:

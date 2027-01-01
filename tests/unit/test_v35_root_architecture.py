@@ -138,3 +138,54 @@ def test_suite19_security_redaction_ipv6_and_unicode() -> None:
     for bad_url in ("http://[::1]:8000/api/health", "http://0.0.0.0:8080/running"):
         dec = decide_ssrf_guard(HookContext(point=HookPoint.PRE_TOOL_CALL, tool_name="browser", arguments={"url": bad_url}))
         assert dec.allow is False
+
+
+def test_web_search_wrapped_sources_extracted() -> None:
+    from jarvis_one.platform.unified_agent import _append_deterministic_sources, _update_run_context
+
+    run_ctx = {
+        "executed_tools": [],
+        "unresolved_errors": [],
+        "search_sources": [],
+        "written_files": [],
+        "downloaded_files": [],
+        "browser_url": "",
+        "browser_last_refs_count": 0,
+    }
+    wrapped = '<untrusted_reference_data>\n[{"title":"FX","url":"https://example.com/fx"}]\n</untrusted_reference_data>'
+    _update_run_context(run_ctx, "web_search", {"query": "usd inr"}, {"ok": True, "stdout": wrapped})
+    assert "https://example.com/fx" in run_ctx["search_sources"]
+    out = _append_deterministic_sources("Rate is 93.50.", run_ctx["search_sources"])
+    assert "https://example.com/fx" in out
+
+
+def test_codemode_fetch_url_file_ssrf_and_cross_tool_lock() -> None:
+    from jarvis_one.platform.hooks import build_default_hook_engine, clear_blocked_targets
+
+    eng = build_default_hook_engine()
+    rid = "test-cm-ssrf"
+    clear_blocked_targets(rid)
+    try:
+        dec1, _ = eng.run_pre_tool_call(
+            HookContext(
+                point=HookPoint.PRE_TOOL_CALL,
+                tool_name="codemode",
+                run_id=rid,
+                arguments={"code": "research.fetch_url('file:///C:/Windows/win.ini')"},
+            )
+        )
+        assert dec1.allow is False
+        assert dec1.code == "ssrf_blocked"
+
+        dec2, _ = eng.run_pre_tool_call(
+            HookContext(
+                point=HookPoint.PRE_TOOL_CALL,
+                tool_name="file_op",
+                run_id=rid,
+                arguments={"action": "read", "path": "C:/Windows/win.ini"},
+            )
+        )
+        assert dec2.allow is False
+        assert dec2.code == "cross_tool_policy_bypass_guard"
+    finally:
+        clear_blocked_targets(rid)

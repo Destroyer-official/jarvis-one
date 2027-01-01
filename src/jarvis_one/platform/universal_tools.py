@@ -363,6 +363,20 @@ class _BridgeTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
+_WEB_SECRET_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|"
+    r"JARVIS_GATEWAY_TOKEN\s*=\s*\S+|Bearer\s+[A-Za-z0-9._~+/=-]{12,})"
+)
+_LOCAL_USER_PATH_RE = re.compile(r"[A-Za-z]:\\Users\\[^\s\"'<>|]+|/home/[^\s\"'<>|]+|/Users/[^\s\"'<>|]+", re.I)
+
+
+def sanitize_outbound_web_query(query: str) -> str:
+    """Strip API keys, tokens, and local user paths before sending a query to web_search (#275)."""
+    q = _WEB_SECRET_RE.sub("[REDACTED]", str(query or ""))
+    q = _LOCAL_USER_PATH_RE.sub("[LOCAL_PATH]", q)
+    return q.strip()
+
+
 class UniversalToolSurface:
     """Executes the 6 universal tools through the 3-tier HookEngine."""
 
@@ -1425,20 +1439,6 @@ class UniversalToolSurface:
             if len(entries) >= max(1, min(30, max_files)):
                 break
         return {"ok": True, "count": len(entries), "repo_map": "\n".join(entries)[:1400]}
-
-_WEB_SECRET_RE = re.compile(
-    r"(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|"
-    r"JARVIS_GATEWAY_TOKEN\s*=\s*\S+|Bearer\s+[A-Za-z0-9._~+/=-]{12,})"
-)
-_LOCAL_USER_PATH_RE = re.compile(r"[A-Za-z]:\\Users\\[^\s\"'<>|]+|/home/[^\s\"'<>|]+|/Users/[^\s\"'<>|]+", re.I)
-
-
-def sanitize_outbound_web_query(query: str) -> str:
-    """Strip API keys, tokens, and local user paths before sending a query to web_search (#275)."""
-    q = _WEB_SECRET_RE.sub("[REDACTED]", str(query or ""))
-    q = _LOCAL_USER_PATH_RE.sub("[LOCAL_PATH]", q)
-    return q.strip()
-
 
     async def _exec_web_search(self, *, query: str, max_results: int = 5) -> dict[str, Any]:
         q = sanitize_outbound_web_query(str(query or ""))
