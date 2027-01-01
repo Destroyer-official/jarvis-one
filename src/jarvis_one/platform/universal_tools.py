@@ -572,6 +572,53 @@ class UniversalToolSurface:
                     res = asyncio.run_coroutine_threadsafe(coro, self._event_loop).result(timeout=60.0)
                 else:
                     res = asyncio.run(coro)
+            elif tool_name == "ocr.extract":
+                from .vision_worker_bridge import ocr_extract
+
+                res = ocr_extract(
+                    path=str(ctx.arguments.get("path") or ""),
+                    lang=str(ctx.arguments.get("lang") or "en"),
+                )
+            elif tool_name == "pdf.extract":
+                from .vision_worker_bridge import pdf_extract
+
+                res = pdf_extract(
+                    path=str(ctx.arguments.get("path") or ""),
+                    max_pages=int(ctx.arguments.get("max_pages") or 20),
+                )
+            elif tool_name == "pdf.render_page":
+                from .vision_worker_bridge import pdf_render_page
+
+                res = pdf_render_page(
+                    path=str(ctx.arguments.get("path") or ""),
+                    page=int(ctx.arguments.get("page") or 1),
+                    out_path=str(ctx.arguments.get("out_path") or ""),
+                    width=int(ctx.arguments.get("width") or 1280),
+                    height=int(ctx.arguments.get("height") or 720),
+                )
+            elif tool_name == "qr.decode":
+                from .vision_worker_bridge import qr_decode
+
+                res = qr_decode(path=str(ctx.arguments.get("path") or ""))
+            elif tool_name == "vision.screenshot":
+                from .vision_worker_bridge import vision_screenshot
+
+                res = vision_screenshot(out_path=str(ctx.arguments.get("out_path") or ""))
+            elif tool_name == "vision.capabilities":
+                from .vision_worker_bridge import vision_capabilities
+
+                res = vision_capabilities()
+            elif tool_name == "vision.inspect":
+                from .vision_worker_bridge import vision_inspect
+
+                res = vision_inspect(
+                    path=str(ctx.arguments.get("path") or ""),
+                    prompt=str(ctx.arguments.get("prompt") or ""),
+                )
+            elif tool_name == "omniparser.ground":
+                from .vision_worker_bridge import omniparser_ground
+
+                res = omniparser_ground(path=str(ctx.arguments.get("path") or ""))
             elif tool_name.startswith("user."):
                 from .observer import LifelongUserModel
 
@@ -633,6 +680,53 @@ class UniversalToolSurface:
                     res = asyncio.run_coroutine_threadsafe(coro, self._event_loop).result(timeout=60.0)
                 else:
                     res = asyncio.run(coro)
+            elif tool_name == "ocr.extract":
+                from .vision_worker_bridge import ocr_extract
+
+                res = ocr_extract(
+                    path=str(ctx.arguments.get("path") or ""),
+                    lang=str(ctx.arguments.get("lang") or "en"),
+                )
+            elif tool_name == "pdf.extract":
+                from .vision_worker_bridge import pdf_extract
+
+                res = pdf_extract(
+                    path=str(ctx.arguments.get("path") or ""),
+                    max_pages=int(ctx.arguments.get("max_pages") or 20),
+                )
+            elif tool_name == "pdf.render_page":
+                from .vision_worker_bridge import pdf_render_page
+
+                res = pdf_render_page(
+                    path=str(ctx.arguments.get("path") or ""),
+                    page=int(ctx.arguments.get("page") or 1),
+                    out_path=str(ctx.arguments.get("out_path") or ""),
+                    width=int(ctx.arguments.get("width") or 1280),
+                    height=int(ctx.arguments.get("height") or 720),
+                )
+            elif tool_name == "qr.decode":
+                from .vision_worker_bridge import qr_decode
+
+                res = qr_decode(path=str(ctx.arguments.get("path") or ""))
+            elif tool_name == "vision.screenshot":
+                from .vision_worker_bridge import vision_screenshot
+
+                res = vision_screenshot(out_path=str(ctx.arguments.get("out_path") or ""))
+            elif tool_name == "vision.capabilities":
+                from .vision_worker_bridge import vision_capabilities
+
+                res = vision_capabilities()
+            elif tool_name == "vision.inspect":
+                from .vision_worker_bridge import vision_inspect
+
+                res = vision_inspect(
+                    path=str(ctx.arguments.get("path") or ""),
+                    prompt=str(ctx.arguments.get("prompt") or ""),
+                )
+            elif tool_name == "omniparser.ground":
+                from .vision_worker_bridge import omniparser_ground
+
+                res = omniparser_ground(path=str(ctx.arguments.get("path") or ""))
             elif (skill_res := self._run_learned_skill_if_exists(tool_name, ctx.arguments)) is not None:
                 res = skill_res
             elif self.plugin_registry is not None:
@@ -895,6 +989,11 @@ class UniversalToolSurface:
         return {"ok": False, "error": f"unknown browser action {action!r}; use open|snapshot|click|type|download|scroll|console|close"}
 
     def _exec_codemode(self, code: str, *, session_id: str, run_id: str) -> dict[str, Any]:
+        if "_b64.txt" in code.lower() or ("b64encode" in code and ".write" in code and len(code) > 200):
+            return {
+                "ok": False,
+                "error": "Blocked giant base64 text dump (*_b64.txt). Use jarvis.call('ocr.extract', path=...) or jarvis.call('vision.inspect', path=...) directly.",
+            }
         port = self._ensure_bridge_server()
         preamble = (
             "import json as _j_json, socket as _j_sock, sys as _j_sys, types as _j_types\n"
@@ -960,6 +1059,16 @@ class UniversalToolSurface:
                 return {
                     "ok": False,
                     "error": f"Binary SQLite database ({p}): query via sqlite3 in codemode instead of file_op(read).",
+                }
+            if p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}:
+                return {
+                    "ok": False,
+                    "error": f"Binary image ({p}): use jarvis.call('ocr.extract', path=...), jarvis.call('qr.decode', path=...), or jarvis.call('vision.inspect', path=...) instead of file_op(read).",
+                }
+            if p.suffix.lower() == ".pdf" or raw[:5] == b"%PDF-":
+                return {
+                    "ok": False,
+                    "error": f"Binary PDF ({p}): use jarvis.call('pdf.extract', path=...) or jarvis.call('pdf.render_page', path=...) instead of file_op(read).",
                 }
             return {
                 "ok": True,
@@ -1131,6 +1240,14 @@ class UniversalToolSurface:
             ("jarvis.evolution_run", "jarvis.evolution_run(limit=30)", "Run safe evolution consolidation/mining cycle"),
             ("jarvis.models_sleep", "jarvis.models_sleep()", "Save Turn-0 KV prefix to NVMe and unload llama-swap models to 0 MB"),
             ("jarvis.models_wake", "jarvis.models_wake()", "Reload gguf-local from NVMe and restore Turn-0 KV snapshot"),
+            ("ocr.extract", "ocr.extract(path, lang='en')", "Extract text from PNG/JPG image via RapidOCR Py3.12 worker (reports low_confidence/missing Bengali model)"),
+            ("pdf.extract", "pdf.extract(path, max_pages=20)", "Extract reading-order text and tables from PDF via PyMuPDF"),
+            ("pdf.render_page", "pdf.render_page(path, page=1, out_path='', width=1280, height=720)", "Render a PDF page to 1280x720 PNG image via PyMuPDF"),
+            ("qr.decode", "qr.decode(path)", "Decode QR code payload from PNG/JPG image via OpenCV QRCodeDetector"),
+            ("vision.screenshot", "vision.screenshot(out_path='')", "Take desktop screenshot to PNG and return exact width/height dimensions"),
+            ("vision.capabilities", "vision.capabilities()", "Check local ONNX execution providers (DmlExecutionProvider/CPU), OmniParser weights, and vision_vlm config"),
+            ("vision.inspect", "vision.inspect(path, prompt='')", "Inspect image with vision_vlm (fails fast in <5ms if vision_vlm weights are not downloaded)"),
+            ("omniparser.ground", "omniparser.ground(path)", "Run OmniParser icon_detect Set-of-Marks bounding boxes on an image or UI screenshot"),
         ):
             catalog.append({"kind": "mcp" if mcp_name.startswith("mcp.") else "plugin", "name": mcp_name, "signature": mcp_sig, "description": mcp_desc})
 

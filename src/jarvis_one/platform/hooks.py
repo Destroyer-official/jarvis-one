@@ -51,6 +51,8 @@ _SMART_DELETE_CACHE_PARTS = frozenset({
     ".cache",
     "npm-cache",
     "_cacache",
+    "jarvis_test",
+    "jarvis_scratch",
 })
 
 

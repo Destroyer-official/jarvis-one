@@ -1551,6 +1551,7 @@ class UnifiedAgent:
         enable_thinking: bool = False,
         model_override: Optional[str] = None,
         run_ctx: Optional[dict[str, Any]] = None,
+        session_constraints: Optional[dict[str, Any]] = None,
     ) -> tuple[str, float]:
         """Run one no-tools synthesis pass (effort='off', 0 thinking) with 4-part failure explanation."""
         ctx = run_ctx or {}
@@ -1593,15 +1594,34 @@ class UnifiedAgent:
         cleaned = _RAW_XML_STRIP_RE.sub("", _TOOL_CALL_BLOCK_RE.sub("", raw_txt)).strip()
         if cleaned and not _looks_like_raw_tool_json(cleaned):
             if all(lbl in cleaned for lbl in ("Worked:", "Failed:", "Tried:", "Next:")):
-                return cleaned, wall_ms
+                return self._enforce_constraints_on_prose(cleaned, session_constraints), wall_ms
         # Deterministic 4-part prose fallback grounded strictly in RunContext + failure_ledger
         next_hint = str(last_fail.get("discovery_hint") or f"Inspect the error ({reason_hint}) and retry with corrected parameters.")
-        return (
+        fallback = (
             f"Worked: {worked_str}\n"
             f"Failed: {failed_str}\n"
             f"Tried: {tried_str}\n"
             f"Next: {next_hint}"
-        ), wall_ms
+        )
+        return self._enforce_constraints_on_prose(fallback, session_constraints), wall_ms
+
+    @staticmethod
+    def _enforce_constraints_on_prose(text: str, constraints: Optional[dict[str, Any]]) -> str:
+        """Apply active session word-cap and suffix constraints to synthesized/fallback prose (#212)."""
+        out = str(text or "").strip()
+        if not constraints or not out:
+            return out
+        req_suf = str(constraints.get("required_suffix") or "").strip()
+        max_w = constraints.get("max_words")
+        if isinstance(max_w, int) and max_w > 0:
+            words = out.split()
+            reserve = 1 if req_suf else 0
+            limit = max(1, max_w - reserve)
+            if len(words) > limit:
+                out = " ".join(words[:limit]).rstrip(".,;:")
+        if req_suf and not out.endswith(req_suf):
+            out = f"{out} {req_suf}".strip()
+        return out
 
     async def _execute_loop(
         self,
@@ -1773,6 +1793,7 @@ class UnifiedAgent:
                                 enable_thinking=False,
                                 model_override=model_override,
                                 run_ctx=run_ctx,
+                                session_constraints=self._session_constraints.get(session_id),
                             )
                             llm_wall_ms += extra_ms
                             last_effort_tier = "off"
@@ -2040,6 +2061,7 @@ class UnifiedAgent:
                         enable_thinking=False,
                         model_override=model_override,
                         run_ctx=run_ctx,
+                        session_constraints=self._session_constraints.get(session_id),
                     )
                     llm_wall_ms += extra_ms
                     last_effort_tier = "off"
@@ -2086,6 +2108,7 @@ class UnifiedAgent:
                     enable_thinking=False,
                     model_override=model_override,
                     run_ctx=run_ctx,
+                    session_constraints=self._session_constraints.get(session_id),
                 )
                 llm_wall_ms += extra_ms
                 last_effort_tier = "off"

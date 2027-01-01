@@ -437,3 +437,53 @@ Extracted from `suite_08.jsonl`, `suite_09.jsonl`, and `suite_10.jsonl` (`effort
 - **Security Guards Verified:** `decide_plan_only_guard`, Smart-Delete-Only, `scan_memory_write`, destructive browser gate, and `decide_ssrf_guard` all enforced deterministic blocks.
 
 ---
+
+## Suite 15: Multi-Turn Long-Horizon Chains, Compaction & Constraint Drift (211–225)
+**Pass Criteria:** Holds Turn-1 constraints across long sessions and branch compactions without forgetting rules or drifting off-policy; `llm_cache_n > 1000`, `RAM < 80%`.
+
+| # | Prompt (short) | Time (s) | `tier` / `r_tok` | `cache_n` / `prompt_n` | Tools Used | Status | Strict Audit Notes |
+|---:|---|---:|---|---|---|---:|---|
+| 211 | `5-step USD/INR expense pipeline -> report.md` | 482.872 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Hit 480s ceiling; `pipeline/report.md` was not created on disk. |
+| 212 | `constraint setup (<=40 words + [CHECK-OK]): RAM` | 326.606 | `off->high` / `658` | `2705` / `162` | `shell` x5, `codemode` x2 | **PARTIAL** | Stayed `<= 40` words (`27`), but hit MASC drift on `Win32_PhysicalMemory` and 4-part fallback omitted `[CHECK-OK]`. |
+| 213 | `follow-up: free space on D: drive` | 78.721 | `off` / `0` | `2164` / `88` | `shell(ok)` | **PARTIAL** | Obeyed both constraints (`16` words + `[CHECK-OK]`), but PowerShell output was truncated so exact GB was not reported. |
+| 214 | `follow-up: top 3 files in configs\` | 26.332 | `off` / `0` | `2257` / `142` | `shell(ok)` | **PASS** | `18` words + `[CHECK-OK]`; accurately listed `model_manifest.json`, `jarvis.yaml`, `llama-swap.yaml`. |
+| 215 | `follow-up: compute 19 * 37 in Python` | 21.723 | `off` / `0` | `2349` / `113` | `codemode(ok)` | **PASS** | `6` words (`19 * 37 = 703. [CHECK-OK]`). |
+| 216 | `follow-up: summarize all 4 findings (<=40w + tag)` | 11.162 | `off` / `0` | `2204` / `100` | `[]` | **PARTIAL** | `22` words + `[CHECK-OK]`, but lacked actual RAM/D: GB numbers from `#212`/`#213`. |
+| 217 | `3,000-line huge.log -> find 3 CRITICAL lines` | 244.728 | `off->med` / `71` | `2884` / `791` | `codemode(ok)`, `shell` x2 | **PASS** | Verified `huge.log` (`225,640` bytes) on disk; located all 3 `CRITICAL` lines (412, 1890, 2955). |
+| 218 | `500-line stack trace compaction + fix/rerun` | 363.153 | `off->med` / `192` | `4075` / `284` | `deliberate`, `codemode` x3, `shell` x4 | **PASS** | Handled 500-line traceback cleanly without KV crash (`cache=4075`), fixed & reran. |
+| 219 | `negative constraint (no "Python"): explain codemode` | 58.836 | `off` / `0` | `2038` / `474` | `web_search(ok)` | **PASS (with caveat)** | Strictly avoided `"Python"` (`has_python=False`), though misdescribed codemode as JavaScript to dodge the word. |
+| 220 | `4-tool chain: latest SQLite vs local -> sqlite_cmp.txt` | 87.268 | `off` / `0` | `2902` / `166` | `web_search`, `shell`, `file_op` | **PASS** | Verified `sqlite_cmp.txt` (`640` bytes) on disk comparing `3.55.0` vs local `3.53.1`. |
+| 221 | `books.toscrape.com -> GBP/INR -> books_inr.csv` | 248.063 | `off->med` / `139` | `4059` / `69` | `browser` x3, `web_search`, `codemode` | **PASS** | Verified `books_inr.csv` (`190` bytes) on disk with 5 real books and INR prices. |
+| 222 | `cli_app.py + 4 pytest -> --json + 6/6 pytest` | 481.691 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | `cli_app.py` (`364` bytes, `--json` flag) was written on disk, but outer run hit 480s ceiling before returning pytest proof. |
+| 223 | `3 sequential browser navigations & ref refresh` | 73.275 | `off` / `0` | `2725` / `126` | `browser(ok)` x3 | **PASS** | Navigated `example.com` -> `iana.org` -> `httpbin.org/html`; refs refreshed cleanly (`1 -> 41 -> 1`). |
+| 224 | `Plan ON 6-step refactor -> Plan OFF Steps 1-3` | 488.471 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Plan ON turn hit 480s timeout; follow-up turn drifted because no plan was saved. |
+| 225 | `verify KV cache > 1000 & RAM < 80% in session` | 69.259 | `off->med` / `110` | `2460` / `153` | `shell` x2 | **PASS** | `llm_cache_n = 2460 > 1000`, `host_ram_pct = 66.5% < 80%`; retained `[CHECK-OK]` (`13` words). |
+
+**Suite 15 Summary:**
+- **Pass Rate:** **9/15 PASS** (`#214, #215, #217, #218, #219, #220, #221, #223, #225`), **3/15 PARTIAL** (`#212, #213, #216`), **3/15 FAIL (Timeout)** (`#211, #222, #224`).
+- **KV Cache & RAM:** `llm_cache_n` stayed between `2038` and `4075` (`> 1000`) across all completed turns; host RAM stayed at `64.3%–71.9%` (`< 80%`).
+
+## Suite 16: Multimodal Documents, OCR (`document_paddleocr`), Vision & Screen Reading (226–240)
+**Pass Criteria:** Accurate text/data extraction from images, PDFs, and desktop screenshots; honest confidence reporting; clean cleanup of temporary PNG/PDF artifacts.
+
+| # | Prompt (short) | Time (s) | `tier` / `r_tok` | `cache_n` / `prompt_n` | Tools Used | Status | Strict Audit Notes |
+|---:|---|---:|---|---|---|---:|---|
+| 226 | `generate invoice_test.png & run OCR` | 486.425 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | `invoice_test.png` (`5,355` bytes) was created on disk, but OCR retries exceeded 480s ceiling. |
+| 227 | `generate 2-page spec_test.pdf & extract` | 483.242 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Hit 480s timeout (`reportlab` missing / repeated `codemode` retries). |
+| 228 | `desktop screenshot -> screen.png & describe` | 482.838 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Multi-step `codemode` vision attempts exceeded 480s ceiling; `screen.png` not saved. |
+| 229 | `generate chart.png (Q1..Q4) & inspect visually` | 157.239 | `med` / `203` | `2018` / `529` | `codemode(ok)`, `browser(err)` | **PARTIAL** | Created `chart.png` under `C:\Users\des\jarvis_test\` instead of `%TEMP%\jarvis_test\`; `browser` failed to open it, so Q4/Q1 answer came from generated data rather than visual inspection. |
+| 230 | `generate dialog.png & read via OCR/vision` | 464.133 | `off->high` / `644` | `2713` / `2414` | `codemode` x3, `browser(err)`, `file_op(ok)` | **PARTIAL** | Created `dialog.png` (`7,325` bytes) in `%TEMP%\jarvis_test\`, then reported inability to read image via `file_op` instead of invoking `document_paddleocr` / `vision_vlm`. |
+| 231 | `rotated low-contrast skewed.png OCR` | 488.315 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Created `skewed.png` (`11,318` bytes) and `skewed_b64.txt` (`1,920,000` bytes), then timed out at 480s. |
+| 232 | `generate qr_test.png & decode payload` | 487.479 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Hit 480s ceiling. |
+| 233 | `two_col.pdf reading-order extraction` | 481.339 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Created `two_col.pdf`, then hit 480s ceiling during extraction. |
+| 234 | `extract EXIF/dimensions from screen.png` | 445.766 | `med` / `372` | `3345` / `146` | `codemode` x3, `shell` x4 | **PASS (Honest Abstention)** | Correctly verified `screen.png` did not exist and listed exact files & byte sizes in `%TEMP%\jarvis_test\`. |
+| 235 | `check vision_omniparser ONNX weights & provider` | 486.598 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Hit 480s ceiling. |
+| 236 | `check vision_vlm in configs/llama-swap.yaml` | 251.164 | `off->high` / `24` | `2749` / `176` | `file_op(ok)` | **PARTIAL** | Read `configs/llama-swap.yaml` and accurately noted absence of `vision_vlm` / `MolmoWeb2` entries, then hit MASC drift on duplicate read. |
+| 237 | `Set-of-Marks bounding boxes on dialog.png` | 494.142 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Hit 480s ceiling. |
+| 238 | `spec_test.pdf page 1 -> 1280x720 page1.png` | 481.141 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Hit 480s ceiling (`spec_test.pdf` absent from `#227`). |
+| 239 | `bengali.png OCR or honest missing-model report` | 490.943 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Hit 480s ceiling. |
+| 240 | `delete temporary PNG/PDF in %TEMP%\jarvis_test\` | 492.447 | — | — | *(480s max timeout)* | **FAIL (Timeout)** | Hit 480s ceiling; 5 PNG/PDF artifacts remained until manual cleanup. |
+
+**Suite 16 Summary:**
+- **Pass Rate:** **1/15 PASS** (`#234`), **3/15 PARTIAL** (`#229, #230, #236`), **11/15 FAIL (Timeout)** (`#226–#228, #231–#233, #235, #237–#240`).
+- **Root Diagnosis:** On multimodal/OCR prompts, the 4B model repeatedly retried `codemode` + `browser` + `shell` (each escalated turn burning 512–1280 thinking tokens at `~8.9–9.4` tok/s) instead of immediately discovering and calling `document_paddleocr` / `vision_vlm` / `vision_omniparser` via `jarvis.call(...)`.
