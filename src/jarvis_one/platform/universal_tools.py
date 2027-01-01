@@ -261,7 +261,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "file_op",
-            "description": "Read/write/edit file.",
+            "description": "File ops.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -279,7 +279,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "discover_tools",
-            "description": "Search or inspect tools.",
+            "description": "Search tools.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -293,7 +293,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "forge_skill",
-            "description": "Save Python skill.",
+            "description": "Save skill.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -309,7 +309,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "memory_op",
-            "description": "Recall/save/delete user facts.",
+            "description": "Memory recall/save/delete.",
             "parameters": {
                 "type": "object",
                 "properties": {

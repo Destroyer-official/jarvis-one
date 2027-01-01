@@ -1585,7 +1585,8 @@ class UnifiedAgent:
         raw_txt = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
         cleaned = _RAW_XML_STRIP_RE.sub("", _TOOL_CALL_BLOCK_RE.sub("", raw_txt)).strip()
         if cleaned and not _looks_like_raw_tool_json(cleaned):
-            return cleaned, wall_ms
+            if all(lbl in cleaned for lbl in ("Worked:", "Failed:", "Tried:", "Next:")):
+                return cleaned, wall_ms
         # Deterministic 4-part prose fallback grounded strictly in RunContext + failure_ledger
         next_hint = str(last_fail.get("discovery_hint") or f"Inspect the error ({reason_hint}) and retry with corrected parameters.")
         return (
