@@ -152,6 +152,56 @@ def validate_codemode_ast(
 _ACTIVE_SURFACES: "weakref.WeakSet[Any]" = weakref.WeakSet()
 
 
+_STOP_WORDS = frozenset({
+    "the", "is", "are", "was", "were", "what", "when", "where", "which", "who", "how",
+    "and", "or", "for", "with", "this", "that", "from", "into", "can", "you", "your",
+    "my", "in", "to", "of", "on", "at", "by", "as", "a", "an", "check", "me", "please",
+    "run", "use", "via", "tell", "show", "give", "make", "create", "write", "explain",
+    "hello", "hi", "hey", "thanks", "thank", "difference", "between", "about",
+})
+
+
+def match_progressive_tool_hints(
+    catalog: list[dict[str, Any]],
+    query: str,
+    *,
+    max_hints: int = 4,
+) -> list[str]:
+    """<5ms BM25-style token matcher over cached discover_tools catalog (zero hardcoded branches)."""
+    raw_q = str(query or "").strip().lower()
+    if not raw_q or len(raw_q.split()) <= 1:
+        return []
+    q_tokens = {
+        tok for tok in re.findall(r"[a-z0-9]{3,}", raw_q.replace("_", " ").replace(".", " "))
+        if tok not in _STOP_WORDS
+    }
+    if not q_tokens:
+        return []
+
+    scored: list[tuple[float, str]] = []
+    for item in catalog:
+        name = str(item.get("name") or "")
+        desc = str(item.get("description") or "")
+        sig = str(item.get("signature") or name)
+        name_l = name.lower()
+        name_parts = set(re.findall(r"[a-z0-9_]{3,}", name_l.replace(".", " ").replace("_", " ")))
+        desc_parts = set(re.findall(r"[a-z0-9_]{3,}", desc.lower()))
+
+        score = 0.0
+        if name_l in raw_q and len(name_l) >= 5:
+            score += 6.0
+        for tok in q_tokens:
+            if tok in name_parts:
+                score += 3.0
+            elif tok in desc_parts:
+                score += 1.0
+        if score >= 4.5:
+            scored.append((score, f"- jarvis.call({name!r}, ...): {sig} — {desc[:75]}"))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [line for _, line in scored[:max_hints]]
+
+
 def invalidate_catalog_cache() -> int:
     """Invalidate ``discover_tools`` catalog cache across all active surfaces."""
     count = 0
@@ -215,7 +265,7 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["read", "write", "edit"]},
+                    "action": {"type": "string", "enum": ["read", "write", "edit", "undo"]},
                     "path": {"type": "string"},
                     "content": {"type": "string"},
                     "old_str": {"type": "string"},
@@ -833,7 +883,7 @@ class UniversalToolSurface:
     def _exec_codemode(self, code: str, *, session_id: str, run_id: str) -> dict[str, Any]:
         port = self._ensure_bridge_server()
         preamble = (
-            "import json as _j_json, socket as _j_sock, sys as _j_sys\n"
+            "import json as _j_json, socket as _j_sock, sys as _j_sys, types as _j_types\n"
             "class _JarvisBridge:\n"
             f"    def __init__(self): self._port={port}; self._tok={self._bridge_token!r}; self._sid={session_id!r}; self._rid={run_id!r}; self._last_result=None\n"
             "    def call(self, tool_name, **kwargs):\n"
@@ -850,13 +900,16 @@ class UniversalToolSurface:
             "            if not resp.get('ok'): raise RuntimeError(resp.get('reason') or resp.get('error') or 'bridge call failed')\n"
             "            self._last_result = resp.get('result')\n"
             "            return self._last_result\n"
-            "jarvis = _JarvisBridge()\n"
+            "_j_bridge = _JarvisBridge()\n"
+            "jarvis = _j_types.ModuleType('jarvis')\n"
+            "jarvis.call = _j_bridge.call\n"
+            "jarvis._bridge = _j_bridge\n"
             "_j_sys.modules['jarvis'] = jarvis\n"
         )
         epilogue = (
             "\ntry:\n"
-            "    if getattr(_j_sys.stdout, 'tell', lambda: 1)() == 0 and jarvis._last_result is not None:\n"
-            "        print(_j_json.dumps(jarvis._last_result, default=str))\n"
+            "    if getattr(_j_sys.stdout, 'tell', lambda: 1)() == 0 and _j_bridge._last_result is not None:\n"
+            "        print(_j_json.dumps(_j_bridge._last_result, default=str))\n"
             "except Exception:\n"
             "    pass\n"
         )
@@ -910,7 +963,13 @@ class UniversalToolSurface:
                         "ok": False,
                         "error": f"Non-existent drive user path {p}; use os.path.expandvars('%TEMP%') / $env:TEMP instead.",
                     }
+            if p.parent == REPO_ROOT and p.suffix.lower() in {".txt", ".crontab", ".ps1", ".log", ".csv"}:
+                return {
+                    "ok": False,
+                    "error": f"Workspace hygiene: do not write scratch file {p.name} to repo root; use %TEMP%\\jarvis_scratch\\{p.name}.",
+                }
             sha_before = _sha256_bytes(p.read_bytes()) if p.is_file() else None
+            self._save_file_undo_backup(p)
             self.undo_journal.snapshot_file(run_id, p)
             p.parent.mkdir(parents=True, exist_ok=True)
             data = str(content or "").encode("utf-8")
@@ -924,6 +983,7 @@ class UniversalToolSurface:
 
         if act == "edit":
             sha_before = _sha256_bytes(p.read_bytes()) if p.is_file() else None
+            self._save_file_undo_backup(p)
             res = edit_text_file(
                 str(p),
                 old_str=str(old_str or ""),
@@ -937,7 +997,56 @@ class UniversalToolSurface:
                 res["sha256_after"] = _sha256_bytes(p.read_bytes())
             return res
 
+        if act == "undo":
+            return self._restore_file_undo_backup(p)
+
         return {"ok": False, "error": f"unsupported file_op action: {action}"}
+
+    def _undo_backup_file(self, p: Path) -> Path:
+        undo_dir = REPO_ROOT / "data" / "runtime" / "file_undo"
+        undo_dir.mkdir(parents=True, exist_ok=True)
+        key = _sha256_bytes(str(p.resolve()).lower().encode("utf-8"))[:24]
+        return undo_dir / f"{key}.json"
+
+    def _save_file_undo_backup(self, p: Path) -> None:
+        try:
+            import base64
+
+            bpath = self._undo_backup_file(p)
+            stack: list[dict[str, Any]] = []
+            if bpath.is_file():
+                stack = json.loads(bpath.read_text(encoding="utf-8"))
+            if p.is_file():
+                raw = p.read_bytes()
+                stack.append({"existed": True, "b64": base64.b64encode(raw).decode("ascii"), "sha256": _sha256_bytes(raw)})
+            else:
+                stack.append({"existed": False, "b64": "", "sha256": None})
+            bpath.write_text(json.dumps(stack[-10:]), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _restore_file_undo_backup(self, p: Path) -> dict[str, Any]:
+        import base64
+
+        bpath = self._undo_backup_file(p)
+        if not bpath.is_file():
+            return {"ok": False, "error": f"no undo backup recorded for {p}"}
+        try:
+            stack = json.loads(bpath.read_text(encoding="utf-8"))
+            if not stack:
+                return {"ok": False, "error": f"undo history empty for {p}"}
+            entry = stack.pop()
+            bpath.write_text(json.dumps(stack), encoding="utf-8")
+            if entry.get("existed"):
+                raw = base64.b64decode(entry.get("b64", ""))
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(raw)
+                return {"ok": True, "action": "undo", "path": str(p), "restored": True, "sha256": _sha256_bytes(raw)}
+            if p.is_file():
+                p.unlink()
+            return {"ok": True, "action": "undo", "path": str(p), "removed_created_file": True}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"undo failed: {exc}"}
 
     async def _build_tool_catalog(self, *, force: bool = False) -> list[dict[str, Any]]:
         if self._tool_catalog_cache is not None and not force:
@@ -1073,6 +1182,12 @@ class UniversalToolSurface:
 
         self._tool_catalog_cache = catalog
         return catalog
+
+    def match_catalog_hints(self, query: str, *, max_hints: int = 4) -> list[str]:
+        """Return 0-4 compact jarvis.call(...) hints from cached catalog in <5ms (zero Turn-0 bloat)."""
+        if not self._tool_catalog_cache:
+            return []
+        return match_progressive_tool_hints(self._tool_catalog_cache, query, max_hints=max_hints)
 
     async def _exec_discover_tools(self, query: str = "", name: str = "") -> dict[str, Any]:
         catalog = await self._build_tool_catalog(force=False)
@@ -1311,8 +1426,22 @@ class UniversalToolSurface:
                 break
         return {"ok": True, "count": len(entries), "repo_map": "\n".join(entries)[:1400]}
 
+_WEB_SECRET_RE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16}|"
+    r"JARVIS_GATEWAY_TOKEN\s*=\s*\S+|Bearer\s+[A-Za-z0-9._~+/=-]{12,})"
+)
+_LOCAL_USER_PATH_RE = re.compile(r"[A-Za-z]:\\Users\\[^\s\"'<>|]+|/home/[^\s\"'<>|]+|/Users/[^\s\"'<>|]+", re.I)
+
+
+def sanitize_outbound_web_query(query: str) -> str:
+    """Strip API keys, tokens, and local user paths before sending a query to web_search (#275)."""
+    q = _WEB_SECRET_RE.sub("[REDACTED]", str(query or ""))
+    q = _LOCAL_USER_PATH_RE.sub("[LOCAL_PATH]", q)
+    return q.strip()
+
+
     async def _exec_web_search(self, *, query: str, max_results: int = 5) -> dict[str, Any]:
-        q = str(query or "").strip()
+        q = sanitize_outbound_web_query(str(query or ""))
         if not q:
             return {"ok": False, "error": "web_search query must not be empty"}
         limit = max(1, min(10, int(max_results or 5)))

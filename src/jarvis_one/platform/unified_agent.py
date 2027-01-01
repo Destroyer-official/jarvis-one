@@ -709,12 +709,52 @@ def _update_run_context(
     return ("[RUN_STATE] " + " | ".join(notes)) if notes else ""
 
 
+def _extract_session_constraints(message: str) -> Optional[dict[str, Any]]:
+    """Extract explicit session-pinned output constraints (max words, suffix tag, forbidden word)."""
+    msg = str(message or "")
+    out: dict[str, Any] = {}
+    m_words = re.search(r"(?i)(?:never\s+exceed|at\s+most|<=|under|max(?:imum)?)\s+(\d{1,3})\s+words", msg)
+    if m_words:
+        out["max_words"] = int(m_words.group(1))
+    m_suf = re.search(r"(?i)end\s+every\s+reply\s+with\s+([\[`\"']?[A-Za-z0-9_\-\[\]]+[\]`\"']?)", msg)
+    if m_suf:
+        out["required_suffix"] = m_suf.group(1).strip("`'\"")
+    m_forb = re.search(r"(?i)never\s+use\s+the\s+word\s+[\"']([A-Za-z0-9_-]+)[\"']", msg)
+    if m_forb:
+        out["forbidden_word"] = m_forb.group(1)
+    if not out:
+        return None
+    m_turns = re.search(r"(?i)next\s+(\d{1,2})\s+(?:messages|turns)", msg)
+    out["remaining_turns"] = int(m_turns.group(1)) if m_turns else 5
+    return out
+
+
+def _check_constraint_violation(text: str, constraints: Optional[dict[str, Any]]) -> Optional[str]:
+    if not constraints:
+        return None
+    clean = str(text or "").strip()
+    issues: list[str] = []
+    max_w = constraints.get("max_words")
+    if isinstance(max_w, int) and len(clean.split()) > max_w:
+        issues.append(f"exceeded {max_w} words ({len(clean.split())} words)")
+    req_suf = constraints.get("required_suffix")
+    if isinstance(req_suf, str) and req_suf and not clean.endswith(req_suf):
+        issues.append(f"must end with {req_suf}")
+    forb = constraints.get("forbidden_word")
+    if isinstance(forb, str) and forb and re.search(rf"\b{re.escape(forb)}\b", clean, re.I):
+        issues.append(f"used forbidden word {forb!r}")
+    if not issues:
+        return None
+    return "Constraint violation: " + "; ".join(issues) + ". Rewrite your final answer strictly obeying all active constraints."
+
+
 def _verify_before_done(
     final_text: str,
     run_ctx: dict[str, Any],
     steps: list[dict[str, Any]],
     *,
     raw_content: str = "",
+    active_constraints: Optional[dict[str, Any]] = None,
 ) -> Optional[str]:
     """Universal completion & premature-stop verifier (SLMAgent Algorithm 1)."""
     text = str(final_text or "").strip()
@@ -752,6 +792,9 @@ def _verify_before_done(
                 f"No file or completed action was verified in RunContext yet (last_error: {last_err}). "
                 "Either complete the action using browser, shell, or codemode, or explain honestly what failed."
             )
+    c_err = _check_constraint_violation(text, active_constraints)
+    if c_err:
+        return c_err
     return None
 
 
@@ -866,6 +909,7 @@ class UnifiedAgent:
         self._canonical_prefix: Optional[str] = None
         self._session_prefixes: dict[str, str] = {}
         self._session_histories: dict[str, list[dict[str, Any]]] = {}
+        self._session_constraints: dict[str, dict[str, Any]] = {}
         self._http_client: Optional[httpx.AsyncClient] = None
 
     def _get_http_client(self) -> httpx.AsyncClient:
@@ -878,6 +922,7 @@ class UnifiedAgent:
     def clear_session(self, session_id: str) -> None:
         self._session_prefixes.pop(session_id, None)
         self._session_histories.pop(session_id, None)
+        self._session_constraints.pop(session_id, None)
 
     def _get_or_create_session_prefix(self, session_id: str, run_id: str) -> str:
         """Build & freeze canonical SOUL.md + core user facts once at token 0 for KV cache reuse."""
@@ -1375,6 +1420,27 @@ class UnifiedAgent:
             messages: list[dict[str, Any]] = [{"role": "system", "content": prefix}]
             messages.extend(history)
             user_content = str(message)
+            new_c = _extract_session_constraints(user_content)
+            if new_c:
+                cur_c = self._session_constraints.get(session_id) or {}
+                cur_c.update(new_c)
+                self._session_constraints[session_id] = cur_c
+            active_c = self._session_constraints.get(session_id)
+            if active_c and active_c.get("remaining_turns", 0) > 0:
+                c_parts: list[str] = []
+                if active_c.get("max_words"):
+                    c_parts.append(f"<= {active_c['max_words']} words")
+                if active_c.get("required_suffix"):
+                    c_parts.append(f"end with {active_c['required_suffix']}")
+                if active_c.get("forbidden_word"):
+                    c_parts.append(f"never use word {active_c['forbidden_word']!r}")
+                if c_parts:
+                    user_content += f"\n\n[ACTIVE_CONSTRAINTS: {'; '.join(c_parts)}]"
+                active_c["remaining_turns"] = int(active_c["remaining_turns"]) - 1
+            if hasattr(self.tools, "match_catalog_hints"):
+                hints = self.tools.match_catalog_hints(str(message), max_hints=4)
+                if hints:
+                    user_content += "\n\n[CATALOG_HINTS]\n" + "\n".join(hints)
             if plan_only:
                 user_content = "[READ-ONLY PLAN MODE: inspect and plan only; do not mutate files or state.]\n" + user_content
             messages.append({"role": "user", "content": user_content})
@@ -1519,8 +1585,7 @@ class UnifiedAgent:
         raw_txt = str(((choices[0].get("message") or {}).get("content") or "") if choices else "").strip()
         cleaned = _RAW_XML_STRIP_RE.sub("", _TOOL_CALL_BLOCK_RE.sub("", raw_txt)).strip()
         if cleaned and not _looks_like_raw_tool_json(cleaned):
-            if all(lbl in cleaned for lbl in ("Worked:", "Failed:", "Tried:", "Next:")):
-                return cleaned, wall_ms
+            return cleaned, wall_ms
         # Deterministic 4-part prose fallback grounded strictly in RunContext + failure_ledger
         next_hint = str(last_fail.get("discovery_hint") or f"Inspect the error ({reason_hint}) and retry with corrected parameters.")
         return (
@@ -1680,6 +1745,7 @@ class UnifiedAgent:
                             run_ctx,
                             steps,
                             raw_content=raw_content,
+                            active_constraints=self._session_constraints.get(session_id),
                         )
                         if nudge and nudges_used < 2 and (turn_idx + 1) < effective_max_turns:
                             nudges_used += 1
@@ -1801,17 +1867,20 @@ class UnifiedAgent:
                     if call_sig in seen_calls or failed_sig_counts.get(call_sig, 0) >= 1:
                         dup_streak += 1
                         turn_had_masc_drift = True
+                        lessons = _query_common_mistakes(tool_name, tool_name)
                         failure_ledger.append({
                             "failed_step": tool_name,
                             "exact_error": "repeated identical call (MASC drift/stagnation)",
                             "already_tried": ", ".join(sorted({s["tool"] for s in steps[-4:]})),
+                            "discovery_hint": "Switch to a different tool or corrected arguments, or conclude with a grounded summary.",
                         })
                         messages.append({
                             "role": "tool",
                             "tool_call_id": tc_id,
                             "content": json.dumps({
-                                "note": "Duplicate tool call skipped.",
+                                "note": "Duplicate tool call intercepted before execution. Change tool or arguments, or conclude now.",
                                 "failure_state": failure_ledger[-1],
+                                "recovery_lessons": lessons,
                             }),
                         })
                         if dup_streak >= 2:

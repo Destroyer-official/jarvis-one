@@ -400,6 +400,16 @@ class WarmShellWorker:
         else:
             argv = ["sh"]
         from .credential_broker import minimal_worker_env
+        from .paths import REPO_ROOT as _REPO_ROOT_ENV
+
+        worker_env = minimal_worker_env(os.environ)
+        venv_dir = _REPO_ROOT_ENV / "artifacts" / "venv"
+        venv_scripts = venv_dir / ("Scripts" if self.is_windows else "bin")
+        extra_paths = [str(p) for p in (venv_scripts, venv_dir) if p.is_dir()]
+        if extra_paths:
+            cur_path = worker_env.get("PATH", "")
+            sep = os.pathsep
+            worker_env["PATH"] = sep.join(extra_paths + ([cur_path] if cur_path else []))
 
         self._proc = subprocess.Popen(
             argv,
@@ -410,7 +420,7 @@ class WarmShellWorker:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
-            env=minimal_worker_env(os.environ),
+            env=worker_env,
         )
 
     def execute(
