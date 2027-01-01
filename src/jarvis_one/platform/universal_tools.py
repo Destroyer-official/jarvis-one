@@ -139,7 +139,7 @@ def validate_codemode_ast(
                 and isinstance(node.args[0].value, str)
             ):
                 tname = node.args[0].value.strip()
-                if tname not in known_tools and not tname.startswith(("memory.", "cron.")):
+                if tname not in known_tools and not tname.startswith(("memory.", "cron.", "jarvis.")):
                     # Also allow bare browser_* if mcp.playwright.browser_* is in catalog
                     if f"mcp.playwright.{tname}" in known_tools:
                         continue
@@ -259,11 +259,11 @@ UNIVERSAL_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "memory_op",
-            "description": "Recall/save user facts.",
+            "description": "Recall/save/delete user facts.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["recall", "save"]},
+                    "action": {"type": "string", "enum": ["recall", "save", "delete"]},
                     "query_or_fact": {"type": "string"},
                 },
                 "required": ["action", "query_or_fact"],
@@ -432,11 +432,60 @@ class UniversalToolSurface:
 
         try:
             if tool_name.startswith("memory."):
-                action = "recall" if tool_name.endswith("recall") else "save"
+                if tool_name.endswith("delete"):
+                    action = "delete"
+                elif tool_name.endswith("recall"):
+                    action = "recall"
+                else:
+                    action = "save"
                 q = str(ctx.arguments.get("query") or ctx.arguments.get("fact") or ctx.arguments.get("query_or_fact") or "")
                 res = self._exec_memory_op(action=action, query_or_fact=q, session_id=session_id)
             elif tool_name.startswith("cron."):
                 res = self._dispatch_cron_tool(tool_name, ctx.arguments)
+            elif tool_name == "jarvis.evolution_scorecard":
+                from .evolution_loop import EvolutionLoop
+
+                res = EvolutionLoop().compute_scorecard()
+            elif tool_name == "jarvis.evolution_run":
+                from .self_evolution import mine_critic_evals
+
+                res = mine_critic_evals(limit=int(ctx.arguments.get("limit") or 30))
+            elif tool_name in {"observer.status", "jarvis.observer_status"}:
+                from .observer import AmbientObserver
+
+                obs_inst = AmbientObserver()
+                snap = obs_inst.sample_once()
+                res = {"ok": True, "summary": obs_inst.summary_line(), "snapshot": snap, "llm_calls": 0}
+            elif tool_name == "jarvis.models_sleep":
+                import httpx
+
+                try:
+                    r = httpx.post("http://127.0.0.1:8080/api/models/unload", timeout=30.0)
+                    r.raise_for_status()
+                    res = {"ok": True, "sleeping": True, "status_code": r.status_code}
+                except Exception as exc:  # noqa: BLE001
+                    res = {"ok": False, "error": str(exc)}
+            elif tool_name == "jarvis.models_wake":
+                import httpx
+
+                try:
+                    r = httpx.get("http://127.0.0.1:8080/upstream/gguf-local/health", timeout=90.0)
+                    r.raise_for_status()
+                    res = {"ok": True, "sleeping": False, "status_code": r.status_code}
+                except Exception as exc:  # noqa: BLE001
+                    res = {"ok": False, "error": str(exc)}
+            elif tool_name == "research.verify_citations":
+                from .deep_research_solver import verify_citations
+
+                cits = ctx.arguments.get("citations") or []
+                if isinstance(cits, str):
+                    cits = [c.strip() for c in cits.split(",") if c.strip()]
+                coro = verify_citations(list(cits))
+                if self._event_loop is not None and self._event_loop.is_running():
+                    v_res = asyncio.run_coroutine_threadsafe(coro, self._event_loop).result(timeout=60.0)
+                else:
+                    v_res = asyncio.run(coro)
+                res = {"ok": True, "citations": v_res}
             elif tool_name == "repo.map":
                 res = self._exec_repo_map(
                     query=str(ctx.arguments.get("query") or ""),
@@ -840,6 +889,11 @@ class UniversalToolSurface:
             if not p.is_file():
                 return {"ok": False, "error": f"file not found: {p}"}
             raw = p.read_bytes()
+            if p.suffix.lower() in {".sqlite", ".sqlite3", ".db"} or raw[:16] == b"SQLite format 3\x00":
+                return {
+                    "ok": False,
+                    "error": f"Binary SQLite database ({p}): query via sqlite3 in codemode instead of file_op(read).",
+                }
             return {
                 "ok": True,
                 "path": str(p),
@@ -848,6 +902,14 @@ class UniversalToolSurface:
             }
 
         if act == "write":
+            p_str = str(p)
+            if p.drive and p.drive.upper() != "C:" and "\\users\\" in p_str.lower() and not p.parent.exists():
+                c_equiv = Path("C:" + p_str[2:])
+                if c_equiv.parent.exists():
+                    return {
+                        "ok": False,
+                        "error": f"Non-existent drive user path {p}; use os.path.expandvars('%TEMP%') / $env:TEMP instead.",
+                    }
             sha_before = _sha256_bytes(p.read_bytes()) if p.is_file() else None
             self.undo_journal.snapshot_file(run_id, p)
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -937,9 +999,15 @@ class UniversalToolSurface:
             ("cron.run_now", "cron.run_now(job_id)", "Trigger a cron job immediately in an isolated session"),
             ("repo.map", "repo.map(query='', max_files=20)", "Aider-style compressed AST map of files, classes, and functions"),
             ("research.solve", "research.solve(problem, mode='auto', max_rounds=5)", "Adaptive deep research, computable hypothesis verification & citation check"),
+            ("research.verify_citations", "research.verify_citations(citations)", "Verify arXiv IDs/URLs via 4-layer citation verifier (VERIFIED vs UNVERIFIED)"),
             ("user.upsert", "user.upsert(kind, key, value, ttl_seconds=None)", "Save typed fact to LifelongUserModel"),
             ("user.recall", "user.recall(kind=None)", "Recall active non-expired facts from LifelongUserModel"),
             ("observer.status", "observer.status()", "0-LLM ambient Windows foreground, git branch & resource snapshot"),
+            ("jarvis.observer_status", "jarvis.observer_status()", "0-LLM ambient Windows foreground, git branch & resource snapshot"),
+            ("jarvis.evolution_scorecard", "jarvis.evolution_scorecard()", "Return live evolution scorecard (total_runs, first_try_pass_rate, lessons, skills)"),
+            ("jarvis.evolution_run", "jarvis.evolution_run(limit=30)", "Run safe evolution consolidation/mining cycle"),
+            ("jarvis.models_sleep", "jarvis.models_sleep()", "Save Turn-0 KV prefix to NVMe and unload llama-swap models to 0 MB"),
+            ("jarvis.models_wake", "jarvis.models_wake()", "Reload gguf-local from NVMe and restore Turn-0 KV snapshot"),
         ):
             catalog.append({"kind": "mcp" if mcp_name.startswith("mcp.") else "plugin", "name": mcp_name, "signature": mcp_sig, "description": mcp_desc})
 
@@ -1162,6 +1230,27 @@ class UniversalToolSurface:
                 metadata={"source": "memory_op"},
             )
             return {"ok": True, "action": "save", "saved": text}
+        if act == "delete":
+            if not text:
+                return {"ok": False, "error": "query_or_fact is required for memory_op(action='delete')"}
+            recall_kwargs = {"cross_session": True, "top_k": 25}
+            try:
+                sig_params = inspect.signature(self.memory.recall).parameters
+                if "rerank" in sig_params:
+                    recall_kwargs["rerank"] = False
+            except (TypeError, ValueError):
+                pass
+            items = self.memory.recall(session_id, text, **recall_kwargs) or []
+            needle = text.lower()
+            deleted_ids: list[str] = []
+            for it in items:
+                content_s = str(getattr(it, "summary", None) or getattr(it, "content", str(it)))
+                mem_id = str(getattr(it, "id", "") or "")
+                mem_sid = str((getattr(it, "metadata", {}) or {}).get("session_id") or session_id)
+                if mem_id and (needle in content_s.lower() or len(items) <= 5):
+                    if self.memory.forget(mem_sid, mem_id) or self.memory.forget(session_id, mem_id):
+                        deleted_ids.append(mem_id)
+            return {"ok": True, "action": "delete", "query": text, "deleted_count": len(deleted_ids), "deleted_ids": deleted_ids}
         return {"ok": False, "error": f"unsupported memory_op action: {action}"}
 
     def _dispatch_cron_tool(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:

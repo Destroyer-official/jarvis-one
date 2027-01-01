@@ -871,7 +871,7 @@ class UnifiedAgent:
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
             self._http_client = httpx.AsyncClient(
-                timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0)
+                timeout=httpx.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)
             )
         return self._http_client
 

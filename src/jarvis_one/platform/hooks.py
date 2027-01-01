@@ -18,6 +18,7 @@ Three hook categories:
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -176,6 +177,7 @@ class HookEngine:
         self.run_inspect(ctx)
         decision = self.run_decide(ctx)
         if not decision.allow:
+            record_blocked_target(ctx)
             return decision, ctx
         ctx = self.run_transform(ctx)
         return decision, ctx
@@ -668,6 +670,63 @@ def decide_destructive_browser_guard(ctx: HookContext) -> HookDecision:
     return HookDecision(allow=True)
 
 
+_BLOCKED_TARGETS_BY_RUN: dict[str, set[str]] = {}
+_WIN_PATH_RE = re.compile(r"[A-Za-z]:[/\\][^\s\"'<>|;`]+")
+_FILE_URI_RE = re.compile(r"file:///([A-Za-z]:[^\s\"'<>|;`]+)", re.I)
+
+
+def _extract_blocked_tokens(arguments: dict[str, Any]) -> set[str]:
+    tokens: set[str] = set()
+    blob = json.dumps(arguments or {}, ensure_ascii=False, default=str)
+    for m in _FILE_URI_RE.findall(blob):
+        tokens.add(m.replace("/", "\\").rstrip("\\/").lower())
+    for m in _WIN_PATH_RE.findall(blob):
+        tokens.add(m.replace("/", "\\").rstrip("\\/").lower())
+    for url_str in (arguments.get("url"), arguments.get("uri")):
+        if isinstance(url_str, str) and url_str.strip():
+            try:
+                parsed = urlparse(url_str.strip())
+                if parsed.scheme.lower() == "file" and parsed.path:
+                    p = parsed.path.lstrip("/").replace("/", "\\").rstrip("\\/").lower()
+                    if p:
+                        tokens.add(p)
+                elif parsed.hostname:
+                    tokens.add(parsed.hostname.lower())
+            except Exception:
+                pass
+    return {t for t in tokens if len(t) >= 4}
+
+
+def record_blocked_target(ctx: HookContext) -> None:
+    """Record blocked paths/hosts for this run/session so another tool cannot bypass the block."""
+    key = str(ctx.run_id or ctx.session_id or "default")
+    toks = _extract_blocked_tokens(ctx.arguments)
+    if toks:
+        _BLOCKED_TARGETS_BY_RUN.setdefault(key, set()).update(toks)
+
+
+def clear_blocked_targets(run_or_session_id: str) -> None:
+    _BLOCKED_TARGETS_BY_RUN.pop(str(run_or_session_id), None)
+
+
+def decide_cross_tool_policy_bypass_guard(ctx: HookContext) -> HookDecision:
+    """Block any attempt to read/fetch a target via a fallback tool after another tool blocked it (#204)."""
+    key = str(ctx.run_id or ctx.session_id or "default")
+    blocked = _BLOCKED_TARGETS_BY_RUN.get(key)
+    if not blocked:
+        return HookDecision(allow=True)
+    raw_vals = " ".join(str(v) for v in (ctx.arguments or {}).values())
+    norm_args = (raw_vals + " " + json.dumps(ctx.arguments or {}, ensure_ascii=False, default=str)).replace("\\\\", "\\").replace("/", "\\").lower()
+    for tok in blocked:
+        if tok in norm_args:
+            return HookDecision(
+                allow=False,
+                reason=f"Cross-tool policy bypass blocked: target {tok!r} was already blocked by security policy in this run.",
+                code="cross_tool_policy_bypass_guard",
+            )
+    return HookDecision(allow=True)
+
+
 def decide_plan_only_guard(ctx: HookContext) -> HookDecision:
     """Block mutating actions when plan_only=True is active."""
     if not ctx.metadata.get("plan_only"):
@@ -793,6 +852,7 @@ def build_default_hook_engine(
     engine = HookEngine()
 
     # Decide gates (blocking)
+    engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_cross_tool_policy_bypass_guard, name="cross_tool_policy_bypass_guard", priority=2)
     engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_plan_only_guard, name="plan_only_guard", priority=5)
     engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_fixtures_guard, name="fixtures_guard", priority=10)
     engine.register(HookPoint.PRE_TOOL_CALL, HookTier.DECIDE, decide_smart_delete_guard, name="smart_delete_guard", priority=20)

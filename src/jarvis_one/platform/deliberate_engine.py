@@ -138,7 +138,7 @@ class DeliberateEngine:
             payload["thinking_budget_tokens"] = budget
             payload["chat_template_kwargs"] = {"enable_thinking": budget > 0}
 
-        timeout = httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0)
+        timeout = httpx.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)
         content_parts: list[str] = []
         async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream("POST", f"{self.llama_swap_url}/chat/completions", json=payload) as resp:

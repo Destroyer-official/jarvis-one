@@ -51,7 +51,7 @@ models:
     cmd: >-
       ${vulkan-base}
       -m D:/code/Side_projects/ai/models/jarvis/brain/Qwen3.5-4B-Q4_K_M.gguf
-      -fa on -c 8192 -b 512 -ub 512 -ctk q8_0 -ctv q8_0 -lm none --slot-save-path D:/code/Side_projects/ai/data/kv_cache --chat-template-file D:/code/Side_projects/ai/configs/templates/qwen35_fixed.jinja --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 --reasoning-format deepseek --no-reasoning-preserve --reasoning-budget-message "Budget reached. Conclude cleanly and output the final answer or one valid tool call now."
+      -fa on -c 8192 -b 512 -ub 512 -ctk q8_0 -ctv q8_0 -lm none --timeout 600 --slot-save-path D:/code/Side_projects/ai/data/kv_cache --chat-template-file D:/code/Side_projects/ai/configs/templates/qwen35_fixed.jinja --jinja --ctx-checkpoints 32 --checkpoint-min-step 0 --cache-reuse 256 -cram 1024 --reasoning-format deepseek --no-reasoning-preserve --reasoning-budget-message "Budget reached. Conclude cleanly and output the final answer or one valid tool call now."
     filters:
       setParamsByID:
         gguf-local:
