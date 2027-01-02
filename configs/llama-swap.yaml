@@ -67,25 +67,31 @@ models:
     ttl: 60
     cmd: >-
       ${vulkan-base}
-      -m D:/code/Side_projects/ai/models/jarvis/coder/MiniCPM5-2B-Q4_K_M.gguf
-      -fa on -c 8192 -b 512 -ub 512 -ctk q8_0 -ctv q8_0 -lm none --jinja --ctx-checkpoints 16 --checkpoint-min-step 0 --cache-reuse 256 -cram 512 --min-p 0.0 --repeat-penalty 1.15 --no-reasoning-preserve --reasoning off
+      -m D:/code/Side_projects/ai/models/jarvis/fast/LFM3-1.7B-QAD-Q4_0.gguf
+      -fa on -c 8192 -b 512 -ub 512 -ctk q8_0 -ctv q8_0 -lm none --jinja --ctx-checkpoints 16 --checkpoint-min-step 0 --cache-reuse 256 -cram 512 --temp 0.1 --top-k 50 --repeat-penalty 1.1 --no-reasoning-preserve --reasoning off
     filters:
       setParamsByID:
         gguf-fast-agent:
-          min_p: 0.0
-          repeat_penalty: 1.15
           reasoning_budget_tokens: 0
           thinking_budget_tokens: 0
           chat_template_kwargs:
             enable_thinking: false
 
+  ocr_vlm:
+    ttl: 60
+    cmd: >-
+      ${vulkan-base}
+      -m D:/code/Side_projects/ai/models/jarvis/ocr/PaddleOCR-VL-1.8.Q4_K_M.gguf
+      --mmproj D:/code/Side_projects/ai/models/jarvis/ocr/PaddleOCR-VL-1.8.mmproj-f16.gguf
+      -fa on -ctk q8_0 -ctv q8_0 -c 4096 -b 512 -ub 256 -lm none --reasoning off
+
   vision_vlm:
     ttl: 60
     cmd: >-
       ${vulkan-base}
-      -m D:/code/Side_projects/ai/models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf
-      --mmproj D:/code/Side_projects/ai/models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf
-      -fa on -c 4096 -b 512 -ub 128 -cram 256 --no-mmproj-offload --reasoning off
+      -m D:/code/Side_projects/ai/models/jarvis/vision/molmoweb2_2B.Q4_K_M.gguf
+      --mmproj D:/code/Side_projects/ai/models/jarvis/vision/molmoweb2_2B.mmproj-q8_0.gguf
+      -fa on -ctk q8_0 -ctv q8_0 -c 4096 -b 512 -ub 256 -lm none --reasoning off
   # Plug-and-play Tier 3 BrowserOS VLM presets (uncomment/swap inside exclusive_slot matrix `v`, 0 Python edits):
   # MolmoWeb2-2B:  -m .../MolmoWeb2-2B-Q4_K_M.gguf --mmproj .../mmproj-MolmoWeb2-2B-Q8_0.gguf -c 4096 -ngl 99
   # LFM3-VL-2B:    -m .../LFM3-VL-2B-QAD-Q4_0.gguf --mmproj .../mmproj-LFM3-VL-2B-Q8_0.gguf -c 4096 -ngl 99
@@ -104,9 +110,11 @@ models:
   embedder:
     ttl: 0
     cmd: >-
-      ${vulkan-base}
-      -m D:/code/Side_projects/ai/models/embed/nomic-embed-text-v1.5.Q8_0.gguf
-      -fa on --embeddings --pooling mean -c 2048 -b 2048 -ub 2048
+      D:/code/Side_projects/ai/artifacts/tools/llama-swap/llama-server.exe
+      --host 127.0.0.1 --port ${PORT}
+      -ngl 0 -np 1 -t 4 --metrics
+      -m D:/code/Side_projects/ai/models/jarvis/embedder/harrier-oss-v1-0.6B-Q4_K_M.gguf
+      -fa on --embeddings --pooling last -c 4096 -b 512 -ub 512
 
 hooks:
   on_startup:
@@ -122,6 +130,7 @@ matrix:
     c: gguf-coder
     q: gguf-brain
     v: vision_vlm
+    o: ocr_vlm
     r: reranker
     fa: gguf-fast-agent
   evict_costs:
@@ -131,12 +140,13 @@ matrix:
     f: 15
     r: 10
     v: 5
+    o: 5
     c: 5
     fa: 5
   sets:
-    # Strict 1-heavy-model exclusivity: only ONE heavy model may reside in RAM alongside embedder (240 MB).
+    # Strict 1-heavy-model exclusivity: only ONE heavy model may reside in RAM alongside embedder.
     # Note: gguf-local aliases gguf-brain (q); gguf-thinker aliases gguf-coder (c).
-    exclusive_slot: "e & (q | c | v | r | f | l | fa)"
+    exclusive_slot: "e & (q | c | v | o | r | f | l | fa)"
     # Solo set for future 8B+ / MoE models that evict embedder too when added:
     # solo_heavy: "large_model"
     solo_embedder: "e"

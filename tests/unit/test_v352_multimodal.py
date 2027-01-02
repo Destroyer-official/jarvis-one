@@ -94,8 +94,10 @@ def test_qr_decode_and_ocr_and_bengali_missing(tmp_path: Path) -> None:
     assert "INV-2026-88" in ocr["text"]
 
     bn = ocr_extract(str(inv_p), lang="bn")
-    assert bn["ok"] is False
-    assert "missing_language_model" in str(bn.get("warning") or bn.get("error"))
+    if bn.get("ok"):
+        assert bn.get("provider") == "ocr_vlm"
+    else:
+        assert "missing_language_model" in str(bn.get("warning") or bn.get("error"))
 
 
 def test_vision_capabilities_and_fail_fast_inspect(tmp_path: Path) -> None:

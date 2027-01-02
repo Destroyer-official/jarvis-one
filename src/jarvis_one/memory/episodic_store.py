@@ -84,10 +84,13 @@ class EpisodicStore:
         conn.commit()
         conn.close()
 
-    def _get_embedding(self, text: str) -> List[float]:
+    def _get_embedding(self, text: str, *, is_query: bool = False) -> List[float]:
         if not self.embedder:
             return []
-        return self.embedder.encode(text, convert_to_numpy=True).tolist()
+        try:
+            return self.embedder.encode(text, convert_to_numpy=True, is_query=is_query).tolist()
+        except TypeError:
+            return self.embedder.encode(text, convert_to_numpy=True).tolist()
 
     # ─────────────────────────────────────────────
     # STORE EPISODES
@@ -165,7 +168,7 @@ class EpisodicStore:
 
     def search_episodes(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
         """Search for relevant past episodes by semantic similarity."""
-        embedding = self._get_embedding(query)
+        embedding = self._get_embedding(query, is_query=True)
         if not embedding:
             return []
 

@@ -52,12 +52,23 @@
     {
       "id": "vision_vlm",
       "group": "vlm",
-      "role": "Screen UI comprehension & dense OCR via llama-swap Vulkan + mmproj",
+      "role": "Tier-3 BrowserOS VLM & UI comprehension via llama-swap Vulkan + mmproj",
       "source": "huggingface",
-      "repo_id": "LiquidAI/LFM3-VL-2B-GGUF",
+      "repo_id": "prithivMLmods/molmoweb2_2B-GGUF",
       "files": [
-        {"remote": "LFM3-VL-2B-QAD-Q4_0.gguf", "local": "models/vision/lfm3-vl-2b/LFM3-VL-2B-QAD-Q4_0.gguf", "bytes": 1049615648},
-        {"remote": "mmproj-LFM3-VL-2B-Q8_0.gguf", "local": "models/vision/lfm3-vl-2b/mmproj-LFM3-VL-2B-Q8_0.gguf", "bytes": 203031872}
+        {"remote": "molmoweb2_2B.Q4_K_M.gguf", "local": "models/jarvis/vision/molmoweb2_2B.Q4_K_M.gguf"},
+        {"remote": "molmoweb2_2B.mmproj-q8_0.gguf", "local": "models/jarvis/vision/molmoweb2_2B.mmproj-q8_0.gguf"}
+      ]
+    },
+    {
+      "id": "ocr_vlm",
+      "group": "vlm",
+      "role": "Tier-2 OCR & Bengali/table VLM via llama-swap Vulkan + mmproj",
+      "source": "huggingface",
+      "repo_id": "prithivMLmods/PaddleOCR-VL-1.8-GGUF",
+      "files": [
+        {"remote": "PaddleOCR-VL-1.8.Q4_K_M.gguf", "local": "models/jarvis/ocr/PaddleOCR-VL-1.8.Q4_K_M.gguf"},
+        {"remote": "PaddleOCR-VL-1.8.mmproj-f16.gguf", "local": "models/jarvis/ocr/PaddleOCR-VL-1.8.mmproj-f16.gguf"}
       ]
     },
     {
@@ -79,10 +90,10 @@
     {
       "id": "embedder_gguf",
       "group": "memory",
-      "role": "Primary 768-dim archival embeddings via llama-swap /v1/embeddings (ttl=0, c=2048)",
+      "role": "Primary 1024-dim multilingual archival embeddings via llama-swap /v1/embeddings (ttl=0, c=4096)",
       "source": "huggingface",
-      "repo_id": "nomic-ai/nomic-embed-text-v1.5-GGUF",
-      "files": [{"remote": "nomic-embed-text-v1.5.Q8_0.gguf", "local": "models/embed/nomic-embed-text-v1.5.Q8_0.gguf"}]
+      "repo_id": "SuperPauly/harrier-oss-v1-0.6b-gguf",
+      "files": [{"remote": "harrier-oss-v1-0.6B-Q4_K_M.gguf", "local": "models/jarvis/embedder/harrier-oss-v1-0.6B-Q4_K_M.gguf"}]
     },
     {
       "id": "memory_embedder",

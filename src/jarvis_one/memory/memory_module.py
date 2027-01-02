@@ -320,7 +320,10 @@ class MemoryModule:
         
         try:
             # Generate query embedding
-            query_embedding = self.embedding_model.encode(query, show_progress_bar=False).tolist()
+            try:
+                query_embedding = self.embedding_model.encode(query, show_progress_bar=False, is_query=True).tolist()
+            except TypeError:
+                query_embedding = self.embedding_model.encode(query, show_progress_bar=False).tolist()
         except Exception as e:
             error = EmbeddingError(query, e)
             log_error(error)

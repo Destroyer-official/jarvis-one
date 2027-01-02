@@ -88,21 +88,82 @@ def _run_winrt_ocr(img_path: Path) -> dict[str, Any]:
     return {"ok": False, "error": "OCR backend unavailable (rapidocr and WinRT OCR failed)"}
 
 
-def ocr_extract(path: str, lang: str = "en") -> dict[str, Any]:
-    """Extract text from an image using Py 3.12 RapidOCR worker (with WinRT fallback)."""
+def _call_llama_swap_vision(model_name: str, img_path: Path, prompt_text: str, timeout: float = 120.0) -> dict[str, Any]:
+    """Call OpenAI-compatible vision/OCR slot (ocr_vlm / vision_vlm) on llama-swap :8080."""
+    import base64
+    import urllib.request
+
+    mime = "image/png" if img_path.suffix.lower() == ".png" else "image/jpeg"
+    b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+    payload = {
+        "model": model_name,
+        "temperature": 0.0,
+        "max_tokens": 512,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                    {"type": "text", "text": prompt_text},
+                ],
+            }
+        ],
+    }
+    req = urllib.request.Request(
+        "http://127.0.0.1:8080/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    txt = str((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "").strip()
+    return {"ok": bool(txt), "text": txt, "provider": model_name, "timings": data.get("timings") or {}}
+
+
+def ocr_extract(path: str, lang: str = "en", *, use_vlm: bool = False, table: bool = False) -> dict[str, Any]:
+    """Extract text via Tier-1 RapidOCR (fast English), escalating to Tier-2 ocr_vlm (PaddleOCR-VL-1.8) for Bengali/low-conf/tables."""
     p = _resolve_path(path)
     if not p.is_file():
         return {"ok": False, "error": f"file not found: {p}"}
-    if str(lang or "").lower().startswith("bn") or "bengali" in str(lang or "").lower():
-        return {
-            "ok": False,
-            "text": "",
-            "blocks": [],
-            "avg_confidence": 0.0,
-            "provider": "rapidocr",
-            "warning": "missing_language_model: Bengali OCR weights are not installed locally.",
-            "error": "missing_language_model: Bengali OCR weights are not installed locally.",
-        }
+    ocr_vlm_gguf = REPO_ROOT / "models" / "jarvis" / "ocr" / "PaddleOCR-VL-1.8.Q4_K_M.gguf"
+    is_bengali = str(lang or "").lower().startswith("bn") or "bengali" in str(lang or "").lower()
+    if is_bengali or use_vlm or table:
+        if ocr_vlm_gguf.is_file():
+            try:
+                vlm_prompt = "Table Recognition:" if table else "OCR:"
+                v_res = _call_llama_swap_vision("ocr_vlm", p, vlm_prompt)
+                if v_res.get("ok"):
+                    return {
+                        "ok": True,
+                        "text": v_res["text"],
+                        "blocks": [{"text": v_res["text"], "confidence": 0.9}],
+                        "avg_confidence": 0.9,
+                        "provider": "ocr_vlm",
+                        "low_confidence": False,
+                        "warning": None,
+                    }
+            except Exception as exc:  # noqa: BLE001
+                if is_bengali:
+                    return {
+                        "ok": False,
+                        "text": "",
+                        "blocks": [],
+                        "avg_confidence": 0.0,
+                        "provider": "ocr_vlm",
+                        "warning": f"missing_language_model: ocr_vlm unavailable ({exc})",
+                        "error": f"missing_language_model: ocr_vlm unavailable ({exc})",
+                    }
+        elif is_bengali:
+            return {
+                "ok": False,
+                "text": "",
+                "blocks": [],
+                "avg_confidence": 0.0,
+                "provider": "rapidocr",
+                "warning": "missing_language_model: Bengali OCR weights are not installed locally.",
+                "error": "missing_language_model: Bengali OCR weights are not installed locally.",
+            }
 
     py = _find_vision_python()
     worker_code = (
@@ -137,6 +198,21 @@ def ocr_extract(path: str, lang: str = "en") -> dict[str, Any]:
                 warn = f"low_confidence: average confidence {avg_c:.2f} < 0.65; do not guess unclear characters"
             data["low_confidence"] = bool(avg_c < 0.65 or not data.get("text"))
             data["warning"] = warn
+            if data["low_confidence"] and ocr_vlm_gguf.is_file():
+                try:
+                    v_res = _call_llama_swap_vision("ocr_vlm", p, "OCR:")
+                    if v_res.get("ok"):
+                        return {
+                            "ok": True,
+                            "text": v_res["text"],
+                            "blocks": [{"text": v_res["text"], "confidence": 0.9}],
+                            "avg_confidence": 0.9,
+                            "provider": "ocr_vlm",
+                            "low_confidence": False,
+                            "warning": None,
+                        }
+                except Exception:  # noqa: BLE001
+                    pass
             return data
     except Exception:  # noqa: BLE001
         pass
@@ -263,7 +339,9 @@ def vision_capabilities() -> dict[str, Any]:
 
     omni_pt = REPO_ROOT / "models" / "vision" / "omniparser" / "icon_detect" / "model.pt"
     omni_onnx = REPO_ROOT / "models" / "vision" / "omniparser" / "icon_detect" / "model.onnx"
-    vlm_gguf = REPO_ROOT / "models" / "vision" / "lfm3-vl-2b" / "LFM3-VL-2B-QAD-Q4_0.gguf"
+    vlm_gguf = REPO_ROOT / "models" / "jarvis" / "vision" / "molmoweb2_2B.Q4_K_M.gguf"
+    ocr_vlm_gguf = REPO_ROOT / "models" / "jarvis" / "ocr" / "PaddleOCR-VL-1.8.Q4_K_M.gguf"
+    lswap_txt = (REPO_ROOT / "configs" / "llama-swap.yaml").read_text(encoding="utf-8", errors="replace") if (REPO_ROOT / "configs" / "llama-swap.yaml").is_file() else ""
 
     active_ep = "DmlExecutionProvider" if "DmlExecutionProvider" in providers else (providers[0] if providers else "unavailable")
     return {
@@ -273,14 +351,15 @@ def vision_capabilities() -> dict[str, Any]:
         "active_execution_provider": active_ep,
         "omniparser_weights_present": bool(omni_pt.is_file() or omni_onnx.is_file()),
         "omniparser_paths": {"pt": str(omni_pt), "onnx": str(omni_onnx)},
+        "ocr_vlm_weights_present": ocr_vlm_gguf.is_file(),
+        "ocr_vlm_configured_in_llama_swap": "ocr_vlm:" in lswap_txt,
         "vision_vlm_weights_present": vlm_gguf.is_file(),
-        "vision_vlm_configured_in_llama_swap": (REPO_ROOT / "configs" / "llama-swap.yaml").is_file()
-        and "vision_vlm:" in (REPO_ROOT / "configs" / "llama-swap.yaml").read_text(encoding="utf-8", errors="replace"),
+        "vision_vlm_configured_in_llama_swap": "vision_vlm:" in lswap_txt,
     }
 
 
 def vision_inspect(path: str, prompt: str = "") -> dict[str, Any]:
-    """Fail fast in <5 ms when vision_vlm weights are absent instead of looping."""
+    """Inspect image via vision_vlm (MolmoWeb2-2B) over llama-swap :8080, failing fast if absent."""
     p = _resolve_path(path)
     if not p.is_file():
         return {"ok": False, "error": f"file not found: {p}"}
@@ -291,7 +370,15 @@ def vision_inspect(path: str, prompt: str = "") -> dict[str, Any]:
             "reason": "vision_vlm_not_configured",
             "error": "vision_vlm weights not present locally. Use ocr.extract(path) for text or qr.decode(path) for QR.",
         }
-    return {"ok": True, "path": str(p), "prompt": prompt, "note": "vision_vlm available"}
+    try:
+        v_res = _call_llama_swap_vision(
+            "vision_vlm",
+            p,
+            prompt or "Identify the main UI elements, buttons, and approximate click coordinates.",
+        )
+        return {"ok": bool(v_res.get("ok")), "path": str(p), "response": v_res.get("text", ""), "provider": "vision_vlm"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": "vision_vlm_call_failed", "error": str(exc)}
 
 
 def omniparser_ground(path: str) -> dict[str, Any]:

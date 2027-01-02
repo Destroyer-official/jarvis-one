@@ -88,10 +88,13 @@ class ProceduralStore:
         conn.commit()
         conn.close()
 
-    def _get_embedding(self, text: str) -> List[float]:
+    def _get_embedding(self, text: str, *, is_query: bool = False) -> List[float]:
         if not self.embedder:
             return []
-        return self.embedder.encode(text, convert_to_numpy=True).tolist()
+        try:
+            return self.embedder.encode(text, convert_to_numpy=True, is_query=is_query).tolist()
+        except TypeError:
+            return self.embedder.encode(text, convert_to_numpy=True).tolist()
 
     # ─────────────────────────────────────────────
     # STORE SKILLS
@@ -172,7 +175,7 @@ class ProceduralStore:
 
     def search_skills(self, intent_description: str, limit: int = 3) -> List[Dict[str, Any]]:
         """Find relevant skills based on intent, sorted by relevance × success rate."""
-        embedding = self._get_embedding(intent_description)
+        embedding = self._get_embedding(intent_description, is_query=True)
         if not embedding:
             return []
 

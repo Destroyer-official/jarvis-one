@@ -110,6 +110,7 @@ class LlamaSwapEmbeddingClient:
         self.model = model
         self.timeout = float(timeout)
         self._fallback: Any = None
+        self._dim: int | None = None
 
     def encode(self, sentences: Any, **kwargs: Any):
         import json
@@ -117,9 +118,14 @@ class LlamaSwapEmbeddingClient:
         import numpy as np
 
         is_single = isinstance(sentences, str)
-        batch = [sentences] if is_single else [str(s or "") for s in sentences]
-        if not batch:
-            return np.zeros((0, 768), dtype=np.float32)
+        raw_batch = [sentences] if is_single else [str(s or "") for s in sentences]
+        if not raw_batch:
+            return np.zeros((0, self._dim or 1024), dtype=np.float32)
+        if kwargs.get("is_query"):
+            instr = str(kwargs.get("instruction") or "Retrieve relevant memory or context for the query")
+            batch = [f"Instruct: {instr}\nQuery: {s}" for s in raw_batch]
+        else:
+            batch = raw_batch
         import time
         last_exc: Exception | None = None
         for attempt, delay_s in enumerate((0.0, 0.8)):
@@ -136,7 +142,9 @@ class LlamaSwapEmbeddingClient:
                     data = json.loads(resp.read().decode("utf-8"))
                 rows = sorted(data.get("data") or [], key=lambda r: int(r.get("index", 0)))
                 arr = np.asarray([r["embedding"] for r in rows], dtype=np.float32)
-                if kwargs.get("normalize_embeddings"):
+                if arr.ndim == 2 and arr.shape[1] > 0:
+                    self._dim = int(arr.shape[1])
+                if kwargs.get("normalize_embeddings", True):
                     norms = np.linalg.norm(arr, axis=1, keepdims=True)
                     arr = arr / np.maximum(norms, 1e-12)
                 return arr[0] if is_single else arr
@@ -150,7 +158,16 @@ class LlamaSwapEmbeddingClient:
         raise last_exc
 
     def get_sentence_embedding_dimension(self) -> int:
-        return 768
+        if self._dim is not None:
+            return self._dim
+        try:
+            vec = self.encode("dim probe")
+            if hasattr(vec, "shape") and len(vec.shape) == 1:
+                self._dim = int(vec.shape[0])
+                return self._dim
+        except Exception:
+            pass
+        return 1024
 
 
 def _llama_swap_embedder_ready(
